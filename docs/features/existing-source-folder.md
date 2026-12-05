@@ -95,9 +95,9 @@ E2E setup: API-level parts run in `test/e2e.test.js`; dashboard parts are driven
 - New env var `EXISTING_SOURCE_ROOTS`.
 
 ## Open questions
-- Q1: Does cloud-agent run in Docker or directly on the server? **Recommended default:** Docker; existing folders are bind-mounted read-write under one root and must be writable by uid 1000. Assumption: Docker.
-- Q2: Which parent folder(s) may hold existing-source projects? **Recommended default:** one root, e.g. `/srv/projects`; the feature stays off until it is set. Assumption: off by default, one root documented as example.
-- Q3: Do you or teammates run `claude` by hand in these same folders? **Recommended default:** "sometimes": v1 only shows the warning in the form; a hand-run detection probe is a backlog item. Assumption: no probe in this feature.
+- Q1: Does cloud-agent run in Docker or directly on the server? **Recommended default:** Docker; existing folders are bind-mounted read-write under one root and must be writable by uid 1000. **Answer (user, 2026-12-06):** Docker; existing folders are bind-mounted read-write and must be writable by uid 1000.
+- Q2: Which parent folder(s) may hold existing-source projects? **Recommended default:** one root, e.g. `/srv/projects`; the feature stays off until it is set. **Answer (user, 2026-12-06):** one root, `/srv/projects`; the feature stays off until `EXISTING_SOURCE_ROOTS` is set.
+- Q3: Do you or teammates run `claude` by hand in these same folders? **Recommended default:** "sometimes": v1 only shows the warning in the form; a hand-run detection probe is a backlog item. **Answer (user, 2026-12-06):** "sometimes": v1 shows the warning and resumes only service-created sessions; hand-run detection is a v1.1 backlog item.
 - Q4: When a stored in-place project's folder is outside the roots after a config change, should startup fail or just disable the project? **Recommended default:** fail fast (consistent with the existing `ALLOW_LOCAL_REPOS` rule). Assumption: fail fast.
 - Q5: Should the porcelain count include untracked files? **Recommended default:** yes (plain `git status --porcelain`, which lists untracked files). Assumption: yes.
 - Q6 (suggested ADR): record "in-place projects reuse `url=path, kind='local'`; never rebuild `repos`" as an ADR. **Recommended default:** yes, written in task 002.

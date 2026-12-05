@@ -77,8 +77,8 @@ E2E setup: needs a real test Zalo group and the knobs `E2E_ZALO_GROUP`, `E2E_ZAL
 
 ## Open questions
 - Q1: Do you already have a Zalo Official Account or a Zalo Bot, and must the bot live in a normal group chat? **Recommended default:** check the Zalo Bot Platform docs first (task 001); Telegram pilot only if Zalo group bots are blocked or paid. Assumption: Zalo Bot Platform, normal group.
-- Q2: Who in the group may answer, run, or approve deploys? **Recommended default:** a named confirmer allow-list, a smaller deploy-approver list, everyone else read-only. Assumption: as stated.
-- Q3: Is it acceptable that redacted project status text goes to Zalo's servers? **Recommended default:** yes for redacted status and questions only; no code, logs or paths. Assumption: yes, redacted only.
+- Q2: Who in the group may answer, run, or approve deploys? **Recommended default:** a named confirmer allow-list, a smaller deploy-approver list, everyone else read-only. **Answer (user, 2026-12-06):** allow-lists: named confirmers, a smaller deploy-approver list, everyone else read-only.
+- Q3: Is it acceptable that redacted project status text goes to Zalo's servers? **Recommended default:** yes for redacted status and questions only; no code, logs or paths. **Answer (user, 2026-12-06):** yes, redacted status only (no code, logs or paths).
 - Q4: Should agent questions (which may contain code snippets) be sent to Zalo? **Recommended default:** yes, clipped to 200 chars and redacted; the full question stays on the dashboard. Assumption: as stated.
 - Q5: Webhook or polling? **Recommended default:** polling if Zalo offers it (no public endpoint needed), otherwise a webhook exposed only on its path. Assumption: decided by task 001 findings.
 - Q6: May any confirmer answer a `deploy` project's request? **Recommended default:** no; answers and abandons on deploy projects need `confirm_deploy` (a deploy approver), because the answer becomes the prompt of an agent that can deploy. Assumption: approvers only.
