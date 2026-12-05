@@ -1,0 +1,41 @@
+# 007. Dashboard: in-place checkbox, path field and status
+
+- **Feature:** [existing-source-folder](../../features/existing-source-folder.md)
+- **Status:** Todo
+- **Assignee:** developer
+- **Depends on:** 004, 005, 006
+- **Branch / PR:** `feat/in-place-dashboard-ui` (PR not opened yet)
+
+## Description
+Add the "Use an existing source folder on the server" checkbox and path field to the create form, show in-place details on the repo page and card, and warn on jobs that left edits behind.
+
+## Acceptance criteria
+- [ ] AC1: Create form: the checkbox is enabled only when `summary.existing_source_roots` is non-empty; otherwise disabled with the tooltip "Set EXISTING_SOURCE_ROOTS on the server to enable".
+- [ ] AC2: Ticking it hides URL, branch, token and ssh-key fields, shows a required "Folder path on the server" field with the hint "Allowed roots: …", and shows the warning `Alert` "Claude runs with `<permission mode>` directly on these files. Nothing is reset or cleaned. Uncommitted changes are visible to it and may be modified. Do not run `claude` by hand in this folder while a job or an open request is active; the service only resumes sessions it started."; the request body contains `sourcePath` and none of the hidden fields.
+- [ ] AC3: `repoRules.ts` `isAbsPath` rejects relative paths client-side; server `problems` are shown on the field.
+- [ ] AC4: Edit form for an in-place project: checkbox shown ticked and read-only, path editable, token section hidden; a 409 (busy) shows the server message.
+- [ ] AC5: `RepoPage` and `RepoCard` show "In-place: `<path>`", branch, HEAD and "N uncommitted changes" (or "not a git folder") instead of "cloned / not cloned".
+- [ ] AC6: `JobPage` shows a warning "Edited tree, check it (N uncommitted changes after the job)" for in-place jobs that ended `failed` or `timeout` with `dirty_after > 0`.
+
+## Implementation notes
+- `web/src/components/RepoForm.tsx` (`CreateForm`, `EditForm`), `web/src/lib/repoRules.ts`, `web/src/api/types.ts` (`RepoCreate.sourcePath`, `RepoPatch.sourcePath`, `RepoStatus.source_path/in_place/git`, `Job.workspace`), `web/src/pages/RepoPage.tsx`, `web/src/components/RepoCard.tsx`, `web/src/pages/JobPage.tsx`.
+- Label the existing URL kind `local` as "Clone from a local path" wherever it is shown, to tell it apart from in-place.
+- Permission mode text comes from the summary (add `claude_permission_mode` to summary if not already present).
+- E2E setup: browser scenarios are driven by the tester agent's browser tool against the built service (see the feature's open question Q7 and [E2E harness and knobs](../../architecture/in-place-projects-and-orchestrator.md#e2e-harness-and-knobs)). E2E-1/2/4/5 use the second service instance with `EXISTING_SOURCE_ROOTS=$E2E_SOURCE_ROOT`; E2E-3 uses the default instance without roots; E2E-4 needs a timed-out in-place job, made with `E2E_TIMEOUT_PROMPT` on an instance started with `JOB_TIMEOUT_SECONDS=$E2E_TIMEOUT_SECONDS`.
+
+## Unit tests
+- `npm run test:web` (tsc) for the new types. The server-side behaviour is covered by tasks 003–006; add a `test/server.test.js` assertion that summary exposes the permission mode if added here (AC2).
+
+## E2E scenarios
+- **E2E-1** (AC1, AC2): As an admin on a server with a root configured, I want to tick the checkbox, type a folder path and save, so that the project appears with "In-place: `<path>`" and no URL/token fields were sent.
+- **E2E-2** (AC3): As an admin, I want to type a relative path, so that the form shows "must be an absolute path" before submitting.
+- **E2E-3** (AC1): As an admin on a server without roots, I want to open the create form, so that the checkbox is disabled with the tooltip.
+- **E2E-4** (AC5, AC6): As an admin, I want to open an in-place project and a timed-out in-place job that left edits, so that I see branch, HEAD, dirty count and the "edited tree, check it" warning.
+- **E2E-5** (AC4): As an admin, I want to edit an in-place project's path, so that the checkbox stays read-only and the new path is saved.
+
+## Completion checklist
+- [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`
+- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
+- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
+- [ ] [tester] Every E2E scenario passing in a real browser driven by the tester agent's browser tool against the running service (feature Q7), with evidence recorded in the task
+- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
