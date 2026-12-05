@@ -1,6 +1,6 @@
 # Feature progress
 
-_Last updated: —_
+_Last updated: 2026-12-06_
 
 Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
@@ -8,5 +8,70 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
 | Feature | Status | Tasks done | Owner | Spec |
 |---|---|---|---|---|
+| existing-source-folder | Todo | 0 / 7 | | [spec](existing-source-folder.md) |
+| agent-resume-needs-input | Todo | 0 / 11 | | [spec](agent-resume-needs-input.md) |
+| project-status-digest | Todo | 0 / 4 | | [spec](project-status-digest.md) |
+| orchestrator-chat | Todo | 0 / 8 | | [spec](orchestrator-chat.md) |
+| chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 
-<!-- Add one "## {feature-name}" section with a task table per feature. See .claude/skills/docs-placement/templates/progress.md -->
+Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
+
+## existing-source-folder
+
+| # | Task | Status | Assignee | Notes |
+|---|---|---|---|---|
+| 001 | [Add the `EXISTING_SOURCE_ROOTS` setting](../tasks/existing-source-folder/001-existing-source-roots-config.md) | Todo | | |
+| 002 | [Store `source_path` without rebuilding the repos table](../tasks/existing-source-folder/002-source-path-migration.md) | Todo | | Depends on 001; ADR |
+| 003 | [Create an in-place project through the admin API](../tasks/existing-source-folder/003-create-in-place-project-api.md) | Todo | | Depends on 001, 002 |
+| 004 | [Run jobs in place with a read-only sync](../tasks/existing-source-folder/004-in-place-safe-sync-and-run.md) | Todo | | Depends on 003 |
+| 005 | [Cached git info for in-place repo status](../tasks/existing-source-folder/005-in-place-git-info-cache.md) | Todo | | Depends on 004 |
+| 006 | [Guard edit, delete, token and wipe for in-place projects](../tasks/existing-source-folder/006-in-place-lifecycle-guards.md) | Todo | | Depends on 003 |
+| 007 | [Dashboard: in-place checkbox, path field and status](../tasks/existing-source-folder/007-in-place-dashboard-ui.md) | Todo | | Depends on 004, 005, 006 |
+
+## agent-resume-needs-input
+
+| # | Task | Status | Assignee | Notes |
+|---|---|---|---|---|
+| 001 | [Spike: verify the Claude CLI contract](../tasks/agent-resume-needs-input/001-claude-cli-spike.md) | Todo | | Half-day; uses subscription |
+| 002 | [Pin the Claude CLI version and self-check its flags](../tasks/agent-resume-needs-input/002-pin-cli-and-flag-self-check.md) | Todo | | Depends on 001 |
+| 003 | [Per-run claude args, session id and protocol](../tasks/agent-resume-needs-input/003-per-run-claude-args-and-session-id.md) | Todo | | Depends on 001 |
+| 004 | [Detect "needs input" and set `attention`](../tasks/agent-resume-needs-input/004-stuck-detector-attention.md) | Todo | | Depends on 003 |
+| 005 | [Durable input requests](../tasks/agent-resume-needs-input/005-input-requests-store.md) | Todo | | Depends on 004 |
+| 006 | [Admin run endpoint and the open-request guard](../tasks/agent-resume-needs-input/006-admin-run-and-open-request-guard.md) | Todo | | Depends on 005; submit and dequeue guards (backend) |
+| 007 | [Answer a request and resume without git sync](../tasks/agent-resume-needs-input/007-answer-request-resume-job.md) | Todo | | Depends on 006; ADR |
+| 008 | ["Fresh run with context" fallback](../tasks/agent-resume-needs-input/008-fresh-run-with-context.md) | Todo | | Depends on 007 |
+| 009 | [Block repo edits and deletes while a request is open](../tasks/agent-resume-needs-input/009-registry-guards-open-request.md) | Todo | | Depends on 005, existing-source-folder 006 |
+| 010 | [Job page: needs-input panel, reply and resume chain](../tasks/agent-resume-needs-input/010-job-page-attention-reply-ui.md) | Todo | | Depends on 007, 008 |
+| 011 | [Repo page "Run" modal](../tasks/agent-resume-needs-input/011-repo-page-run-modal.md) | Todo | | Depends on 006; frontend only |
+
+## project-status-digest
+
+| # | Task | Status | Assignee | Notes |
+|---|---|---|---|---|
+| 001 | [Project type, description and status file fields](../tasks/project-status-digest/001-project-metadata-fields.md) | Todo | | |
+| 002 | [Build the digest and expose `GET /admin/api/digest`](../tasks/project-status-digest/002-build-digest-and-api.md) | Todo | | Depends on 001; open requests and git info injected (empty until those features land); E2E-2 needs existing-source-folder 004 |
+| 003 | [Include the status file in single-project digests](../tasks/project-status-digest/003-status-file-in-digest.md) | Todo | | Depends on 002 |
+| 004 | [Overview banner for projects that need an answer](../tasks/project-status-digest/004-overview-stuck-banner.md) | Todo | | Depends on 002; E2E-1 needs agent-resume-needs-input 005 |
+
+## orchestrator-chat
+
+| # | Task | Status | Assignee | Notes |
+|---|---|---|---|---|
+| 001 | [Chat storage, channel-agnostic core and messages API](../tasks/orchestrator-chat/001-chat-store-and-core-seam.md) | Todo | | |
+| 002 | [Chat page in the dashboard](../tasks/orchestrator-chat/002-chat-page-ui.md) | Todo | | Depends on 001 |
+| 003 | [Read-only slash commands](../tasks/orchestrator-chat/003-read-only-slash-commands.md) | Todo | | Depends on 001, project-status-digest 002/003 |
+| 004 | [Answer and abandon from chat; request cards](../tasks/orchestrator-chat/004-answer-commands-and-request-card.md) | Todo | | Depends on 003, agent-resume-needs-input 007 |
+| 005 | [`/run` command and confirmable action cards](../tasks/orchestrator-chat/005-run-command-and-action-cards.md) | Todo | | Depends on 004, agent-resume-needs-input 006, project-status-digest 001; deploy answers via cards |
+| 006 | [Proactive chat notifications](../tasks/orchestrator-chat/006-proactive-notifications.md) | Todo | | Depends on 004, agent-resume-needs-input 005/007 |
+| 007 | [LLM orchestrator lane for free-text chat](../tasks/orchestrator-chat/007-llm-orchestrator-lane.md) | Todo | | Depends on 003, agent-resume-needs-input 001; ADR |
+| 008 | [LLM action proposals with human confirmation](../tasks/orchestrator-chat/008-llm-action-proposals.md) | Todo | | Depends on 005, 007 |
+
+## chat-channel-zalo
+
+| # | Task | Status | Assignee | Notes |
+|---|---|---|---|---|
+| 001 | [Verify the Zalo platform; decide Zalo vs Telegram pilot](../tasks/chat-channel-zalo/001-zalo-platform-verification.md) | Todo | | Docs only; ADR |
+| 002 | [Channel allow-lists, redaction and rate limiting](../tasks/chat-channel-zalo/002-channel-authorization-and-redaction.md) | Todo | | Depends on 001, orchestrator-chat 005/007 |
+| 003 | [Zalo adapter: inbound messages](../tasks/chat-channel-zalo/003-zalo-inbound.md) | Todo | | Depends on 001, 002 |
+| 004 | [Zalo adapter: outbound messages and notifications](../tasks/chat-channel-zalo/004-zalo-outbound.md) | Todo | | Depends on 003 |
+| 005 | [Dashboard: conversation selector for channel conversations](../tasks/chat-channel-zalo/005-dashboard-conversation-selector.md) | Todo | | Depends on 003, orchestrator-chat 002 |
