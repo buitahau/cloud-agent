@@ -1,54 +1,46 @@
 # CLAUDE.md
 
-> **Template setup — read this first, Claude.**
-> This file was created from a project template. Any field marked `TBD` has not been filled in yet.
-> At the start of a session, if any `TBD` fields remain in the sections below, **ask the user to fill them in before doing other work** (use the AskUserQuestion tool, grouping related fields, max 4 questions per call). Suggest sensible defaults based on the codebase where possible.
-> Write the answers into this file, replacing `TBD`. Once nothing is `TBD`, delete this setup block.
-> If the user wants to skip a field, write `N/A` so you don't ask again.
-
----
-
 ## 1. Project overview
 
-- **Project name:** TBD
-- **Purpose:** TBD <!-- What problem does this project solve? 1–3 sentences. -->
-- **Target users:** TBD <!-- e.g. internal ops team, B2B customers, public consumers -->
-- **Key features / scope:** TBD
-- **Out of scope:** TBD
+- **Project name:** cloud-agent-v1
+- **Purpose:** PoC HTTP service that takes a prompt, pulls the latest commit of the chosen branch of a configured repo, and runs `claude -p` (headless, on a Claude subscription) inside it, so the repo's own `.claude/` agents, skills and commands apply. Callers poll for the job result.
+- **Target users:** Developers / internal tooling that trigger Claude Code runs remotely; admins who manage repos through the dashboard.
+- **Key features / scope:** `POST /<repo>/run-agent` + job polling (`GET /<repo>/run-agent/{id}`) and live SSE progress; multiple repos stored in SQLite with AES-256-GCM-encrypted per-repo tokens; job queue with concurrency limits and JSONL job history; admin dashboard (`/admin/`) and admin JSON API to add/edit/disable/delete repos, with audit log; CLI (`src/cli.js`) for `import` and `backup`; Docker image + CI/CD deploy to a VPS.
+- **Out of scope:** Sandboxing (claude runs as the same OS user as the service); Anthropic API-key auth (only the machine's subscription login is used); multi-user accounts / RBAC.
 
 ## 2. Tech stack
 
-- **Frontend:** TBD <!-- e.g. Next.js 15 + React + Tailwind + shadcn/ui, or N/A -->
-- **Backend:** TBD <!-- e.g. NestJS, FastAPI, Go + Gin, or N/A -->
-- **Database / storage:** TBD <!-- e.g. PostgreSQL + Prisma, Redis -->
-- **Language & version:** TBD <!-- e.g. TypeScript 5 / Node 22, Python 3.12 -->
-- **Package manager:** TBD <!-- npm / pnpm / yarn / bun / uv / poetry -->
-- **Hosting / infra:** TBD <!-- e.g. Vercel, AWS ECS, Docker Compose -->
-- **External services / APIs:** TBD
+- **Frontend:** React 19 + Ant Design 6 + TanStack Query + React Router, built with Vite + TypeScript, in `web/` (served by Express at `/admin/`)
+- **Backend:** Node.js + Express 4 (plain ES modules, `src/`)
+- **Database / storage:** SQLite via built-in `node:sqlite` (`DB_FILE`, default `./data/cloud-agent.db`); job history in `JOBS_FILE` (JSONL); repo clones under `WORKSPACE_ROOT/<id>`
+- **Language & version:** JavaScript (ESM) on Node ≥ 22.13 for the server; TypeScript on Node ≥ 22.22 for building `web/`; git ≥ 2.31
+- **Package manager:** npm
+- **Hosting / infra:** Docker + Docker Compose on a VPS; image on GHCR; GitHub Actions `.github/workflows/ci-cd.yml` (tests on PRs, build + deploy on push to `main`); TLS via reverse proxy (e.g. Caddy)
+- **External services / APIs:** Claude Code CLI (`claude`) logged in to a Claude subscription; git hosts (GitHub, via https token or ssh key)
 
 ## 3. Commands
 
 | Task | Command |
 |---|---|
-| Install deps | TBD |
-| Run dev server | TBD |
-| Unit tests | TBD |
-| Single test file | TBD |
-| E2E tests | TBD |
-| Lint | TBD |
-| Type-check | TBD |
-| Format | TBD |
-| Build | TBD |
-| DB migrate | TBD |
+| Install deps | `npm install` (dashboard deps: `npm run build:web` installs `web/` deps) |
+| Run dev server | `npm run dev` (server, `node --watch`); `npm run dev:web` (dashboard on http://localhost:5173/admin/) |
+| Unit tests | `npm test` (fake claude + local bare git repos; no network) |
+| Single test file | `node --test test/<name>.test.js` |
+| E2E tests | `npm run test:e2e` (real claude CLI, uses subscription; needs `.env` + a repo in the DB) |
+| Lint | N/A |
+| Type-check | `npm run test:web` (tsc on `web/`) |
+| Format | N/A |
+| Build | `npm run build` (= `npm run build:web` → `web/dist`); Docker: `docker compose build` |
+| DB migrate | N/A (migrations run automatically at startup, `src/db/migrations.js`) |
 
 ## 4. Testing
 
-- **Unit test framework:** TBD <!-- e.g. Vitest + Testing Library, Jest, pytest -->
-- **Unit test location / naming:** TBD <!-- e.g. colocated `*.test.ts`, or `tests/` -->
-- **Coverage target:** TBD <!-- e.g. 80% lines for new code, or N/A -->
-- **E2E test suite needed:** TBD <!-- yes / no -->
-- **E2E framework:** TBD <!-- e.g. Playwright, Cypress; N/A if no E2E -->
-- **E2E scope:** TBD <!-- e.g. critical user flows only: login, checkout -->
+- **Unit test framework:** Node built-in test runner (`node --test`); fake claude in `test-support/fake-claude.js`, git fixtures in `test-support/gitFixture.js`
+- **Unit test location / naming:** `test/<module>.test.js`
+- **Coverage target:** N/A
+- **E2E test suite needed:** yes
+- **E2E framework:** Node test runner against the real service + real claude CLI (`test/e2e.test.js`, gated by `E2E=1`)
+- **E2E scope:** Acceptance scenarios T1–T8 from the spec (`docs/PROJECT_OVERVIEW.md`) against a real repo (knobs: `E2E_REPO`, `E2E_BRANCHES`, `E2E_T8_PROMPT`, …; see README "Tests")
 
 Rules:
 - Every ticket ships with unit tests covering its acceptance criteria.
@@ -57,37 +49,38 @@ Rules:
 
 ## 5. Git workflow
 
-- **Base branch:** TBD <!-- usually `main` or `develop`; PRs target this branch -->
-- **Branch naming:** TBD <!-- e.g. `feature/<ticket-id>-short-desc`, `fix/<ticket-id>-...` -->
-- **Commit convention:** TBD <!-- e.g. Conventional Commits: `feat(scope): ...` -->
-- **PR rules:** TBD <!-- e.g. 1 approval required, CI must pass -->
-- **Merge method:** TBD <!-- squash / merge / rebase; delete branch after merge? -->
+- **Base branch:** `develop` <!-- PRs target this branch -->
+- **Branch naming:** `<type>/<short-desc>` with type `feat`, `fix`, `docs`, `chore` (e.g. `feat/dashboard-repo-management`)
+- **Commit convention:** Short imperative sentence, capitalized, no prefix (e.g. "Add repo management to the admin dashboard")
+- **PR rules:** CI (`npm test`) must pass
+- **Merge method:** Merge commit; delete branch after merge
+- **Release:** merge `develop` → `main`; every push to `main` builds the image and deploys to the VPS
 
 ## 6. Tickets
 
-- **Ticket system:** TBD <!-- GitHub Issues / Jira / Linear / pasted text -->
-- **Ticket ID format:** TBD <!-- e.g. `PROJ-123`, `#45` -->
-- **Definition of done:** TBD <!-- e.g. acceptance criteria met, tests pass, reviewed, docs updated -->
+- **Ticket system:** Task files under `docs/tasks/` tracked in `docs/features/progress.md` (or pasted text)
+- **Ticket ID format:** N/A (tasks are referenced by their file path under `docs/tasks/<feature>/`)
+- **Definition of done:** Acceptance criteria met, completion checklist fully ticked, unit (and E2E where relevant) tests pass, reviewed, CI green, README/docs updated
 
 ## 7. Code conventions
 
-- **Folder structure:** TBD <!-- brief map of the main directories -->
-- **Style / lint rules:** TBD <!-- e.g. ESLint + Prettier config in repo -->
-- **Naming:** TBD
-- **Error handling / logging:** TBD
-- **API style:** TBD <!-- REST / GraphQL / tRPC; versioning; response format -->
+- **Folder structure:** `src/` server (`index.js` entry, `server.js` routes, `admin.js` admin API, `worker.js`/`jobStore.js` jobs, `gitSync.js`, `claudeRunner.js`, `repoStore.js`/`repoRegistry.js`, `secrets.js`, `cli.js`, `db/`, `lib/`); `web/` dashboard (`src/pages`, `components`, `api`, `hooks`, `layout`); `test/` tests; `test-support/` fixtures; `docs/` design docs and plans
+- **Style / lint rules:** No linter/formatter configured; follow existing style (ESM, 2-space indent)
+- **Naming:** camelCase file and function names in `src/`; repo ids `a-z0-9-`, 1–40 chars
+- **Error handling / logging:** Fail fast at startup with one error listing every problem; never log or echo secrets (tokens shown only as `…<last 4>`); strip service secrets from claude/git env; `[audit]` log lines for repo changes
+- **API style:** REST/JSON. Job routes `/<repo>/run-agent…` with `x-api-key`; admin API under `/admin/api/` with Basic auth, `X-Admin-Request: 1` on writes; errors as `{"error": "..."}` (+ `problems: [...]` for validation)
 
 ## 8. UI / design
 
-- **Design system / component library:** TBD <!-- e.g. shadcn/ui, MUI, custom, or N/A -->
-- **Visual style:** TBD <!-- e.g. minimal, glassmorphism, brand guidelines link -->
-- **Accessibility target:** TBD <!-- e.g. WCAG 2.1 AA -->
-- **Supported devices / browsers:** TBD
+- **Design system / component library:** Ant Design 6
+- **Visual style:** Clean admin dashboard (Ant Design defaults)
+- **Accessibility target:** N/A (internal admin tool)
+- **Supported devices / browsers:** Desktop, modern evergreen browsers
 
 ## 9. Environments & secrets
 
-- **Environments:** TBD <!-- e.g. local, staging, production -->
-- **Env file:** TBD <!-- e.g. copy `.env.example` to `.env.local` -->
+- **Environments:** local, production (VPS via Docker Compose; GitHub environment `production`)
+- **Env file:** copy `.env.example` to `.env`; set `MASTER_KEY` (`openssl rand -base64 32`), `API_KEY`, `ADMIN_PASSWORD`. Never set `REPOS_FILE`, `GIT_TOKEN` or `GIT_TOKEN_*` (startup refuses). Run as a non-root user logged in to claude (`claude auth status`).
 - Never commit secrets or `.env` files.
 
 ---
