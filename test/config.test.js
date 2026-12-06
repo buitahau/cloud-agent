@@ -188,3 +188,86 @@ test('expandHome: "~", "~/a", "/abs", "rel" ', () => {
   assert.equal(expandHome('rel', '/home/u'), 'rel');
   assert.equal(expandHome('~other', '/home/u'), '~other');
 });
+
+// ---- EXISTING_SOURCE_ROOTS (existing-source-folder task 001) ----
+const rootsBase = fs.mkdtempSync(path.join(os.tmpdir(), 'roots-'));
+after(() => fs.rmSync(rootsBase, { recursive: true, force: true }));
+const mkdir = (name) => { const d = path.join(rootsBase, name); fs.mkdirSync(d, { recursive: true }); return fs.realpathSync(d); };
+const withRoots = (v, extra = {}) => ({ ...BASE, HOME: '/nonexistent-home', EXISTING_SOURCE_ROOTS: v, ...extra });
+
+test('EXISTING_SOURCE_ROOTS unset / empty / only commas -> [] (AC1)', () => {
+  assert.deepEqual(loadConfig(BASE, { cwd }).existingSourceRoots, []);
+  for (const v of ['', '  ', ' , ,']) assert.deepEqual(loadConfig(withRoots(v), { cwd }).existingSourceRoots, []);
+});
+
+test('EXISTING_SOURCE_ROOTS entries trimmed, realpath stored, duplicates (symlink, trailing comma) collapsed (AC2)', () => {
+  const a = mkdir('a');
+  const b = mkdir('b');
+  const link = path.join(rootsBase, 'a-link');
+  fs.symlinkSync(a, link);
+  const c = loadConfig(withRoots(` ${link} , ${a},${b},`), { cwd });
+  assert.deepEqual(c.existingSourceRoots, [a, b]);
+});
+
+test('EXISTING_SOURCE_ROOTS: relative, missing, and file entries are problems (AC2)', () => {
+  const file = path.join(rootsBase, 'f.txt');
+  fs.writeFileSync(file, 'x');
+  const p = problemsOf(withRoots(`rel/dir,${path.join(rootsBase, 'nope')},${file}`));
+  assert.equal(p.length, 3);
+  assert.match(p[0], /absolute/);
+  assert.match(p[1], /not found/);
+  assert.match(p[2], /not a directory/);
+});
+
+test('EXISTING_SOURCE_ROOTS deny-list: equal, child and parent of each protected path (AC3)', () => {
+  const home = mkdir('p-home/home');
+  const ssh = mkdir('p-ssh/ssh');
+  const dbDir = mkdir('p-db/dbdir');
+  const ws = mkdir('p-ws/ws');
+  const env = { HOME: home, SSH_KEYS_DIR: ssh, DB_FILE: path.join(dbDir, 'x.db'), WORKSPACE_ROOT: ws };
+  const svc = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const sub = (d) => { const s = path.join(d, 'sub'); fs.mkdirSync(s, { recursive: true }); return s; };
+  const cases = [
+    [svc, 'service'], [path.join(svc, 'src'), 'service child'], [path.dirname(svc), 'service parent'],
+    [home, 'home'], [sub(home), 'home child'], [path.dirname(home), 'home parent'],
+    [ssh, 'ssh'], [sub(ssh), 'ssh child'], [path.dirname(ssh), 'ssh parent'],
+    [dbDir, 'db'], [sub(dbDir), 'db child'], [path.dirname(dbDir), 'db parent'],
+    [ws, 'ws'], [sub(ws), 'ws child'], [path.dirname(ws), 'ws parent'],
+  ];
+  for (const [root, label] of cases) {
+    const p = problemsOf(withRoots(root, env));
+    assert.equal(p.length, 1, label);
+    assert.match(p[0], /EXISTING_SOURCE_ROOTS/, label);
+    const target = label.startsWith('ssh') ? /SSH_KEYS_DIR/ : label.startsWith('db') ? /database directory/
+      : label.startsWith('ws') ? /WORKSPACE_ROOT/ : label.startsWith('home') ? /home directory/ : /service directory/;
+    assert.match(p[0], target, label);
+  }
+  // a sibling that touches none of them is fine
+  assert.deepEqual(loadConfig(withRoots(mkdir('ok'), env), { cwd }).existingSourceRoots, [path.join(rootsBase, 'ok')].map((x) => fs.realpathSync(x)));
+});
+
+test('EXISTING_SOURCE_ROOTS deny-list protects the working directory (AC3)', () => {
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-other-'));
+  after(() => fs.rmSync(other, { recursive: true, force: true }));
+  const mk = (d) => { const x = path.join(other, d); fs.mkdirSync(x, { recursive: true }); return x; };
+  const env = { SSH_KEYS_DIR: mk('ssh'), DB_FILE: path.join(mk('db'), 'x.db'), WORKSPACE_ROOT: mk('ws') };
+  const sub = path.join(cwd, 'proj');
+  fs.mkdirSync(sub, { recursive: true });
+  for (const root of [cwd, sub]) {
+    const p = problemsOf(withRoots(root, env));
+    assert.equal(p.length, 1, root);
+    assert.match(p[0], /working directory/, root);
+  }
+});
+
+test('EXISTING_SOURCE_ROOTS deny-list protects the default SSH_KEYS_DIR when the env var is unset (AC3)', () => {
+  const p = problemsOf(withRoots('/run', { SSH_KEYS_DIR: '' }));
+  assert.equal(p.length, 1);
+  assert.match(p[0], /SSH_KEYS_DIR/);
+});
+
+test('EXISTING_SOURCE_ROOTS problems are reported together with other config problems in one error (AC4)', () => {
+  const p = problemsOf(withRoots('rel,/definitely/missing', { API_KEY: '' }));
+  assert.ok(p.some((x) => /API_KEY is required/.test(x)));
+  assert.equal(p.filter((x) => /EXISTING_SOURCE_ROOTS/.test(x)).length, 2);
+});

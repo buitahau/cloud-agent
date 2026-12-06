@@ -38,6 +38,7 @@ export interface Summary {
   last_24h: StatusCounts;
   repos: number;
   persistence: boolean;
+  existing_source_roots: string[];
 }
 
 export interface LastSync {

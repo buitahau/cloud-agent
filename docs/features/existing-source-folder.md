@@ -1,7 +1,7 @@
 # Use an existing source folder (in-place projects)
 
 - **Slug:** `existing-source-folder`
-- **Status:** Todo
+- **Status:** In progress
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/existing-source-folder/`)
 - **Tasks:** [docs/tasks/existing-source-folder/](../tasks/existing-source-folder/)
 - **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [ARCHITECTURE.md](../architecture/ARCHITECTURE.md); suggested ADR "In-place projects reuse `url`/`kind='local'`; the `repos` table is never rebuilt" (written in task 002)

@@ -1,6 +1,6 @@
 # Feature progress
 
-_Last updated: 2026-12-06_
+_Last updated: 2026-12-07_
 
 Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
@@ -8,7 +8,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
 | Feature | Status | Tasks done | Owner | Spec |
 |---|---|---|---|---|
-| existing-source-folder | Todo | 0 / 7 | | [spec](existing-source-folder.md) |
+| existing-source-folder | In progress | 1 / 7 | | [spec](existing-source-folder.md) |
 | agent-resume-needs-input | Todo | 0 / 11 | | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Todo | 0 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Todo | 0 / 8 | | [spec](orchestrator-chat.md) |
@@ -20,7 +20,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 
 | # | Task | Status | Assignee | Notes |
 |---|---|---|---|---|
-| 001 | [Add the `EXISTING_SOURCE_ROOTS` setting](../tasks/existing-source-folder/001-existing-source-roots-config.md) | Todo | | |
+| 001 | [Add the `EXISTING_SOURCE_ROOTS` setting](../tasks/existing-source-folder/001-existing-source-roots-config.md) | Done | | |
 | 002 | [Store `source_path` without rebuilding the repos table](../tasks/existing-source-folder/002-source-path-migration.md) | Todo | | Depends on 001; ADR |
 | 003 | [Create an in-place project through the admin API](../tasks/existing-source-folder/003-create-in-place-project-api.md) | Todo | | Depends on 001, 002 |
 | 004 | [Run jobs in place with a read-only sync](../tasks/existing-source-folder/004-in-place-safe-sync-and-run.md) | Todo | | Depends on 003 |
