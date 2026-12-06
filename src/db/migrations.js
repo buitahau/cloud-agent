@@ -46,6 +46,12 @@ CREATE INDEX audit_log_repo ON audit_log(repo_id, id);
 
 CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);  -- e.g. imported_from_repos_json_at
 `,
+  // 2: in-place projects (docs/adr/0001-in-place-projects-without-table-rebuild.md). Plain ALTER, no table rebuild:
+  // DROP TABLE repos would cascade-delete repo_secrets (foreign_keys=ON, pragma not changeable inside a tx).
+  `
+ALTER TABLE repos ADD COLUMN source_path TEXT;
+CREATE UNIQUE INDEX repos_source_path ON repos(source_path) WHERE source_path IS NOT NULL;
+`,
 ]);
 
 /** Schema version this code expects (= number of migrations). */

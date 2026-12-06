@@ -96,7 +96,7 @@ export async function main() {
     const { from, to } = migrate(db);
     repoStore = createRepoStore({ db, keyRing: config.keyRing });
     verifyAndRotateSecrets({ store: repoStore, keyRing: config.keyRing, log });
-    const checked = checkStoredRepos(repoStore, { allowLocal: config.allowLocalRepos, sshKeysDir: config.sshKeysDir });
+    const checked = checkStoredRepos(repoStore, { allowLocal: config.allowLocalRepos, sshKeysDir: config.sshKeysDir, existingSourceRoots: config.existingSourceRoots });
     for (const w of checked.warnings) console.warn(`WARNING: ${w}`);
     if (checked.problems.length) throw new Error(`Invalid repos in ${config.dbFile}:\n  - ${checked.problems.join('\n  - ')}`);
     tokenVars = findEnvVarsHoldingTokens(repoStore, process.env);

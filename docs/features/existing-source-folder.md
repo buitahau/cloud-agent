@@ -4,7 +4,7 @@
 - **Status:** In progress
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/existing-source-folder/`)
 - **Tasks:** [docs/tasks/existing-source-folder/](../tasks/existing-source-folder/)
-- **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [ARCHITECTURE.md](../architecture/ARCHITECTURE.md); suggested ADR "In-place projects reuse `url`/`kind='local'`; the `repos` table is never rebuilt" (written in task 002)
+- **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [ARCHITECTURE.md](../architecture/ARCHITECTURE.md); [ADR 0001: in-place projects without table rebuild](../adr/0001-in-place-projects-without-table-rebuild.md)
 
 ## Summary
 Today every project is cloned into `WORKSPACE_ROOT/<id>`, and every job runs `git checkout -f`, `git reset --hard` and `git clean -fdx` before `claude -p`. This feature adds a per-project checkbox, "Use an existing source folder on the server", plus a path field: jobs for such a project run `claude -p` directly in that folder, and the service never runs a git write or deletes a file there. It lets admins point the agent at a live working copy (for example a deploy folder) without the destructive clean-slate sync.
@@ -108,5 +108,5 @@ E2E setup: API-level parts run in `test/e2e.test.js`; dashboard parts are driven
 - [ ] [developer] Every acceptance criterion (AC1–AC16) is met and ticked
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-6) pass against the real service (`npm run test:e2e` for API parts; dashboard parts with the tester agent's browser tool, Q7)
 - [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:`
-- [ ] [developer] ADR for the no-rebuild storage decision exists and is linked above
+- [x] [developer] ADR for the no-rebuild storage decision exists and is linked above — docs/adr/0001-in-place-projects-without-table-rebuild.md, linked in Related ADRs · 2026-12-07
 - [ ] [developer] `progress.md`, README, `.env.example`, `docker-compose.yml` and `docs/architecture/ARCHITECTURE.md` are up to date

@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import { tx } from './db.js';
 import { encryptSecret, decryptSecret, needsRotation, reencryptSecret, originOf, SecretDecryptError } from './secrets.js';
-import { validateRepoInput, validateToken } from './lib/repoValidate.js';
+import { validateRepoInput, validateToken, isSameOrInside } from './lib/repoValidate.js';
 
 /** Name of the per-repo https token in repo_secrets. */
 export const TOKEN = 'token';
@@ -20,6 +20,7 @@ export const TOKEN = 'token';
  * @property {'https'|'ssh'|'local'} kind
  * @property {string} defaultBranch
  * @property {string|null} sshKeyPath
+ * @property {string|null} sourcePath  absolute folder of an in-place project; null = clone project
  * @property {boolean} enabled
  * @property {string} createdAt  ISO timestamp
  * @property {string} updatedAt  ISO timestamp
@@ -46,6 +47,7 @@ function toRecord(row) {
     kind: row.kind,
     defaultBranch: row.default_branch,
     sshKeyPath: row.ssh_key_path ?? null,
+    sourcePath: row.source_path ?? null,
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -62,7 +64,7 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     list: db.prepare('SELECT * FROM repos ORDER BY rowid'),
     get: db.prepare('SELECT * FROM repos WHERE id = ?'),
     insertRepo: db.prepare(
-      'INSERT INTO repos (id,url,kind,default_branch,ssh_key_path,enabled,created_at,updated_at) VALUES (?,?,?,?,?,1,?,?)',
+      'INSERT INTO repos (id,url,kind,default_branch,ssh_key_path,source_path,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,1,?,?)',
     ),
     secret: db.prepare('SELECT s.*, r.url FROM repo_secrets s JOIN repos r ON r.id = s.repo_id WHERE s.repo_id = ? AND s.name = ?'),
     upsertSecret: db.prepare(
@@ -75,7 +77,7 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
     setMeta: db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'),
     insertAudit: db.prepare('INSERT INTO audit_log (at,actor,ip,action,repo_id,details) VALUES (?,?,?,?,?,?)'),
-    updateRepo: db.prepare('UPDATE repos SET url=?, kind=?, default_branch=?, ssh_key_path=?, updated_at=? WHERE id=?'),
+    updateRepo: db.prepare('UPDATE repos SET url=?, kind=?, default_branch=?, ssh_key_path=?, source_path=?, updated_at=? WHERE id=?'),
     setEnabled: db.prepare('UPDATE repos SET enabled=?, updated_at=? WHERE id=?'),
     deleteRepo: db.prepare('DELETE FROM repos WHERE id=?'),
     deleteSecret: db.prepare('DELETE FROM repo_secrets WHERE repo_id=? AND name=?'),
@@ -122,7 +124,7 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     /** @param {import('./lib/repoValidate.js').ValidRepo} repo  validated; no transaction opened */
     insertRepo(repo) {
       const t = now();
-      q.insertRepo.run(repo.id, repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, t, t);
+      q.insertRepo.run(repo.id, repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, repo.sourcePath ?? null, t, t);
     },
     /**
      * Encrypt and store (or replace) the https token of a repo. No transaction opened.
@@ -144,7 +146,9 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     },
     /** @param {string} id @param {import('./lib/repoValidate.js').ValidRepo} repo  validated; no transaction opened */
     updateRepo(id, repo) {
-      q.updateRepo.run(repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, now(), id);
+      // A repo object without a `sourcePath` key keeps the stored value; pass `sourcePath: null` to clear it explicitly.
+      const sp = 'sourcePath' in repo ? (repo.sourcePath ?? null) : (q.get.get(id)?.source_path ?? null);
+      q.updateRepo.run(repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, sp, now(), id);
     },
     /** @param {string} id @param {boolean} enabled */
     setEnabled(id, enabled) {
@@ -265,13 +269,32 @@ export function verifyAndRotateSecrets({ store, keyRing, log = { info: console.l
 /**
  * Startup: re-validate stored repos against the current rules (ALLOW_LOCAL_REPOS, SSH_KEYS_DIR).
  * @param {Pick<RepoStore, 'list'|'tokenInfo'>} store
- * @param {{ allowLocal: boolean, sshKeysDir: string|null }} opts
+ * In-place rows (sourcePath != null; never test `kind`, clone-from-local-path rows are also 'local') skip the
+ * ALLOW_LOCAL_REPOS rule: their folder must exist (warning) and lie inside existingSourceRoots (fatal).
+ * @param {{ allowLocal: boolean, sshKeysDir: string|null, existingSourceRoots?: string[] }} opts
  * @returns {{ problems: string[], warnings: string[] }}  problems are fatal; warnings only affect that repo's jobs
  */
-export function checkStoredRepos(store, { allowLocal, sshKeysDir }) {
+export function checkStoredRepos(store, { allowLocal, sshKeysDir, existingSourceRoots = [] }) {
   const problems = [];
   const warnings = [];
   for (const rec of store.list()) {
+    if (rec.sourcePath != null) {
+      if (!existingSourceRoots.length) {
+        problems.push(`repo "${rec.id}": in-place project but EXISTING_SOURCE_ROOTS is not set (feature off)`);
+        continue;
+      }
+      let real;
+      try {
+        real = fs.realpathSync(rec.sourcePath);
+      } catch (err) {
+        warnings.push(`repo "${rec.id}": source folder ${err.code === 'ENOENT' ? 'does not exist' : `is not accessible (${err.code})`}: ${rec.sourcePath} (its jobs will fail)`);
+        continue;
+      }
+      if (!existingSourceRoots.some((r) => isSameOrInside(real, r))) {
+        problems.push(`repo "${rec.id}": source folder ${real} is outside EXISTING_SOURCE_ROOTS`);
+      }
+      continue;
+    }
     const v = validateRepoInput(rec, { allowLocal, sshKeysDir, checkKeyFile: false });
     if (!v.ok) {
       for (const p of v.problems) problems.push(`repo "${rec.id}": ${p}`);
