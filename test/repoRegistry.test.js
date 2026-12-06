@@ -377,3 +377,23 @@ test('in-place status: source_path and in_place for in-place and clone projects'
   assert.equal(cl.source_path, null);
   assert.equal(cl.in_place, false);
 });
+
+test('in-place entry: workspaceDir is the source path and the sync is a no-write sync (task 004 AC4)', () => {
+  const f = ipFixture();
+  const d = f.dir('app');
+  f.reg.create({ id: 'app', sourcePath: d }, CTX);
+  const e = f.reg.get('app');
+  assert.equal(e.workspaceDir, d);
+  assert.equal(e.config.workspaceDir, d);
+  assert.equal(e.gitSync.inPlace, true);
+  assert.equal(f.seen.length, 0);
+});
+
+test('in-place remove never deletes the source folder', () => {
+  const f = ipFixture();
+  const d = f.dir('app');
+  fs.writeFileSync(path.join(d, 'keep.txt'), 'x');
+  f.reg.create({ id: 'app', sourcePath: d }, CTX);
+  f.reg.remove('app', CTX);
+  assert.equal(fs.readFileSync(path.join(d, 'keep.txt'), 'utf8'), 'x');
+});

@@ -81,6 +81,12 @@ ignores them. Any other variable holding a stored repo token gets a warning and 
   under these folders. Each entry must exist and be a directory. It must not be, contain or sit inside the service
   dir, the working directory (which must not be `/`), the DB dir, `WORKSPACE_ROOT`, `SSH_KEYS_DIR` (default included) or `$HOME`. Warning: claude edits these
   folders in place. In Docker the folder must also be mounted into the container.
+  An in-place project's `sourcePath` is a path on the server (inside the container in Docker), and the folder must be
+  writable by the service user (uid 1000 in the image). Jobs never run `fetch`, `checkout`, `reset` or `clean` there:
+  the sync only reads the branch, short HEAD and `git status --porcelain`; `branch` on `POST /<repo>/run-agent` is
+  rejected with 400. Each job records `workspace: {in_place, dirty_before, dirty_after}` (uncommitted file counts,
+  `null` when unknown). If git refuses the folder ("dubious ownership"), the job still runs with `commit: null`; fix
+  it with `git config --global --add safe.directory <folder>` as the service user.
 - Stored repos are re-checked at every startup: an invalid one (e.g. a local repo without `ALLOW_LOCAL_REPOS`) stops
   the service; a missing ssh key file or a missing https token only warns (that repo's jobs fail).
 - To add, edit, disable or delete repos, or to set a token, use the dashboard or the admin API. The import only
@@ -500,3 +506,7 @@ npm run test:e2e    # = E2E=1 node --test test/e2e.test.js
 E2E knobs (env): `E2E_REPO=<id>` (default: the first repo in the database), `E2E_BRANCHES=main,dev`,
 `E2E_MARKER_CONTENT=<text>` (T5: push `MARKER.txt` with that content to the repo's `defaultBranch` first), `E2E_T7_EXPECT=<regex>`, `E2E_T8_PROMPT=<prompt that triggers a repo skill/command>`
 and `E2E_T8_EXPECT=<regex>` (T8 is skipped unless `E2E_T8_PROMPT` is set), `E2E_JOB_WAIT_SECONDS=1800`.
+
+In-place scenarios start a second service instance (child process on `E2E_SECOND_PORT`, default `3901`) with a copy of
+`DB_FILE`, temp `JOBS_FILE` and `WORKSPACE_ROOT`, and `EXISTING_SOURCE_ROOTS=$E2E_SOURCE_ROOT`. `E2E_SOURCE_ROOT` is the
+folder the test creates its fixture projects in (default: a temp dir under `os.tmpdir()`; it must not be inside `$HOME`).

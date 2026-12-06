@@ -14,7 +14,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { createGitSync, normalizeRemote, GitSyncError } from './gitSync.js';
+import { createGitSync, createNoSync, normalizeRemote } from './gitSync.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { validateRepoInput, validateToken, isSameOrInside } from './lib/repoValidate.js';
 import { validateRepoUrl } from './lib/validate.js';
@@ -43,7 +43,7 @@ export class RepoMutationError extends Error {
  * @property {string|null} sshKeyPath     absolute (ssh URLs only)
  * @property {string|null} sourcePath     realpath of an in-place project's folder; null = clone project
  * @property {boolean}     enabled
- * @property {string}      workspaceDir   ABSOLUTE: <workspaceRoot>/<id>
+ * @property {string}      workspaceDir   ABSOLUTE: <workspaceRoot>/<id>, or the folder's realpath for in-place projects
  */
 
 /**
@@ -78,7 +78,7 @@ export class RepoMutationError extends Error {
 
 /**
  * @param {{ repoStore: import('./repoStore.js').RepoStore, jobs?: Pick<import('./jobStore.js').JobStore, 'list'>,
- *           workspaceRoot: string, gitTimeoutMs: number, secretEnvNames?: string[], gitSyncFactory?: typeof createGitSync,
+ *           workspaceRoot: string, gitTimeoutMs: number, secretEnvNames?: string[], gitSyncFactory?: typeof createGitSync, noSyncFactory?: typeof createNoSync,
  *           allowLocal?: boolean, sshKeysDir?: string|null, existingSourceRoots?: string[],
  *           log?: { info: (m: string) => void, error: (m: string) => void } }} opts
  *   Read-only callers (tests) may pass a repoStore with only list/getToken/tokenInfo.
@@ -99,7 +99,7 @@ export function createRepoRegistry(opts) {
 
   /** @param {import('./repoStore.js').RepoRecord} rec @returns {RepoEntry} */
   function buildEntry(rec) {
-    const workspaceDir = path.join(opts.workspaceRoot, rec.id);
+    const workspaceDir = rec.sourcePath ?? path.join(opts.workspaceRoot, rec.id);
     /** @type {RepoConfig} */
     const config = Object.freeze({
       id: rec.id,
@@ -112,14 +112,10 @@ export function createRepoRegistry(opts) {
       workspaceDir,
     });
     if (rec.sourcePath != null) {
-      // Task 004 replaces this stub: until then an in-place job fails in "pulling" and nothing is cloned or touched.
-      return {
-        config,
-        workspaceDir,
-        gitSync: {
-          sync: async () => { throw new GitSyncError('validate', 'in-place runs are not enabled yet'); },
-        },
-      };
+      const gitSync = (opts.noSyncFactory ?? createNoSync)({
+        workspaceDir, existingRoots: rules.existingRoots, timeoutMs: opts.gitTimeoutMs, secretEnvNames: opts.secretEnvNames ?? [],
+      });
+      return { config, workspaceDir, gitSync };
     }
     return {
       config,
@@ -183,8 +179,10 @@ export function createRepoRegistry(opts) {
   /** Log line after commit. @param {MutationContext} ctx @param {string} action @param {string} repoId @param {object} details */
   const announce = (ctx, action, repoId, details) =>
     log.info(`[audit] ${ctx.actor}${ctx.ip ? ` (${ctx.ip})` : ''} ${action} ${repoId} ${JSON.stringify(details)}`);
-  /** @param {string} dir */
-  const wipe = (dir) => {
+  /** Deletes a clone. Never an in-place project's folder (its workspaceDir is the user's source; full guard: task 006). @param {RepoEntry} e */
+  const wipe = (e) => {
+    if (e.config.sourcePath != null) return;
+    const dir = e.workspaceDir;
     try {
       fs.rmSync(dir, { recursive: true, force: true });
     } catch (err) {
@@ -320,7 +318,7 @@ export function createRepoRegistry(opts) {
       ])) {
         if (from !== to) details[k] = { from, to };
       }
-      const wipeWorkspace = urlChanged && normalizeRemote(next.url) !== normalizeRemote(cur.url);
+      const wipeWorkspace = cur.sourcePath == null && urlChanged && normalizeRemote(next.url) !== normalizeRemote(cur.url);
       if (wipeWorkspace) details.workspace = 'wiped';
       if (!Object.keys(details).length && token === null) return cur; // no-op: no write, no audit
       repoStore.tx(() => {
@@ -334,7 +332,7 @@ export function createRepoRegistry(opts) {
         if (token !== null) details.token = tokenNote(repoStore.setToken(id, token).hint);
         audit(ctx, 'repo.update', id, details);
       });
-      if (wipeWorkspace) wipe(e.workspaceDir);
+      if (wipeWorkspace) wipe(e);
       const ne = swap(id);
       announce(ctx, 'repo.update', id, details);
       return ne.config;
@@ -377,7 +375,7 @@ export function createRepoRegistry(opts) {
         audit(ctx, 'repo.delete', id, details);
       });
       entries.delete(id);
-      wipe(e.workspaceDir);
+      wipe(e);
       announce(ctx, 'repo.delete', id, details);
     },
 

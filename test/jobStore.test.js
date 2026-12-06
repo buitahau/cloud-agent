@@ -16,7 +16,7 @@ test('create -> status queued, id /^job_[0-9a-f]{32}$/, created_at ISO, nullable
   assert.equal(job.prompt, 'p');
   assert.equal(job.branch, 'dev');
   assert.equal(new Date(job.created_at).toISOString(), job.created_at);
-  for (const k of ['commit', 'started_at', 'finished_at', 'result', 'error', 'claude']) assert.equal(job[k], null, k);
+  for (const k of ['commit', 'started_at', 'finished_at', 'result', 'error', 'claude', 'workspace']) assert.equal(job[k], null, k);
   assert.equal(store.get(job.id), job);
   assert.notEqual(store.create({ prompt: 'q', branch: 'main' }).id, job.id);
   assert.equal(store.list().length, 2);
@@ -26,7 +26,7 @@ test('toPublic returns exactly the spec keys (+ logs_tail, claude) in order', ()
   const store = createJobStore();
   const pub = store.toPublic(store.create({ prompt: 'p', branch: 'main' }));
   assert.deepEqual(Object.keys(pub),
-    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude']);
+    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace']);
   assert.equal(pub.logs_tail, '');
   assert.equal(pub.claude, null);
   assert.doesNotThrow(() => JSON.stringify(pub));

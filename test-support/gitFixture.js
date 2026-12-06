@@ -76,5 +76,22 @@ export function createGitFixture() {
   return { root, originUrl, workspaceDir, commit, head, cleanup };
 }
 
+/**
+ * Make a non-bare working folder (git init + one commit on main) at `dir`, like a developer's own checkout.
+ * @param {string} dir  created if missing
+ * @param {{ git?: boolean }} [opts]  git: false leaves a plain folder with one file
+ * @returns {{ dir: string, head: () => string }}  head = FULL sha (git folders only)
+ */
+export function createWorkingFolder(dir, opts = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'README.md'), 'work\n');
+  if (opts.git !== false) {
+    git(['init', '--initial-branch=main'], dir);
+    git(['add', '-A'], dir);
+    git(['commit', '-m', 'init'], dir);
+  }
+  return { dir, head: () => git(['rev-parse', 'HEAD'], dir) };
+}
+
 /** Absolute path to the fake claude binary. */
 export const FAKE_CLAUDE = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fake-claude.js');

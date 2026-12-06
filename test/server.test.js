@@ -152,7 +152,7 @@ test('GET /run-agent/:id -> 200 with all spec §5 fields', async () => {
     assert.equal(res.status, 200);
     const job = await res.json();
     assert.deepEqual(Object.keys(job),
-      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude']);
+      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace']);
     assert.equal(job.id, id);
     assert.equal(job.status, 'queued');
     assert.equal(job.prompt, '  keep spaces  ');
@@ -827,4 +827,31 @@ test('admin write: in-place POST -> 201 with source_path/in_place; bad path -> 4
     assert.equal(one.source_path, null);
     assert.equal(one.in_place, false);
   }, { existingSourceRoots: [roots] });
+});
+
+test('in-place project: any branch -> 400 and no job queued; no branch -> 202 (AC6)', async () => {
+  const IP = [{ id: 'ip', url: '/srv/ip', kind: 'local', defaultBranch: 'main', sshKeyPath: null, sourcePath: '/srv/ip', enabled: true }];
+  const reg = createRepoRegistry({
+    repoStore: { list: () => IP, getToken: () => null, tokenInfo: () => null }, workspaceRoot: '/tmp/cloud-agent-test-nonexistent', gitTimeoutMs: 1000,
+  });
+  const store = createJobStore();
+  const calls = [];
+  const app = createApp({ config: { apiKey: KEY }, store, worker: { enqueue: (id) => calls.push(id) }, repos: reg, logger: silent });
+  const server = await startServer(app, 0, '127.0.0.1');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    for (const branch of ['dev', 'main', 'bad branch!']) {
+      const res = await post(base, { prompt: 'p', branch }, undefined, 'ip');
+      assert.equal(res.status, 400);
+      assert.deepEqual(await res.json(), { error: 'branch is not supported for in-place projects' });
+    }
+    assert.equal(store.list().length, 0);
+    assert.equal(calls.length, 0);
+    const ok = await post(base, { prompt: 'p' }, undefined, 'ip');
+    assert.equal(ok.status, 202);
+    assert.equal(calls.length, 1);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+  }
 });
