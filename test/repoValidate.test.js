@@ -96,3 +96,65 @@ test('isSameOrInside', () => {
   assert.equal(isSameOrInside('/', '/a'), false);
   assert.equal(isSameOrInside('/a', '/'), true);
 });
+
+// ---- in-place projects (sourcePath) ----------------------------------------------------------------------------
+const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rv-ip-')));
+after(() => fs.rmSync(base, { recursive: true, force: true }));
+const root = path.join(base, 'root');
+const proj = path.join(root, 'proj');
+const outside = path.join(base, 'outside');
+const wsRoot = path.join(root, 'ws');
+for (const d of [proj, outside, wsRoot]) fs.mkdirSync(d, { recursive: true });
+fs.writeFileSync(path.join(root, 'file.txt'), 'x');
+fs.symlinkSync(outside, path.join(root, 'escape'));
+fs.symlinkSync(proj, path.join(root, 'link-ok'));
+const IP = { existingRoots: [root], workspaceRoot: wsRoot };
+
+test('in-place: valid folder -> realpath stored as url and sourcePath, kind local, default branch main (allowLocal not needed)', () => {
+  const r = validateRepoInput({ id: 'ip', sourcePath: proj }, IP);
+  assert.deepEqual(r, { ok: true, repo: { id: 'ip', url: proj, kind: 'local', defaultBranch: 'main', sshKeyPath: null, sourcePath: proj } });
+  const via = validateRepoInput({ id: 'ip', sourcePath: path.join(root, 'link-ok') }, IP); // symlink inside the root
+  assert.ok(via.ok);
+  assert.equal(via.repo.sourcePath, proj);
+});
+
+test('in-place: AC2 rules each give a problem', () => {
+  const bad = (sp, re, opts = IP) => hasProblem({ id: 'ip', sourcePath: sp }, re, opts);
+  bad(` ${proj}`, /trimmed absolute/);
+  bad('rel/dir', /trimmed absolute/);
+  bad('', /trimmed absolute/);
+  bad(42, /trimmed absolute/);
+  bad(`${proj}\n`, /trimmed absolute/);
+  bad(`${proj}\u0000x`, /trimmed absolute/);
+  bad(path.join(root, 'missing'), /cannot be resolved/);
+  bad(path.join(root, 'file.txt'), /not a directory/);
+  bad(root, /not the root itself/);
+  bad(outside, /outside EXISTING_SOURCE_ROOTS/);
+  bad(wsRoot, /inside WORKSPACE_ROOT/);
+  bad(proj, /feature off/, { ...IP, existingRoots: [] });
+  bad(proj, /feature off/, { workspaceRoot: wsRoot });
+});
+
+test('in-place: not writable by the service user', { skip: process.getuid?.() === 0 }, () => {
+  const ro = path.join(root, 'readonly');
+  fs.mkdirSync(ro);
+  fs.chmodSync(ro, 0o555);
+  try { hasProblem({ id: 'ip', sourcePath: ro }, /not writable/, IP); } finally { fs.chmodSync(ro, 0o755); }
+});
+
+test('in-place: AC3 ".." and symlink escapes are judged by the realpath', () => {
+  hasProblem({ id: 'ip', sourcePath: `${proj}/../../outside` }, /outside EXISTING_SOURCE_ROOTS/, IP);
+  hasProblem({ id: 'ip', sourcePath: path.join(root, 'escape') }, /outside EXISTING_SOURCE_ROOTS/, IP);
+  hasProblem({ id: 'ip', sourcePath: path.join(root, 'escape', 'sub-missing') }, /cannot be resolved/, IP);
+});
+
+test('in-place: url, sshKeyPath or token together with sourcePath are rejected', () => {
+  hasProblem({ id: 'ip', sourcePath: proj, url: 'https://h/o/r' }, /url cannot be combined/, IP);
+  hasProblem({ id: 'ip', sourcePath: proj, sshKeyPath: key }, /sshKeyPath cannot be combined/, IP);
+  hasProblem({ id: 'ip', sourcePath: proj, token: 'abc' }, /token cannot be combined/, IP);
+});
+
+test('in-place: id and defaultBranch are still validated', () => {
+  hasProblem({ id: 'Bad_Id', sourcePath: proj }, /id must be/, IP);
+  hasProblem({ id: 'ip', sourcePath: proj, defaultBranch: '--x' }, /defaultBranch/, IP);
+});

@@ -14,9 +14,9 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { createGitSync, normalizeRemote } from './gitSync.js';
+import { createGitSync, normalizeRemote, GitSyncError } from './gitSync.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
-import { validateRepoInput, validateToken } from './lib/repoValidate.js';
+import { validateRepoInput, validateToken, isSameOrInside } from './lib/repoValidate.js';
 import { validateRepoUrl } from './lib/validate.js';
 import { originOf } from './secrets.js';
 
@@ -41,6 +41,7 @@ export class RepoMutationError extends Error {
  * @property {'https'|'ssh'|'local'} kind
  * @property {string}      defaultBranch  branch used when a job does not name one
  * @property {string|null} sshKeyPath     absolute (ssh URLs only)
+ * @property {string|null} sourcePath     realpath of an in-place project's folder; null = clone project
  * @property {boolean}     enabled
  * @property {string}      workspaceDir   ABSOLUTE: <workspaceRoot>/<id>
  */
@@ -61,6 +62,8 @@ export class RepoMutationError extends Error {
  * @property {string} id
  * @property {string} url_display
  * @property {string} default_branch
+ * @property {string|null} source_path
+ * @property {boolean} in_place
  * @property {string} workspace_dir
  * @property {boolean} cloned
  * @property {RepoHealth} health
@@ -76,7 +79,7 @@ export class RepoMutationError extends Error {
 /**
  * @param {{ repoStore: import('./repoStore.js').RepoStore, jobs?: Pick<import('./jobStore.js').JobStore, 'list'>,
  *           workspaceRoot: string, gitTimeoutMs: number, secretEnvNames?: string[], gitSyncFactory?: typeof createGitSync,
- *           allowLocal?: boolean, sshKeysDir?: string|null,
+ *           allowLocal?: boolean, sshKeysDir?: string|null, existingSourceRoots?: string[],
  *           log?: { info: (m: string) => void, error: (m: string) => void } }} opts
  *   Read-only callers (tests) may pass a repoStore with only list/getToken/tokenInfo.
  */
@@ -85,7 +88,14 @@ export function createRepoRegistry(opts) {
   const repoStore = opts.repoStore;
   const jobs = opts.jobs ?? { list: () => [] };
   const log = opts.log ?? { info: (m) => console.log(m), error: (m) => console.error(m) };
-  const rules = { allowLocal: opts.allowLocal ?? false, sshKeysDir: opts.sshKeysDir ?? null };
+  let workspaceReal = opts.workspaceRoot;
+  try { workspaceReal = fs.realpathSync(opts.workspaceRoot); } catch { /* not created yet: compare the typed path */ }
+  const rules = {
+    allowLocal: opts.allowLocal ?? false,
+    sshKeysDir: opts.sshKeysDir ?? null,
+    existingRoots: opts.existingSourceRoots ?? [],
+    workspaceRoot: workspaceReal,
+  };
 
   /** @param {import('./repoStore.js').RepoRecord} rec @returns {RepoEntry} */
   function buildEntry(rec) {
@@ -97,9 +107,20 @@ export function createRepoRegistry(opts) {
       kind: rec.kind,
       defaultBranch: rec.defaultBranch,
       sshKeyPath: rec.sshKeyPath ?? null,
+      sourcePath: rec.sourcePath ?? null,
       enabled: rec.enabled !== false,
       workspaceDir,
     });
+    if (rec.sourcePath != null) {
+      // Task 004 replaces this stub: until then an in-place job fails in "pulling" and nothing is cloned or touched.
+      return {
+        config,
+        workspaceDir,
+        gitSync: {
+          sync: async () => { throw new GitSyncError('validate', 'in-place runs are not enabled yet'); },
+        },
+      };
+    }
     return {
       config,
       workspaceDir,
@@ -118,7 +139,7 @@ export function createRepoRegistry(opts) {
   const entries = new Map();
   for (const rec of repoStore.list()) entries.set(rec.id, buildEntry(rec));
 
-  const CREATE_FIELDS = new Set(['id', 'url', 'defaultBranch', 'sshKeyPath', 'token']);
+  const CREATE_FIELDS = new Set(['id', 'url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'token']);
   const UPDATE_FIELDS = new Set(['url', 'defaultBranch', 'sshKeyPath', 'enabled', 'token']);
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const given = (v) => v !== undefined && v !== null;
@@ -217,6 +238,14 @@ export function createRepoRegistry(opts) {
       if (!v.ok) throw invalid(v.problems);
       const repo = v.repo;
       if (entries.has(repo.id) || repoStore.get(repo.id)) throw new RepoMutationError(409, `repo "${repo.id}" already exists`);
+      if (repo.sourcePath) {
+        for (const other of entries.values()) {
+          const o = other.config.sourcePath;
+          if (o && (isSameOrInside(repo.sourcePath, o) || isSameOrInside(o, repo.sourcePath))) {
+            throw new RepoMutationError(409, `sourcePath overlaps project "${other.config.id}" (${o})`);
+          }
+        }
+      }
       let token = null;
       if (repo.kind === 'https') {
         if (!given(body.token)) throw new RepoMutationError(400, 'https repos need a token');
@@ -226,6 +255,7 @@ export function createRepoRegistry(opts) {
       }
       /** @type {Record<string, unknown>} */
       const details = { url: repo.url, kind: repo.kind, defaultBranch: repo.defaultBranch, sshKeyPath: repo.sshKeyPath };
+      if (repo.sourcePath) details.source_path = repo.sourcePath;
       repoStore.tx(() => {
         repoStore.insertRepo(repo);
         if (token !== null) details.token = tokenNote(repoStore.setToken(repo.id, token).hint);
@@ -399,8 +429,10 @@ export function createRepoRegistry(opts) {
         id,
         url_display: e.config.url,
         default_branch: e.config.defaultBranch,
+        source_path: e.config.sourcePath,
+        in_place: e.config.sourcePath != null,
         workspace_dir: e.workspaceDir,
-        cloned: fs.existsSync(path.join(e.workspaceDir, '.git')),
+        cloned: e.config.sourcePath == null && fs.existsSync(path.join(e.workspaceDir, '.git')),
         health,
         last_sync: lastSync,
         counts,

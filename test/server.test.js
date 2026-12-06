@@ -574,14 +574,14 @@ const HTTPS_TOKEN = 'ghp_server_secret_1234';
 const wtmp = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-w-'));
 after(() => fs.rmSync(wtmp, { recursive: true, force: true }));
 
-async function withAdminDb(fn, { trustProxy = false } = {}) {
+async function withAdminDb(fn, { trustProxy = false, existingSourceRoots = [] } = {}) {
   const db = openDb(':memory:');
   migrate(db);
   const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
   const store = createJobStore();
   const workspaceRoot = fs.mkdtempSync(path.join(wtmp, 'ws-'));
   const registry = createRepoRegistry({
-    repoStore, jobs: store, workspaceRoot, gitTimeoutMs: 1000, allowLocal: true, sshKeysDir: wtmp, log: silent,
+    repoStore, jobs: store, workspaceRoot, gitTimeoutMs: 1000, allowLocal: true, sshKeysDir: wtmp, existingSourceRoots, log: silent,
   });
   let pokes = 0;
   const worker = {
@@ -800,4 +800,31 @@ test('adminConfigFrom passes existingSourceRoots through from the loaded service
   assert.deepEqual(c.existingSourceRoots, ['/srv/projects']);
   assert.equal(c.maxConcurrentJobs, 2);
   assert.equal('apiKey' in c, false);
+});
+
+test('admin write: in-place POST -> 201 with source_path/in_place; bad path -> 400 with problems; list shows in_place for all', async () => {
+  const roots = fs.realpathSync(fs.mkdtempSync(path.join(wtmp, 'roots-')));
+  const proj = path.join(roots, 'proj');
+  fs.mkdirSync(proj);
+  await withAdminDb(async ({ base, db }) => {
+    const res = await send(base, 'POST', '/admin/api/repos', { id: 'ip', sourcePath: proj });
+    assert.equal(res.status, 201);
+    const body = await res.json();
+    assert.equal(body.source_path, proj);
+    assert.equal(body.in_place, true);
+    assert.equal(db.prepare("SELECT source_path FROM repos WHERE id='ip'").get().source_path, proj);
+    const bad = await send(base, 'POST', '/admin/api/repos', { id: 'ip2', sourcePath: os.tmpdir() });
+    assert.equal(bad.status, 400);
+    const bb = await bad.json();
+    assert.ok(Array.isArray(bb.problems) && bb.problems.some((p) => /outside EXISTING_SOURCE_ROOTS/.test(p)));
+    const dup = await send(base, 'POST', '/admin/api/repos', { id: 'ip3', sourcePath: proj });
+    assert.equal(dup.status, 409);
+    assert.match((await dup.json()).error, /"ip"/);
+    await send(base, 'POST', '/admin/api/repos', LOCAL);
+    const list = await (await get(base, '/admin/api/repos', AUTH)).json();
+    assert.deepEqual(list.map((r) => [r.id, r.in_place]), [['ip', true], ['loc', false]]);
+    const one = await (await get(base, '/admin/api/repos/loc', AUTH)).json();
+    assert.equal(one.source_path, null);
+    assert.equal(one.in_place, false);
+  }, { existingSourceRoots: [roots] });
 });

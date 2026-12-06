@@ -159,6 +159,7 @@ export async function main() {
     secretEnvNames,
     allowLocal: config.allowLocalRepos,
     sshKeysDir: config.sshKeysDir,
+    existingSourceRoots: config.existingSourceRoots,
   });
   const runner = createClaudeRunner({
     claudeBin: config.claudeBin,

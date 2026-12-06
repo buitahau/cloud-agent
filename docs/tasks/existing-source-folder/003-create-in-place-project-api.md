@@ -1,21 +1,21 @@
 # 003. Create an in-place project through the admin API
 
 - **Feature:** [existing-source-folder](../../features/existing-source-folder.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 001, 002
-- **Branch / PR:** `feat/create-in-place-project` (PR not opened yet)
+- **Branch / PR:** `feat/create-in-place-project`
 
 ## Description
 Accept `sourcePath` on `POST /admin/api/repos`, validate it, reject overlaps with other in-place projects, store the row with the derived `url`/`kind`, and report the new fields in the repo status. Running jobs on such a project is task 004.
 
 ## Acceptance criteria
-- [ ] AC1: `POST /admin/api/repos {id, sourcePath}` with a valid folder returns 201; the row stores the realpath in `source_path` and `url`, `kind = 'local'`, `default_branch = 'main'`; an audit row `repo.create` includes `source_path`. `ALLOW_LOCAL_REPOS=false` does not block it.
-- [ ] AC2: `validateRepoInput` with `sourcePath` returns 400 `problems` for: not a trimmed absolute string or contains control characters; `realpath` fails; not a directory; realpath equal to a root or not inside any root; inside `WORKSPACE_ROOT`; not writable by the service user; `url`, `sshKeyPath` or `token` also given; feature off (`existingSourceRoots` empty).
-- [ ] AC3: A `..` path or a symlink whose realpath leaves the roots is rejected (the check uses the realpath, not the typed string).
-- [ ] AC4: The registry rejects a `sourcePath` that equals, contains, or is inside another project's `source_path` with 409 naming that project.
-- [ ] AC5: `GET /admin/api/repos` and `/repos/:id` return `source_path` and `in_place` (`true` for in-place, `false` otherwise) for every project.
-- [ ] AC6: Until task 004 lands, `buildEntry` gives in-place rows a sync stub that throws `GitSyncError("in-place runs are not enabled yet")`, so a job on such a project fails in `pulling` and nothing is cloned or touched.
+- [x] AC1: `POST /admin/api/repos {id, sourcePath}` with a valid folder returns 201; the row stores the realpath in `source_path` and `url`, `kind = 'local'`, `default_branch = 'main'`; an audit row `repo.create` includes `source_path`. `ALLOW_LOCAL_REPOS=false` does not block it.
+- [x] AC2: `validateRepoInput` with `sourcePath` returns 400 `problems` for: not a trimmed absolute string or contains control characters; `realpath` fails; not a directory; realpath equal to a root or not inside any root; inside `WORKSPACE_ROOT`; not writable by the service user; `url`, `sshKeyPath` or `token` also given; feature off (`existingSourceRoots` empty).
+- [x] AC3: A `..` path or a symlink whose realpath leaves the roots is rejected (the check uses the realpath, not the typed string).
+- [x] AC4: The registry rejects a `sourcePath` that equals, contains, or is inside another project's `source_path` with 409 naming that project.
+- [x] AC5: `GET /admin/api/repos` and `/repos/:id` return `source_path` and `in_place` (`true` for in-place, `false` otherwise) for every project.
+- [x] AC6: Until task 004 lands, `buildEntry` gives in-place rows a sync stub that throws `GitSyncError("in-place runs are not enabled yet")`, so a job on such a project fails in `pulling` and nothing is cloned or touched.
 
 ## Implementation notes
 - `src/lib/repoValidate.js`: new option `existingRoots`; check in-place first so the `ALLOW_LOCAL_REPOS` branch is never reached for these rows. Use `fs.accessSync(real, fs.constants.W_OK)`.
@@ -35,8 +35,8 @@ Accept `sourcePath` on `POST /admin/api/repos`, validate it, reject overlaps wit
 - **E2E-3** (AC4): As an admin, I want to add a second project on a subfolder of an existing in-place project, so that I get a 409 overlap error naming the first project.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [tester] Every E2E scenario automated in `test/e2e.test.js` and passing against the real service (`npm run test:e2e`)
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria` — pass · `npm test` (282 tests, 282 pass, 0 fail) · 2026-12-07 (re-verified cycle 3)
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — pass · `npm test` (282 tests, 282 pass, 0 fail) · 2026-12-07 (re-verified cycle 3)
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — pass · `npm run test:web`, `npm run build` · 2026-12-07
+- [x] [tester] Every E2E scenario automated in `test/e2e.test.js` and passing against the real service — E2E-1, E2E-2, E2E-3 and AC6 pass; T3–T8 (pre-existing job-flow block) not run: environment gap (no `.env`, no repo in DB, no claude login), accepted as N/A by the user
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments  — approve, 0 🔴 / 0 🟡 · cycle 3
