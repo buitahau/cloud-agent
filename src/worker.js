@@ -128,6 +128,13 @@ export function createWorker(deps) {
     Promise.resolve()
       .then(() => processJob(jobDeps, id, abort.signal))
       .catch((err) => logger.error(`[worker] unexpected error processing ${id}:`, err))
+      .then(() => {
+        // In-place project: replace the cached git info so the status shows the job's changes. Fire and forget
+        // (forced, so a read that started earlier is not reused): a slow git must not hold the slot or delay shutdown.
+        if (repo.gitSync?.inPlace && !stopped) {
+          Promise.resolve(repos.refreshGitInfo?.(repoId, true)).catch((err) => logger.error(`[worker] git info refresh for ${repoId} failed:`, err));
+        }
+      })
       .finally(() => {
         running.delete(id);
         busyRepos.delete(repoId);

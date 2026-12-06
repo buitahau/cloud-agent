@@ -671,3 +671,20 @@ test('clone jobs have workspace null', async () => {
   await processJob(deps, j.id);
   assert.equal(store.get(j.id).workspace, null);
 });
+
+test('git info (task 005): the worker refreshes the registry cache after an in-place job, not after a clone job', async () => {
+  const store = createJobStore();
+  const refreshed = [];
+  const statuses = [];
+  const repos = new Map([
+    ['ip', { config: { enabled: true }, gitSync: { inPlace: true, sync: async () => ({ commit: 'x' }) }, workspaceDir: '/ws/ip' }],
+    ['cl', { config: { enabled: true }, gitSync: { sync: async () => ({ commit: 'x' }) }, workspaceDir: '/ws/cl' }],
+  ]);
+  repos.refreshGitInfo = async (id, force) => { refreshed.push(id); statuses.push([store.list().find((j) => j.repo_id === id).status, force]); };
+  const claudeRunner = { run: async () => okOutcome('ok') };
+  const worker = createWorker({ store, repos, claudeRunner, maxConcurrent: 2, logger: silent });
+  for (const repoId of ['ip', 'cl']) worker.enqueue(store.create({ prompt: 'p', branch: 'main', repoId }).id);
+  for (let i = 0; i < 10; i++) await tick();
+  assert.deepEqual(refreshed, ['ip']);
+  assert.deepEqual(statuses, [['succeeded', true]], 'refresh runs after the job is terminal, forced');
+});
