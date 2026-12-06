@@ -576,3 +576,32 @@ test('registry (real git): a URL change to a different remote wipes and re-clone
     assert.equal(JSON.parse(row.details).workspace, 'wiped');
   } finally { fa.cleanup(); fb.cleanup(); fs.rmSync(root, { recursive: true, force: true }); }
 });
+
+test('in-place project: job fails in pulling with the stub error; nothing cloned or touched (AC6)', async () => {
+  const roots = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wk-ip-')));
+  const wsRoot = path.join(roots, 'ws');
+  const src = path.join(roots, 'src');
+  fs.mkdirSync(wsRoot);
+  fs.mkdirSync(src);
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+    const store = createJobStore();
+    const reg = createRepoRegistry({ repoStore, jobs: store, workspaceRoot: wsRoot, gitTimeoutMs: 30_000, existingSourceRoots: [roots], log: silent });
+    reg.create({ id: 'ip', sourcePath: src }, { actor: 'ops', ip: null });
+    let ran = 0;
+    const claudeRunner = { run: async () => { ran++; return { result: 'x' }; } };
+    const worker = createWorker({ store, repos: reg, claudeRunner, logger: silent });
+    const j = store.create({ prompt: 'hi', branch: 'main', repoId: 'ip' });
+    worker.enqueue(j.id);
+    await worker.onIdle();
+    assert.equal(store.get(j.id).status, 'failed');
+    assert.match(store.get(j.id).error, /in-place runs are not enabled yet/);
+    assert.ok(store.get(j.id).history.some((h) => h.status === 'pulling'));
+    assert.equal(store.get(j.id).history.some((h) => h.status === 'running'), false);
+    assert.equal(ran, 0);
+    assert.deepEqual(fs.readdirSync(wsRoot), []);
+    assert.deepEqual(fs.readdirSync(src), []);
+  } finally { closeDb(db); fs.rmSync(roots, { recursive: true, force: true }); }
+});

@@ -307,3 +307,73 @@ test('status(): enabled and auth fields; never the token', () => {
   assert.ok(!JSON.stringify(st).includes(TOK));
   assert.deepEqual(f.reg.listAudit({ limit: 1 }).entries.map((e) => e.action), ['repo.create']);
 });
+
+// ---- in-place projects (task 003) -------------------------------------------------------------------------------
+function ipFixture() {
+  const roots = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'roots-')));
+  const db = openDb(':memory:');
+  after(() => closeDb(db));
+  migrate(db);
+  const store = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+  const workspaceRoot = fs.mkdtempSync(path.join(tmp, 'ws-'));
+  const s = stubFactory();
+  const lines = [];
+  const reg = createRepoRegistry({
+    repoStore: store, jobs: createJobStore(), workspaceRoot, gitTimeoutMs: 1000, gitSyncFactory: s.factory,
+    allowLocal: false, existingSourceRoots: [roots], log: { info: (m) => lines.push(m), error() {} },
+  });
+  const dir = (...p) => { const d = path.join(roots, ...p); fs.mkdirSync(d, { recursive: true }); return d; };
+  const audits = () => db.prepare('SELECT * FROM audit_log ORDER BY id').all().map((r) => ({ ...r, details: JSON.parse(r.details) }));
+  return { db, store, reg, dir, audits, lines, seen: s.seen, roots };
+}
+
+test('in-place create: stores realpath as source_path and url, kind local, main; audit has source_path; ALLOW_LOCAL_REPOS=false ok', () => {
+  const f = ipFixture();
+  const d = f.dir('app');
+  const cfg = f.reg.create({ id: 'app', sourcePath: d }, CTX);
+  assert.equal(cfg.sourcePath, d);
+  assert.equal(cfg.url, d);
+  assert.equal(cfg.kind, 'local');
+  assert.equal(cfg.defaultBranch, 'main');
+  const row = f.db.prepare('SELECT * FROM repos WHERE id = ?').get('app');
+  assert.equal(row.source_path, d);
+  assert.equal(row.url, d);
+  assert.equal(row.kind, 'local');
+  const a = f.audits().find((x) => x.action === 'repo.create');
+  assert.equal(a.details.source_path, d);
+  assert.ok(f.lines.some((l) => l.includes('[audit]') && l.includes('source_path')));
+  assert.equal(f.seen.length, 0, 'no GitSync is created from the factory for in-place rows');
+});
+
+test('in-place create: validation problems -> 400 with problems; url+sourcePath conflict', () => {
+  const f = ipFixture();
+  const e = mutErr(() => f.reg.create({ id: 'app', sourcePath: '/nope/x' }, CTX), 400);
+  assert.ok(e.problems.length);
+  mutErr(() => f.reg.create({ id: 'app', sourcePath: f.dir('app'), url: 'https://h/o/r' }, CTX), 400, /cannot be combined/);
+  assert.equal(f.reg.has('app'), false);
+});
+
+test('in-place create: overlap with another in-place project (equal, child, parent) -> 409 naming it', () => {
+  const f = ipFixture();
+  f.reg.create({ id: 'one', sourcePath: f.dir('a', 'b') }, CTX);
+  mutErr(() => f.reg.create({ id: 'two', sourcePath: f.dir('a', 'b') }, CTX), 409, /"one"/);
+  mutErr(() => f.reg.create({ id: 'two', sourcePath: f.dir('a', 'b', 'c') }, CTX), 409, /"one"/);
+  mutErr(() => f.reg.create({ id: 'two', sourcePath: f.dir('a') }, CTX), 409, /"one"/);
+  f.reg.create({ id: 'three', sourcePath: f.dir('a', 'sibling') }, CTX); // siblings are fine
+  assert.deepEqual(f.reg.ids(), ['one', 'three']);
+});
+
+test('in-place status: source_path and in_place for in-place and clone projects', () => {
+  const f = ipFixture();
+  const d = f.dir('app');
+  f.reg.create({ id: 'app', sourcePath: d }, CTX);
+  f.store.insertRepo({ id: 'cl', url: 'https://github.com/o/r.git', kind: 'https', defaultBranch: 'main', sshKeyPath: null });
+  const reg2 = createRepoRegistry({ repoStore: f.store, workspaceRoot: f.roots, gitTimeoutMs: 1000, existingSourceRoots: [f.roots], log: { info() {}, error() {} } });
+  const st = reg2.status('app', createJobStore(), NO_WORKER);
+  assert.equal(st.source_path, d);
+  assert.equal(st.in_place, true);
+  assert.equal(st.cloned, false);
+  const cl = reg2.status('cl', createJobStore(), NO_WORKER);
+  assert.equal(cl.source_path, null);
+  assert.equal(cl.in_place, false);
+});
