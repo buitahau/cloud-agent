@@ -77,6 +77,10 @@ ignores them. Any other variable holding a stored repo token gets a warning and 
   `repos.json` is ignored (with a warning if it differs; set `WORKSPACE_ROOT` to that path to keep existing clones).
   If a workspace turns out to be a clone of a different repo, its jobs fail with a "delete it so it is re-cloned"
   error.
+- `EXISTING_SOURCE_ROOTS` (optional, comma-separated absolute dirs, e.g. `/srv/projects`): enables in-place projects
+  under these folders. Each entry must exist and be a directory. It must not be, contain or sit inside the service
+  dir, the working directory (which must not be `/`), the DB dir, `WORKSPACE_ROOT`, `SSH_KEYS_DIR` (default included) or `$HOME`. Warning: claude edits these
+  folders in place. In Docker the folder must also be mounted into the container.
 - Stored repos are re-checked at every startup: an invalid one (e.g. a local repo without `ALLOW_LOCAL_REPOS`) stops
   the service; a missing ssh key file or a missing https token only warns (that repo's jobs fail).
 - To add, edit, disable or delete repos, or to set a token, use the dashboard or the admin API. The import only

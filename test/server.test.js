@@ -12,7 +12,7 @@ import express from 'express';
 import { createApp, startServer, apiKeyAuth } from '../src/server.js';
 import { createJobStore } from '../src/jobStore.js';
 import { createRepoRegistry } from '../src/repoRegistry.js';
-import { createAdminRouter } from '../src/admin.js';
+import { createAdminRouter, adminConfigFrom } from '../src/admin.js';
 import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
@@ -385,7 +385,7 @@ test('SSE: client disconnect unsubscribes; closeStreams() ends open streams', as
 
 // ---- admin dashboard (/admin) ------------------------------------------------------------------------------
 
-const ADMIN = { adminUser: 'ops', adminPassword: 'admin-secret-pw' };
+const ADMIN = { adminUser: 'ops', adminPassword: 'admin-secret-pw', existingSourceRoots: ['/srv/projects'] };
 const basic = (u, p) => ({ authorization: `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}` });
 const AUTH = basic(ADMIN.adminUser, ADMIN.adminPassword);
 
@@ -495,6 +495,7 @@ test('admin: summary, repos (health from job history), repo detail, jobs list, j
     assert.equal(sum.last_24h.failed, 1);
     assert.equal(sum.persistence, true);
     assert.equal(sum.repos, 2);
+    assert.deepEqual(sum.existing_source_roots, ['/srv/projects']);
 
     const list = await (await get(base, '/admin/api/repos', AUTH)).json();
     const web = list.find((r) => r.id === 'web');
@@ -792,4 +793,11 @@ test('admin write: GET /admin/api/audit lists changes newest first with a cursor
     }
     assert.equal((await get(base, '/admin/api/audit', {})).status, 401);
   });
+});
+
+test('adminConfigFrom passes existingSourceRoots through from the loaded service config (AC5 wiring)', () => {
+  const c = adminConfigFrom({ adminUser: 'a', adminPassword: 'p', trustProxy: false, maxConcurrentJobs: 2, existingSourceRoots: ['/srv/projects'], apiKey: 'x' });
+  assert.deepEqual(c.existingSourceRoots, ['/srv/projects']);
+  assert.equal(c.maxConcurrentJobs, 2);
+  assert.equal('apiKey' in c, false);
 });

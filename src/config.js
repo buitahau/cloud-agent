@@ -3,6 +3,7 @@
 // itself and never calls dotenv (src/index.js does `dotenv.config()` first).
 // Fail fast: any problem -> throw ConfigError listing ALL problems found.
 
+import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -31,6 +32,7 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {boolean}     allowLocalRepos      ALLOW_LOCAL_REPOS (default false): allow absolute-path / file:// repos
  * @property {boolean}     trustProxy           TRUST_PROXY (default false): trust X-Forwarded-For/-Proto/-Host from a
  *                                              loopback/private-network proxy (audit ip, admin CSRF origin check)
+ * @property {string[]}    existingSourceRoots  EXISTING_SOURCE_ROOTS (comma-separated absolute dirs, default none = feature off); realpaths, deduped
  * @property {string}      sshKeysDir           SSH_KEYS_DIR (default "/run/ssh-keys", ~-expanded): ssh keys must live inside it
  * @property {string}      claudeBin            CLAUDE_BIN (default "claude")
  * @property {string}      claudePermissionMode CLAUDE_PERMISSION_MODE (default "bypassPermissions"), one of PERMISSION_MODES
@@ -171,6 +173,17 @@ export function loadConfig(env, opts = {}) {
   const trustProxy = bool('TRUST_PROXY', false);
   const sshKeysDir = path.resolve(cwd, expandHome(get('SSH_KEYS_DIR') ?? '/run/ssh-keys'));
 
+  const existingSourceRoots = parseExistingSourceRoots(get('EXISTING_SOURCE_ROOTS'), problems, {
+    protectedPaths: [
+      ['the service directory', SERVICE_DIR],
+      ['the working directory', path.resolve(cwd)],
+      ['the database directory (DB_FILE)', path.dirname(dbFile)],
+      ['WORKSPACE_ROOT', workspaceRoot],
+      ['SSH_KEYS_DIR', sshKeysDir],
+      ['the home directory', path.resolve(get('HOME') ?? os.homedir())],
+    ],
+  });
+
   const masterKey = get('MASTER_KEY');
   if (masterKey === null) {
     problems.push('MASTER_KEY is required: it encrypts the repo tokens in DB_FILE (generate one with: openssl rand -base64 32)');
@@ -188,6 +201,7 @@ export function loadConfig(env, opts = {}) {
     keyRing: /** @type {import('./secrets.js').KeyRing} */ (keyRing),
     allowLocalRepos,
     trustProxy,
+    existingSourceRoots,
     sshKeysDir,
     claudeBin: get('CLAUDE_BIN') ?? 'claude',
     claudePermissionMode,
@@ -204,6 +218,43 @@ export function loadConfig(env, opts = {}) {
     adminUser,
     adminPassword,
   });
+}
+
+/**
+ * Parse EXISTING_SOURCE_ROOTS. Pushes every problem onto `problems` (never throws).
+ * @param {string|null} raw
+ * @param {string[]} problems
+ * @param {{ protectedPaths: [string, string][] }} opts  [label, absolute path] a root must not equal, contain or sit inside
+ * @returns {string[]} realpaths, deduped
+ */
+function parseExistingSourceRoots(raw, problems, { protectedPaths }) {
+  if (raw === null) return [];
+  const real = (p) => { try { return fs.realpathSync(p); } catch { return p; } };
+  const roots = [];
+  for (const entry of raw.split(',').map((e) => e.trim()).filter(Boolean)) {
+    if (!path.isAbsolute(entry)) {
+      problems.push(`EXISTING_SOURCE_ROOTS entry must be an absolute path (got "${entry}")`);
+      continue;
+    }
+    let resolved;
+    try {
+      resolved = fs.realpathSync(entry);
+    } catch {
+      problems.push(`EXISTING_SOURCE_ROOTS entry not found: ${entry}`);
+      continue;
+    }
+    if (!fs.statSync(resolved).isDirectory()) {
+      problems.push(`EXISTING_SOURCE_ROOTS entry is not a directory: ${entry}`);
+      continue;
+    }
+    const clash = protectedPaths.find(([, p]) => [path.resolve(p), real(p)].some((q) => isSameOrInside(resolved, q) || isSameOrInside(q, resolved)));
+    if (clash) {
+      problems.push(`EXISTING_SOURCE_ROOTS entry must not be, contain or be inside ${clash[0]} (${entry})`);
+      continue;
+    }
+    if (!roots.includes(resolved)) roots.push(resolved);
+  }
+  return roots;
 }
 
 /**

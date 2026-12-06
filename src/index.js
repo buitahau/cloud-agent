@@ -11,7 +11,7 @@ import { checkClaudeAuth, ClaudeAuthError } from './claudeAuth.js';
 import { createJobStore } from './jobStore.js';
 import { createRepoRegistry } from './repoRegistry.js';
 import { createJobPersistence } from './jobPersistence.js';
-import { createAdminRouter } from './admin.js';
+import { createAdminRouter, adminConfigFrom } from './admin.js';
 import { createClaudeRunner } from './claudeRunner.js';
 import { createWorker } from './worker.js';
 import { createApp, startServer } from './server.js';
@@ -170,7 +170,7 @@ export async function main() {
   const worker = createWorker({ store, repos, claudeRunner: runner, maxConcurrent: config.maxConcurrentJobs });
   const adminRouter = config.adminPassword
     ? createAdminRouter({
-      config: { adminUser: config.adminUser, adminPassword: config.adminPassword, trustProxy: config.trustProxy },
+      config: adminConfigFrom(config),
       store,
       worker,
       repos,

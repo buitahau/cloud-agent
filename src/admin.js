@@ -31,7 +31,7 @@ const DEFAULT_PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)
 
 /**
  * @param {Object} deps
- * @param {{ adminUser: string, adminPassword: string, trustProxy?: boolean, maxConcurrentJobs?: number }} deps.config
+ * @param {{ adminUser: string, adminPassword: string, trustProxy?: boolean, maxConcurrentJobs?: number, existingSourceRoots?: string[] }} deps.config
  * @param {import('./jobStore.js').JobStore} deps.store
  * @param {Pick<import('./worker.js').Worker, 'stats'|'queueLength'|'poke'>} deps.worker
  * @param {import('./repoRegistry.js').RepoRegistry} deps.repos
@@ -40,6 +40,17 @@ const DEFAULT_PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)
  * @param {string} [deps.publicDir]            built SPA directory (default web/dist)
  * @returns {(makeSse: (findJob: (req: import('express').Request) => any) => import('express').RequestHandler) => import('express').Router}
  */
+/** The slice of the service config the admin router reads (index.js passes this, not the whole config). */
+export function adminConfigFrom(config) {
+  return {
+    adminUser: config.adminUser,
+    adminPassword: config.adminPassword,
+    trustProxy: config.trustProxy,
+    maxConcurrentJobs: config.maxConcurrentJobs,
+    existingSourceRoots: config.existingSourceRoots,
+  };
+}
+
 export function createAdminRouter(deps) {
   const { config, store, worker, repos } = deps;
   const now = deps.now ?? Date.now;
@@ -75,6 +86,7 @@ export function createAdminRouter(deps) {
         last_24h: last24h,
         repos: repos.ids().length,
         persistence: Boolean(deps.persistence),
+        existing_source_roots: config.existingSourceRoots ?? [],
       });
     });
 
