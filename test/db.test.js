@@ -206,3 +206,34 @@ test('schema constraints', () => {
     assert.throws(() => db.prepare('INSERT INTO meta (key, value) VALUES (?, ?)').run('k', 'w'), /UNIQUE/);
   } finally { closeDb(db); }
 });
+
+test('migration 2 adds source_path + partial unique index and keeps every repo_secrets row decryptable', async () => {
+  const { createKeyRing, encryptSecret, originOf } = await import('../src/secrets.js');
+  const { createRepoStore } = await import('../src/repoStore.js');
+  const ring = createKeyRing(Buffer.alloc(32, 7));
+  const db = openDb(':memory:');
+  try {
+    assert.equal(SCHEMA_VERSION, 2);
+    migrate(db, MIGRATIONS.slice(0, 1));
+    assert.equal(getSchemaVersion(db), 1);
+    assert.ok(!db.prepare('PRAGMA table_info(repos)').all().some((c) => c.name === 'source_path'));
+    for (const id of ['one', 'two']) { // raw v1 SQL: the store already expects the v2 column
+      const url = `https://github.com/o/${id}.git`;
+      db.prepare("INSERT INTO repos (id,url,kind,default_branch,enabled,created_at,updated_at) VALUES (?,?,'https','main',1,'t','t')").run(id, url);
+      const e = encryptSecret(ring, `ghp_token_${id}_1234567890`, { repoId: id, name: 'token', origin: originOf(url) });
+      db.prepare('INSERT INTO repo_secrets (repo_id,name,alg,key_id,iv,ciphertext,tag,hint,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(id, 'token', e.alg, e.key_id, e.iv, e.ciphertext, e.tag, e.hint, 't');
+    }
+    assert.deepEqual(migrate(db), { from: 1, to: 2 });
+    assert.ok(db.prepare('PRAGMA table_info(repos)').all().some((c) => c.name === 'source_path'));
+    const idx = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='repos_source_path'").get();
+    assert.match(idx.sql, /UNIQUE/i);
+    assert.equal(count(db, 'repos'), 2);
+    assert.equal(count(db, 'repo_secrets'), 2);
+    const store = createRepoStore({ db, keyRing: ring });
+    assert.equal(store.getToken('one'), 'ghp_token_one_1234567890');
+    assert.equal(store.getToken('two'), 'ghp_token_two_1234567890');
+    assert.deepEqual(store.verifySecrets(), []);
+    assert.equal(store.get('one').sourcePath, null);
+  } finally { closeDb(db); }
+});

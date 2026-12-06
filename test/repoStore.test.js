@@ -290,3 +290,67 @@ test('findEnvVarsHoldingTokens: names (never values) of env vars equal to a stor
   assert.deepEqual(findEnvVarsHoldingTokens(store, env), [{ name: 'A_PAT', repoId: 'web' }, { name: 'Z_PAT', repoId: 'web' }]);
   assert.deepEqual(findEnvVarsHoldingTokens(fresh().store, env), []);
 });
+
+const inPlace = (id, p) => ({ id, url: p, kind: 'local', defaultBranch: 'main', sshKeyPath: null, sourcePath: p });
+
+test('sourcePath round trip on insert/update; null for clone projects; same non-null path rejected by the index', () => {
+  const { store } = fresh();
+  store.insertRepo(https('web'));
+  store.insertRepo({ id: 'loc', url: '/x.git', kind: 'local', defaultBranch: 'main', sshKeyPath: null });
+  store.insertRepo(inPlace('a', '/srv/projects/a'));
+  assert.equal(store.get('web').sourcePath, null);
+  assert.equal(store.get('loc').sourcePath, null);
+  assert.equal(store.get('a').sourcePath, '/srv/projects/a');
+  assert.throws(() => store.insertRepo(inPlace('b', '/srv/projects/a')), /UNIQUE/);
+  store.insertRepo(inPlace('b', '/srv/projects/b'));
+  store.updateRepo('b', inPlace('b', '/srv/projects/c'));
+  assert.equal(store.get('b').sourcePath, '/srv/projects/c');
+  assert.equal(store.list().find((r) => r.id === 'a').sourcePath, '/srv/projects/a');
+  // several clone rows (NULL) are fine
+  store.insertRepo(https('web2'));
+});
+
+test('checkStoredRepos: in-place rows (missing folder warns; outside roots / feature off fatal; ALLOW_LOCAL_REPOS not applied)', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'root-')));
+  const other = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'other-')));
+  const inside = path.join(root, 'proj');
+  fs.mkdirSync(inside);
+  fs.symlinkSync(other, path.join(root, 'escape'));
+  const base = { allowLocal: false, sshKeysDir: tmp };
+
+  const { store } = fresh();
+  store.insertRepo(inPlace('ok', inside));
+  let r = checkStoredRepos(store, { ...base, existingSourceRoots: [root] });
+  assert.deepEqual(r, { problems: [], warnings: [] });
+
+  store.insertRepo(inPlace('gone', path.join(root, 'missing')));
+  r = checkStoredRepos(store, { ...base, existingSourceRoots: [root] });
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.warnings.length, 1);
+  assert.match(r.warnings[0], /repo "gone": source folder does not exist/);
+
+  store.insertRepo(inPlace('out', other));
+  store.insertRepo(inPlace('esc', path.join(root, 'escape')));
+  r = checkStoredRepos(store, { ...base, existingSourceRoots: [root] });
+  assert.equal(r.problems.length, 2);
+  assert.ok(r.problems.some((p) => /repo "out": .*outside EXISTING_SOURCE_ROOTS/.test(p)));
+  assert.ok(r.problems.some((p) => /repo "esc": .*outside EXISTING_SOURCE_ROOTS/.test(p)));
+
+  const off = fresh().store;
+  off.insertRepo(inPlace('ok', inside));
+  r = checkStoredRepos(off, { ...base, existingSourceRoots: [] });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /repo "ok": .*feature off/);
+  r = checkStoredRepos(off, base);
+  assert.equal(r.problems.length, 1);
+});
+
+test('updateRepo keeps source_path when the object has no sourcePath key; explicit null clears it', () => {
+  const { store } = fresh();
+  store.insertRepo(inPlace('a', '/srv/projects/a'));
+  store.updateRepo('a', { id: 'a', url: '/srv/projects/a', kind: 'local', defaultBranch: 'dev', sshKeyPath: null });
+  assert.equal(store.get('a').sourcePath, '/srv/projects/a');
+  assert.equal(store.get('a').defaultBranch, 'dev');
+  store.updateRepo('a', { id: 'a', url: '/x.git', kind: 'local', defaultBranch: 'dev', sshKeyPath: null, sourcePath: null });
+  assert.equal(store.get('a').sourcePath, null);
+});
