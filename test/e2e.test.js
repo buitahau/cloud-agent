@@ -1,5 +1,5 @@
 // Covers: T3, T5, T6, T7, T8 against the REAL claude CLI and a REAL target repo, plus the in-place project admin API
-// flows (existing-source-folder E2E-1..3, AC6). Opt-in: E2E=1 (npm run test:e2e).
+// flows (existing-source-folder 003 E2E-1..3) and the in-place run scenarios (existing-source-folder 004 E2E-1..3, AC6). Opt-in: E2E=1 (npm run test:e2e).
 // The T-suite runs against a copy (VACUUM INTO, via `node src/cli.js backup`) of the project's DB_FILE, decrypted with MASTER_KEY
 // from .env: add the target repo first (dashboard, admin API or node src/cli.js import). Costs subscription usage. T7/T8 assertions are
 // heuristic (result text mentions the agent/skill) — confirm manually via logs_tail as well.
@@ -19,7 +19,7 @@
 //   E2E_JOB_WAIT_SECONDS=1800        max wait per job
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -329,7 +329,9 @@ describe('in-place projects through the admin API (no claude run)', { skip: SKIP
     assert.equal((await admin('GET', '/admin/api/repos/child')).status, 404);
   });
 
-  test('AC6 (gap: not an E2E scenario): a job on an in-place project fails in pulling with the stub error and clones nothing', async () => {
+  test('gap (003 stub replaced by 004): a job on an in-place project runs in place and clones nothing into WORKSPACE_ROOT', async () => {
+    // Task 003 made in-place jobs fail with a stub error; task 004 replaced the stub with the read-only sync, so the
+    // job now runs claude in the folder (real claude, see the 004 block below for the detailed scenarios).
     await createInPlace('stub');
     const res = await fetch(`${ip.base}/stub/run-agent`, {
       method: 'POST',
@@ -338,15 +340,165 @@ describe('in-place projects through the admin API (no claude run)', { skip: SKIP
     });
     assert.equal(res.status, 202);
     const { id } = await res.json();
-    const end = Date.now() + 60_000;
+    const end = Date.now() + 120_000;
     let job = null;
     while (Date.now() < end) {
       job = await (await fetch(`${ip.base}/stub/run-agent/${id}`, { headers: { 'x-api-key': ip.apiKey } })).json();
       if (['succeeded', 'failed', 'timeout'].includes(job.status)) break;
       await new Promise((r) => setTimeout(r, 500));
     }
-    assert.equal(job.status, 'failed', explain(job));
-    assert.match(job.error ?? '', /in-place runs are not enabled yet/, explain(job));
+    assert.equal(job.status, 'succeeded', explain(job));
     assert.equal(fs.existsSync(path.join(ip.workspaces, 'stub')), false, 'nothing cloned into WORKSPACE_ROOT');
+  });
+});
+
+// ---- in-place runs through the real claude CLI (existing-source-folder 004) ----------------------------------------
+// Own service on a temp DB, temp JOBS_FILE and temp WORKSPACE_ROOT, EXISTING_SOURCE_ROOTS = $E2E_SOURCE_ROOT (or a temp
+// dir). Two fixture folders are created inside that root: a git checkout and a plain folder. Runs claude (subscription).
+// Named "004 E2E-n" to keep them apart from the 003 "E2E-n" scenarios above.
+
+/** Spawns a service instance on the given env and waits for it to listen. */
+async function spawnIsolatedService(env) {
+  const svc = { child: spawn(process.execPath, [path.join(ROOT, 'src', 'index.js')], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] }), base: '', log: '' };
+  svc.child.stdout.setEncoding('utf8').on('data', (c) => { svc.log += c; });
+  svc.child.stderr.setEncoding('utf8').on('data', (c) => { svc.log += c; });
+  const end = Date.now() + 180_000;
+  while (Date.now() < end) {
+    const m = /Listening on :(\d+)/.exec(svc.log);
+    if (m) { svc.base = `http://127.0.0.1:${m[1]}`; return svc; }
+    if (svc.child.exitCode !== null) break;
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  if (svc.child.exitCode === null) svc.child.kill('SIGTERM');
+  throw new Error(`service did not start:\n${svc.log}`);
+}
+
+async function stopIsolatedService(svc) {
+  if (!svc || svc.child.exitCode !== null) return;
+  svc.child.kill('SIGTERM');
+  await new Promise((r) => { svc.child.on('close', r); setTimeout(r, 15_000); });
+}
+
+describe('in-place runs through the real claude CLI (existing-source-folder 004)', { skip: SKIP, timeout: JOB_WAIT_MS + 600_000 }, () => {
+  const GIT_ID = 'e2e-004-git';
+  const PLAIN_ID = 'e2e-004-plain';
+  /** @type {{ svc: any, dir: string, roots: string, gitDir: string, plainDir: string, apiKey: string }|null} */
+  let fx = null;
+
+  const adminCall = (method, p, body) => fetch(`${fx.svc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${fx.adminPassword}`).toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const submit4 = (repoId, body) => fetch(`${fx.svc.base}/${repoId}/run-agent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': fx.apiKey },
+    body: JSON.stringify(body),
+  });
+
+  /** Poll GET /<repo>/run-agent/<id> until terminal (2s interval, JOB_WAIT_MS cap). */
+  async function waitInPlace(repoId, id) {
+    const end = Date.now() + JOB_WAIT_MS;
+    while (Date.now() < end) {
+      const res = await fetch(`${fx.svc.base}/${repoId}/run-agent/${id}`, { headers: { 'x-api-key': fx.apiKey } });
+      assert.equal(res.status, 200);
+      const job = await res.json();
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) return job;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    throw new Error(`job ${id} did not finish within ${JOB_WAIT_MS}ms`);
+  }
+
+  const gitHead = (cwd) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-004-'));
+    const rootBase = process.env.E2E_SOURCE_ROOT || path.join(dir, 'projects');
+    fs.mkdirSync(rootBase, { recursive: true });
+    const roots = fs.realpathSync(rootBase);
+    const suffix = crypto.randomBytes(4).toString('hex');
+    const gitDir = path.join(roots, `e2e-004-git-${suffix}`);
+    const plainDir = path.join(roots, `e2e-004-plain-${suffix}`);
+    fs.mkdirSync(gitDir);
+    fs.mkdirSync(plainDir);
+    // Non-bare working folder on main with one commit (a developer's own checkout).
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'e2e', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'e2e', GIT_COMMITTER_EMAIL: 'e2e@example.invalid' };
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: gitDir, env: gitEnv, stdio: 'ignore' });
+    fs.writeFileSync(path.join(gitDir, 'README.md'), 'in-place fixture\n');
+    execFileSync('git', ['add', '-A'], { cwd: gitDir, env: gitEnv, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: gitDir, env: gitEnv, stdio: 'ignore' });
+    fs.writeFileSync(path.join(plainDir, 'notes.txt'), 'plain folder\n');
+
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const svc = await spawnIsolatedService({
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      JOBS_FILE: path.join(dir, 'jobs.jsonl'),
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: roots,
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    });
+    fx = { svc, dir, roots, gitDir, plainDir, apiKey, adminPassword };
+    for (const [id, sourcePath] of [[GIT_ID, gitDir], [PLAIN_ID, plainDir]]) {
+      const res = await adminCall('POST', '/admin/api/repos', { id, sourcePath });
+      const text = await res.text();
+      assert.equal(res.status, 201, text);
+    }
+  });
+
+  after(async () => {
+    if (!fx) return;
+    await stopIsolatedService(fx.svc);
+    fs.rmSync(fx.dir, { recursive: true, force: true });
+    if (process.env.E2E_SOURCE_ROOT) {
+      fs.rmSync(fx.gitDir, { recursive: true, force: true });
+      fs.rmSync(fx.plainDir, { recursive: true, force: true });
+    }
+  });
+
+  test('004 E2E-1 / AC1, AC3, AC4, AC5: a prompt that writes a file on an in-place git folder succeeds with commit = folder HEAD, the file is in the real folder and dirty_after >= 1', T, async () => {
+    const head = gitHead(fx.gitDir);
+    const res = await submit4(GIT_ID, { prompt: 'Create a file named e2e-004.txt in the current directory containing exactly the text hello-004. Do not commit it.' });
+    assert.equal(res.status, 202);
+    const { id } = await res.json();
+    const job = await waitInPlace(GIT_ID, id);
+    assert.equal(job.status, 'succeeded', explain(job));
+    assert.ok(job.commit && head.startsWith(job.commit), `commit ${job.commit} is not the folder HEAD ${head}`);
+    assert.equal(fs.readFileSync(path.join(fx.gitDir, 'e2e-004.txt'), 'utf8').trim(), 'hello-004');
+    assert.equal(job.workspace?.in_place, true, JSON.stringify(job.workspace));
+    assert.equal(job.workspace.dirty_before, 0, JSON.stringify(job.workspace));
+    assert.ok(job.workspace.dirty_after >= 1, JSON.stringify(job.workspace));
+    assert.equal(fs.existsSync(path.join(fx.dir, 'workspaces', GIT_ID)), false, 'nothing cloned into WORKSPACE_ROOT');
+  });
+
+  test('004 E2E-2 / AC6: a run with branch "dev" on an in-place project gets 400 and queues no job', async () => {
+    const jobsBefore = await (await fetch(`${fx.svc.base}/${GIT_ID}/run-agent`, { headers: { 'x-api-key': fx.apiKey } })).json();
+    const res = await submit4(GIT_ID, { prompt: 'Reply with exactly: OK', branch: 'dev' });
+    const text = await res.text();
+    assert.equal(res.status, 400, text);
+    assert.deepEqual(JSON.parse(text), { error: 'branch is not supported for in-place projects' });
+    const after = await (await fetch(`${fx.svc.base}/${GIT_ID}/run-agent`, { headers: { 'x-api-key': fx.apiKey } })).json();
+    assert.equal(after.jobs.length, jobsBefore.jobs.length, 'no job was created');
+  });
+
+  test('004 E2E-3 / AC3: a prompt on a plain (non-git) in-place folder succeeds with commit null', T, async () => {
+    const res = await submit4(PLAIN_ID, { prompt: 'Create a file named e2e-004.txt in the current directory containing exactly the text plain-004. Do not commit anything.' });
+    assert.equal(res.status, 202);
+    const { id } = await res.json();
+    const job = await waitInPlace(PLAIN_ID, id);
+    assert.equal(job.status, 'succeeded', explain(job));
+    assert.equal(job.commit, null, explain(job));
+    assert.equal(fs.readFileSync(path.join(fx.plainDir, 'e2e-004.txt'), 'utf8').trim(), 'plain-004');
+    assert.equal(job.workspace?.in_place, true, JSON.stringify(job.workspace));
   });
 });

@@ -3,10 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { createGitSync, buildGitEnv, normalizeRemote, GitSyncError } from '../src/gitSync.js';
+import { createGitSync, createNoSync, readGitInfo, buildGitEnv, normalizeRemote, GitSyncError } from '../src/gitSync.js';
 import { SecretDecryptError } from '../src/secrets.js';
-import { createGitFixture, git } from '../test-support/gitFixture.js';
+import { createGitFixture, createWorkingFolder, git } from '../test-support/gitFixture.js';
 
 function setup(over = {}) {
   const fx = createGitFixture();
@@ -376,4 +377,127 @@ test('buildGitEnv: inherited GIT_CONFIG_* entries are replaced, other GIT_CONFIG
   assert.equal('GIT_CONFIG_KEY_9' in env, false);
   assert.equal('GIT_CONFIG_PARAMETERS' in env, false);
   assert.equal(env.GIT_CONFIG_NOSYSTEM, '1');
+});
+
+// ---- in-place sync (task 004) ----------------------------------------------------------------------------------
+
+const WRITE_VERBS = ['checkout', 'reset', 'clean', 'fetch', 'clone', 'merge', 'pull', 'push'];
+
+function ipSetup() {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nosync-')));
+  const calls = [];
+  const envs = [];
+  const run = async (o) => {
+    calls.push(o.args);
+    envs.push(o.env);
+    const { runProcess } = await import('../src/lib/processRunner.js');
+    return runProcess(o);
+  };
+  const mk = (dir, over = {}) => createNoSync({ workspaceDir: dir, existingRoots: [root], run, ...over });
+  return { root, calls, envs, mk, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
+}
+
+test('createNoSync: same interface; sync never passes a write verb to run (AC1)', async () => {
+  const s = ipSetup();
+  try {
+    const f = createWorkingFolder(path.join(s.root, 'app'));
+    fs.writeFileSync(path.join(f.dir, 'dirty.txt'), 'x');
+    const ns = s.mk(f.dir);
+    assert.equal(typeof ns.sync, 'function');
+    const r = await ns.sync('ignored');
+    assert.ok(s.calls.length >= 3);
+    for (const args of s.calls) for (const v of WRITE_VERBS) assert.ok(!args.includes(v), `${args.join(' ')} has ${v}`);
+    for (const env of s.envs) assert.equal(env.GIT_OPTIONAL_LOCKS, '0');
+    assert.equal(r.cwd, f.dir);
+    assert.equal(r.dirty, 1);
+    assert.equal(fs.readFileSync(path.join(f.dir, 'dirty.txt'), 'utf8'), 'x');
+  } finally { s.cleanup(); }
+});
+
+test('createNoSync: realpath changed (symlink swap) is refused (AC2)', async () => {
+  const s = ipSetup();
+  try {
+    const f = createWorkingFolder(path.join(s.root, 'app'));
+    const other = path.join(s.root, 'other');
+    fs.mkdirSync(other);
+    const ns = s.mk(f.dir);
+    fs.renameSync(f.dir, path.join(s.root, 'moved'));
+    fs.symlinkSync(other, f.dir);
+    await rejectsStep(ns.sync('main'), 'validate');
+    assert.equal(s.calls.length, 0, 'git never ran');
+  } finally { s.cleanup(); }
+});
+
+test('createNoSync: deleted folder, file instead of folder, and folder outside the roots are refused (AC2)', async () => {
+  const s = ipSetup();
+  try {
+    const gone = path.join(s.root, 'gone');
+    fs.mkdirSync(gone);
+    const ns = s.mk(gone);
+    fs.rmdirSync(gone);
+    await rejectsStep(ns.sync('main'), 'validate');
+
+    const file = path.join(s.root, 'file');
+    fs.writeFileSync(file, 'x');
+    await rejectsStep(s.mk(file).sync('main'), 'validate');
+
+    const f = createWorkingFolder(path.join(s.root, 'app'));
+    await rejectsStep(createNoSync({ workspaceDir: f.dir, existingRoots: [path.join(s.root, 'elsewhere')] }).sync('main'), 'validate');
+    assert.equal(s.calls.length, 0);
+  } finally { s.cleanup(); }
+});
+
+test('createNoSync: git folder returns short HEAD and branch (AC3)', async () => {
+  const s = ipSetup();
+  try {
+    const f = createWorkingFolder(path.join(s.root, 'app'));
+    const r = await s.mk(f.dir).sync('main');
+    assert.ok(f.head().startsWith(r.commit));
+    assert.equal(r.branch, 'main');
+    assert.equal(r.dirty, 0);
+    const info = await readGitInfo(f.dir);
+    assert.deepEqual(info, { branch: 'main', head: r.commit, dirty: 0 });
+  } finally { s.cleanup(); }
+});
+
+test('createNoSync: non-git folder gives commit null, logs one line, no git run (AC3)', async () => {
+  const s = ipSetup();
+  try {
+    const f = createWorkingFolder(path.join(s.root, 'plain'), { git: false });
+    const lines = [];
+    const r = await s.mk(f.dir).sync('main', (l) => lines.push(l));
+    assert.equal(r.commit, null);
+    assert.equal(lines.length, 1);
+    assert.equal(s.calls.length, 0);
+    assert.equal(await readGitInfo(f.dir), null);
+  } finally { s.cleanup(); }
+});
+
+test('createNoSync: failing git (e.g. dubious ownership) gives commit null and the job continues (AC3)', async () => {
+  const s = ipSetup();
+  try {
+    const f = createWorkingFolder(path.join(s.root, 'app'));
+    const run = async () => ({ code: 128, stdout: '', stderr: 'fatal: detected dubious ownership', timedOut: false, aborted: false, spawnError: null });
+    const lines = [];
+    const ns = createNoSync({ workspaceDir: f.dir, existingRoots: [s.root], run });
+    const r = await ns.sync('main', (l) => lines.push(l));
+    assert.equal(r.commit, null);
+    assert.equal(r.dirty, null);
+    assert.equal(lines.length, 1);
+    assert.equal(await ns.dirtyCount(), null);
+  } finally { s.cleanup(); }
+});
+
+test('createNoSync: dirtyCount returns null without running git when the folder was swapped for a symlink', async () => {
+  const s = ipSetup();
+  try {
+    const f = createWorkingFolder(path.join(s.root, 'app'));
+    const other = path.join(s.root, 'other');
+    fs.mkdirSync(other);
+    const ns = s.mk(f.dir);
+    fs.renameSync(f.dir, path.join(s.root, 'moved'));
+    fs.symlinkSync(other, f.dir);
+    assert.equal(await ns.dirtyCount(), null);
+    assert.equal(s.calls.length, 0);
+  } finally { s.cleanup(); }
 });

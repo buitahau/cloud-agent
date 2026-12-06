@@ -69,6 +69,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     result       Claude's final text (parsed JSON `.result`), whenever available
  * @property {string|null}     error        non-null iff status is "failed" or "timeout"
  * @property {ClaudeMeta|null} claude       extra (additive) field, not in spec §5 example
+ * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace  in-place jobs only (porcelain line counts)
  * @property {LogBuffer}       log          internal; exposed only as logs_tail
  * @property {Array<{status: JobStatus, at: string}>} history  every status entered, in order (admin API only)
  */
@@ -89,6 +90,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null} error
  * @property {string} logs_tail     last N log lines joined by "\n" ("" if none)
  * @property {ClaudeMeta|null} claude
+ * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace
  */
 
 export class JobNotFoundError extends Error {
@@ -110,11 +112,11 @@ export class IllegalTransitionError extends Error {
  * @property {(input: { prompt: string, branch: string, repoId?: string }) => Job} create
  *           New job with status "queued", created_at = now, all nullable fields null, fresh LogBuffer.
  * @property {(id: string) => Job|undefined} get
- * @property {(id: string, to: JobStatus, patch?: Partial<Pick<Job,'commit'|'result'|'error'|'claude'>>) => Job} transition
+ * @property {(id: string, to: JobStatus, patch?: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'>>) => Job} transition
  *           Validates `to` against TRANSITIONS[current] (throw IllegalTransitionError), applies patch,
  *           sets started_at when to === "pulling", finished_at when `to` is terminal. Throws JobNotFoundError.
  *           Also appends a log line "[job] <from> -> <to>".
- * @property {(id: string, patch: Partial<Pick<Job,'commit'|'result'|'error'|'claude'>>) => Job} update
+ * @property {(id: string, patch: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'>>) => Job} update
  *           Patch non-status fields. Throws if patch contains `status` or any key outside the allowed four.
  * @property {(id: string, text: string) => void} appendLog
  *           Push text into the job's LogBuffer. Unknown id -> silently ignore (logging must never throw).
@@ -155,6 +157,7 @@ export class IllegalTransitionError extends Error {
  * @property {string|null} error_preview  first 300 chars
  * @property {number|null} cost_usd
  * @property {number|null} num_turns
+ * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace
  */
 
 /**
@@ -171,7 +174,7 @@ export class IllegalTransitionError extends Error {
  * @param {(snapshot: object) => void} [opts.onPersist]  called on create and on every status change
  * @returns {JobStore}
  */
-const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude']);
+const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace']);
 
 export function createJobStore(opts = {}) {
   const now = opts.now ?? (() => new Date());
@@ -227,6 +230,7 @@ export function createJobStore(opts = {}) {
       result: job.result,
       error: job.error,
       claude: job.claude ? { ...job.claude } : null,
+      workspace: job.workspace ? { ...job.workspace } : null,
       history: job.history.map((h) => ({ ...h })),
       ...(terminal ? { log: [...job.log.lines] } : {}),
     };
@@ -280,6 +284,7 @@ export function createJobStore(opts = {}) {
         result: null,
         error: null,
         claude: null,
+        workspace: null,
         log: new LogBuffer(logCapacity),
         history: [{ status: STATUS.QUEUED, at: createdAt }],
       };
@@ -366,6 +371,7 @@ export function createJobStore(opts = {}) {
         error: job.error,
         logs_tail: job.log.tail(logsTailLines),
         claude: job.claude ? { ...job.claude } : null,
+        workspace: job.workspace ? { ...job.workspace } : null,
       };
     },
 
@@ -389,6 +395,7 @@ export function createJobStore(opts = {}) {
         error_preview: job.error === null ? null : (job.error.length > 300 ? `${job.error.slice(0, 300)}…` : job.error),
         cost_usd: job.claude?.total_cost_usd ?? null,
         num_turns: job.claude?.num_turns ?? null,
+        workspace: job.workspace ? { ...job.workspace } : null,
       };
     },
 
@@ -450,6 +457,7 @@ export function createJobStore(opts = {}) {
           result: r.result ?? null,
           error: r.error ?? null,
           claude: r.claude ?? null,
+          workspace: r.workspace ?? null,
           log,
           history: Array.isArray(r.history) ? r.history.map((h) => ({ status: h.status, at: h.at })) : [],
         };

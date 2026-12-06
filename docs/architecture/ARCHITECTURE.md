@@ -53,10 +53,19 @@ flowchart LR
 | `src/jobStore.js` | In-memory jobs; the **only** code allowed to change status. Status history, listing/paging, retention, per-job log ring and event ring with subscribers, snapshot/hydrate for persistence. |
 | `src/jobPersistence.js` | Optional append-only JSONL of job snapshots (`JOBS_FILE`), compacted atomically. |
 | `src/worker.js` | Scheduler: global FIFO, at most one job per repo, at most `MAX_CONCURRENT_JOBS` overall. |
-| `src/gitSync.js` | Bring a repo's workspace to a pristine checkout of `origin/<branch>`; refuse a workspace cloned from another repo; report the short commit. |
+| `src/gitSync.js` | Bring a repo's workspace to a pristine checkout of `origin/<branch>`; refuse a workspace cloned from another repo; report the short commit. `createNoSync` is the in-place variant: it never writes (only `rev-parse` and `status --porcelain`), re-checks the folder's realpath on every sync and returns `commit: null` for a non-git folder. |
 | `src/claudeRunner.js` | Run `claude -p --output-format stream-json --verbose`, map each NDJSON line to a live event (`toEvents`), classify the outcome. |
 | `src/lib/processRunner.js` | The only place that spawns processes: timeout, abort, process-group kill, output capture. |
 | `src/claudeAuth.js` | Startup check that the machine is logged in to a Claude subscription. |
+
+## Sync modes
+
+| Mode | Repo kind | Sync | claude `cwd` |
+|---|---|---|---|
+| Clone (`createGitSync`) | `source_path` is null | clone/fetch, `checkout -f -B`, `reset --hard`, `clean -fdx` of `origin/<branch>` | `WORKSPACE_ROOT/<id>` |
+| In place (`createNoSync`) | `source_path` set | none: read-only `rev-parse` + `status --porcelain`; folder realpath must equal the stored path, be inside `EXISTING_SOURCE_ROOTS` and be a directory, else the job fails in `pulling` | the realpath |
+
+In-place jobs carry `workspace: {in_place, dirty_before, dirty_after}` (porcelain line counts, read before claude starts and again after it ends, whatever the outcome). `branch` overrides are rejected at the API. The wipe guard (never delete a source folder on repo delete or edit) is task 006.
 
 ## Job lifecycle
 

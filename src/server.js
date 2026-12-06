@@ -107,6 +107,10 @@ export function createApp(deps) {
       res.status(409).json({ error: 'repo disabled' });
       return;
     }
+    if (repo.sourcePath != null && req.body?.branch !== undefined) {
+      res.status(400).json({ error: 'branch is not supported for in-place projects' });
+      return;
+    }
     const v = validateRunAgentBody(req.body);
     if (!v.ok) {
       res.status(400).json({ error: v.error });

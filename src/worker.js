@@ -184,7 +184,7 @@ export function createWorker(deps) {
  *     store.update(id, { commit })
  *     (if aborted during pulling -> 'failed' with error 'Service shutting down')
  *  3. store.transition(id, 'running')
- *  4. out = await claudeRunner.run({ prompt: job.prompt, cwd: workspaceDir, log: line => store.appendLog(id, line),
+ *  4. out = await claudeRunner.run({ prompt: job.prompt, cwd: (sync's cwd, i.e. the realpath, for in-place) ?? workspaceDir, log: line => store.appendLog(id, line),
  *                                   onEvent: (type, data) => store.appendEvent(id, type, data), signal })
  *  5. store.transition(id, out.outcome, { result: out.result, error: out.error, claude: out.meta })
  *  Any unexpected exception anywhere: if job not terminal -> transition to 'failed' with
@@ -217,8 +217,10 @@ export async function processJob(deps, id, signal) {
 
     store.transition(id, STATUS.PULLING);
     let commit;
+    let cwd = workspaceDir;
+    let dirtyBefore = null;
     try {
-      ({ commit } = await gitSync.sync(job.branch, log, signal));
+      ({ commit, cwd = workspaceDir, dirty: dirtyBefore = null } = await gitSync.sync(job.branch, log, signal));
     } catch (err) {
       const error = signal?.aborted ? 'Service shutting down' : (err?.name === 'GitSyncError'
         ? err.message
@@ -227,14 +229,24 @@ export async function processJob(deps, id, signal) {
       store.transition(id, STATUS.FAILED, { error });
       return;
     }
-    store.update(id, { commit });
+    const inPlace = gitSync.inPlace === true;
+    store.update(id, inPlace ? { commit, workspace: { in_place: true, dirty_before: dirtyBefore, dirty_after: null } } : { commit });
     if (signal?.aborted) {
       store.transition(id, STATUS.FAILED, { error: 'Service shutting down' });
       return;
     }
 
     store.transition(id, STATUS.RUNNING);
-    const out = await claudeRunner.run({ prompt: job.prompt, cwd: workspaceDir, log, onEvent, signal });
+    let out;
+    try {
+      out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent, signal });
+    } finally {
+      if (inPlace) {
+        let dirtyAfter = null;
+        try { dirtyAfter = await gitSync.dirtyCount(); } catch { /* unknown */ }
+        store.update(id, { workspace: { in_place: true, dirty_before: dirtyBefore, dirty_after: dirtyAfter } });
+      }
+    }
     store.transition(id, out.outcome, { result: out.result, error: out.error, claude: out.meta });
   } catch (err) {
     logger.error(`[worker] job ${id} internal error:`, err);

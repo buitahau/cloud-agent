@@ -577,31 +577,97 @@ test('registry (real git): a URL change to a different remote wipes and re-clone
   } finally { fa.cleanup(); fb.cleanup(); fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('in-place project: job fails in pulling with the stub error; nothing cloned or touched (AC6)', async () => {
-  const roots = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wk-ip-')));
+// ---- in-place jobs (task 004) -----------------------------------------------------------------------------------
+import { createWorkingFolder } from '../test-support/gitFixture.js';
+
+function ipWorker(claudeRunner, { gitFolder = true } = {}) {
+  const roots = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wk-ip2-')));
   const wsRoot = path.join(roots, 'ws');
-  const src = path.join(roots, 'src');
   fs.mkdirSync(wsRoot);
-  fs.mkdirSync(src);
+  const f = createWorkingFolder(path.join(roots, 'src'), { git: gitFolder });
   const db = openDb(':memory:');
-  try {
-    migrate(db);
-    const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
-    const store = createJobStore();
-    const reg = createRepoRegistry({ repoStore, jobs: store, workspaceRoot: wsRoot, gitTimeoutMs: 30_000, existingSourceRoots: [roots], log: silent });
-    reg.create({ id: 'ip', sourcePath: src }, { actor: 'ops', ip: null });
-    let ran = 0;
-    const claudeRunner = { run: async () => { ran++; return { result: 'x' }; } };
-    const worker = createWorker({ store, repos: reg, claudeRunner, logger: silent });
+  migrate(db);
+  const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+  const store = createJobStore();
+  const reg = createRepoRegistry({ repoStore, jobs: store, workspaceRoot: wsRoot, gitTimeoutMs: 30_000, existingSourceRoots: [roots], log: silent });
+  reg.create({ id: 'ip', sourcePath: f.dir }, { actor: 'ops', ip: null });
+  const worker = createWorker({ store, repos: reg, claudeRunner, logger: silent });
+  const runJob = async () => {
     const j = store.create({ prompt: 'hi', branch: 'main', repoId: 'ip' });
     worker.enqueue(j.id);
     await worker.onIdle();
-    assert.equal(store.get(j.id).status, 'failed');
-    assert.match(store.get(j.id).error, /in-place runs are not enabled yet/);
-    assert.ok(store.get(j.id).history.some((h) => h.status === 'pulling'));
-    assert.equal(store.get(j.id).history.some((h) => h.status === 'running'), false);
+    return store.get(j.id);
+  };
+  return { f, store, wsRoot, runJob, cleanup: () => { closeDb(db); fs.rmSync(roots, { recursive: true, force: true }); } };
+}
+
+test('in-place job: claude runs with cwd = realpath, commit = HEAD, workspace counts recorded (AC4, AC5)', async () => {
+  let cwd;
+  const w = ipWorker({
+    run: async (o) => {
+      cwd = o.cwd;
+      fs.writeFileSync(path.join(o.cwd, 'new.txt'), 'x');
+      return okOutcome();
+    },
+  });
+  try {
+    fs.writeFileSync(path.join(w.f.dir, 'pre.txt'), 'x');
+    const job = await w.runJob();
+    assert.equal(job.status, 'succeeded', job.error);
+    assert.equal(cwd, w.f.dir);
+    assert.ok(w.f.head().startsWith(job.commit));
+    assert.deepEqual(job.workspace, { in_place: true, dirty_before: 1, dirty_after: 2 });
+    assert.deepEqual(w.store.toPublic(job).workspace, job.workspace);
+    assert.deepEqual(w.store.toSummary(job).workspace, job.workspace);
+    assert.deepEqual(fs.readdirSync(w.wsRoot), []);
+  } finally { w.cleanup(); }
+});
+
+test('in-place job: failed and timeout outcomes still record dirty_after (AC5)', async () => {
+  for (const outcome of ['failed', 'timeout']) {
+    const w = ipWorker({
+      run: async (o) => {
+        fs.writeFileSync(path.join(o.cwd, 'partial.txt'), 'x');
+        return { outcome, result: null, error: outcome, meta: null };
+      },
+    });
+    try {
+      const job = await w.runJob();
+      assert.equal(job.status, outcome);
+      assert.deepEqual(job.workspace, { in_place: true, dirty_before: 0, dirty_after: 1 });
+    } finally { w.cleanup(); }
+  }
+});
+
+test('in-place job: non-git folder -> succeeds with commit null and null counts (AC3, AC5)', async () => {
+  const w = ipWorker({ run: async () => okOutcome() }, { gitFolder: false });
+  try {
+    const job = await w.runJob();
+    assert.equal(job.status, 'succeeded', job.error);
+    assert.equal(job.commit, null);
+    assert.deepEqual(job.workspace, { in_place: true, dirty_before: null, dirty_after: null });
+  } finally { w.cleanup(); }
+});
+
+test('in-place job: folder replaced by a symlink fails in pulling and claude is not started (AC2)', async () => {
+  let ran = 0;
+  const w = ipWorker({ run: async () => { ran++; return okOutcome(); } });
+  try {
+    const moved = `${w.f.dir}-moved`;
+    fs.renameSync(w.f.dir, moved);
+    fs.symlinkSync(moved, w.f.dir);
+    const job = await w.runJob();
+    assert.equal(job.status, 'failed');
+    assert.match(job.error, /^git validate failed/);
     assert.equal(ran, 0);
-    assert.deepEqual(fs.readdirSync(wsRoot), []);
-    assert.deepEqual(fs.readdirSync(src), []);
-  } finally { closeDb(db); fs.rmSync(roots, { recursive: true, force: true }); }
+    assert.equal(job.history.some((h) => h.status === 'running'), false);
+  } finally { w.cleanup(); }
+});
+
+test('clone jobs have workspace null', async () => {
+  const store = createJobStore();
+  const j = store.create({ prompt: 'p', branch: 'main', repoId: 'default' });
+  const deps = { store, gitSync: { sync: async () => ({ commit: 'c1' }) }, claudeRunner: { run: async () => okOutcome() }, workspaceDir: '/ws', logger: silent };
+  await processJob(deps, j.id);
+  assert.equal(store.get(j.id).workspace, null);
 });

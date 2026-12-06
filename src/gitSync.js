@@ -8,6 +8,7 @@ import { runProcess } from './lib/processRunner.js';
 import { isValidBranchName, validateRepoUrl } from './lib/validate.js';
 import { withoutSecrets } from './lib/secretEnv.js';
 import { SecretDecryptError } from './secrets.js';
+import { isSameOrInside } from './lib/repoValidate.js';
 
 /**
  * Thrown for any git failure. `step` names the failing command so the job error is readable.
@@ -41,7 +42,7 @@ export class GitSyncError extends Error {
 
 /**
  * @typedef {Object} GitSync
- * @property {(branch: string, log?: (line: string) => void, signal?: AbortSignal) => Promise<{ commit: string }>} sync
+ * @property {(branch: string, log?: (line: string) => void, signal?: AbortSignal) => Promise<{ commit: string|null, cwd?: string, dirty?: number|null }>} sync
  *           Rejects with GitSyncError on any failure. `signal` is forwarded to every run() call; if aborted,
  *           throw GitSyncError(<step>, 'aborted').
  */
@@ -158,6 +159,88 @@ export function createGitSync(opts) {
       await git('clean', ['clean', '-fdx', '-e', 'node_modules'], workspaceDir);
       const r = await git('rev-parse', ['rev-parse', '--short', 'HEAD'], workspaceDir);
       return { commit: r.stdout.trim() };
+    },
+  };
+}
+
+/**
+ * Read-only git facts about a folder: { branch, head, dirty } (dirty = `status --porcelain` line count), or null for
+ * a folder that is not a git checkout or when any git command fails (e.g. "dubious ownership"). Never throws, only
+ * runs rev-parse and status (with GIT_OPTIONAL_LOCKS=0). The folder itself must be the git root: a subfolder of a
+ * larger checkout reports null rather than the parent's state.
+ * @param {string} dir
+ * @param {{ run?: import('./lib/processRunner.js').RunFn, baseEnv?: NodeJS.ProcessEnv, secretEnvNames?: string[],
+ *           gitBin?: string, timeoutMs?: number, signal?: AbortSignal }} [opts]
+ * @returns {Promise<{ branch: string, head: string, dirty: number }|null>}
+ */
+export async function readGitInfo(dir, opts = {}) {
+  const { run = runProcess, baseEnv = process.env, secretEnvNames = [], gitBin = 'git', timeoutMs = 15_000, signal } = opts;
+  try {
+    if (!fs.existsSync(path.join(dir, '.git'))) return null;
+    // GIT_OPTIONAL_LOCKS=0: `status` must not take .git/index.lock or refresh the index on disk.
+    const env = { ...buildGitEnv({ baseEnv, repoUrl: dir, secretEnvNames }), GIT_OPTIONAL_LOCKS: '0' };
+    const git = async (args) => {
+      const r = await run({ cmd: gitBin, args, cwd: dir, env, timeoutMs, signal, onLine: () => {} });
+      if (r.aborted || r.spawnError || r.timedOut || r.code !== 0) return null;
+      return r.stdout.trim();
+    };
+    const branch = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
+    const head = await git(['rev-parse', '--short', 'HEAD']);
+    const status = await git(['status', '--porcelain']);
+    if (branch === null || head === null || status === null || !head) return null;
+    return { branch, head, dirty: status === '' ? 0 : status.split(/\r?\n/).filter(Boolean).length };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Sync object for an in-place project: it never writes. sync() re-checks the folder (realpath equals the stored
+ * path, still inside a root, still a directory), then reads branch/HEAD/dirty with read-only git commands. The
+ * branch argument is ignored. Same interface as createGitSync, plus `inPlace` and `dirtyCount()` for the worker.
+ *
+ * @param {{ workspaceDir: string, existingRoots?: string[], run?: import('./lib/processRunner.js').RunFn,
+ *           baseEnv?: NodeJS.ProcessEnv, secretEnvNames?: string[], gitBin?: string, timeoutMs?: number,
+ *           log?: (line: string) => void }} opts
+ * @returns {GitSync & { inPlace: true, dirtyCount: () => Promise<number|null> }}
+ */
+export function createNoSync(opts) {
+  const { workspaceDir, existingRoots = [], run = runProcess, baseEnv = process.env, secretEnvNames = [], gitBin = 'git', timeoutMs = 15_000 } = opts;
+  const gitOpts = { run, baseEnv, secretEnvNames, gitBin, timeoutMs };
+
+  const checkFolder = () => {
+    let real;
+    try {
+      real = fs.realpathSync(workspaceDir);
+    } catch {
+      throw new GitSyncError('validate', 'project folder is missing or not accessible');
+    }
+    if (real !== workspaceDir) throw new GitSyncError('validate', 'project folder now resolves to a different path (symlink changed)');
+    const roots = existingRoots.map((r) => { try { return fs.realpathSync(r); } catch { return r; } });
+    if (!roots.some((r) => isSameOrInside(real, r))) throw new GitSyncError('validate', 'project folder is no longer inside EXISTING_SOURCE_ROOTS');
+    let isDir = false;
+    try { isDir = fs.statSync(real).isDirectory(); } catch { /* treated as not a directory */ }
+    if (!isDir) throw new GitSyncError('validate', 'project folder is not a directory');
+    return real;
+  };
+
+  return {
+    inPlace: true,
+    async sync(_branch, log = () => {}, signal) {
+      const safeLog = (line) => { try { log(line); } catch { /* ignore */ } };
+      const cwd = checkFolder();
+      if (signal?.aborted) throw new GitSyncError('validate', 'aborted');
+      const info = await readGitInfo(cwd, { ...gitOpts, signal });
+      if (!info) safeLog('[git] not a readable git checkout; running in place without commit info');
+      else safeLog(`[git] in place on ${info.branch} at ${info.head} (${info.dirty} uncommitted)`);
+      return { commit: info?.head ?? null, branch: info?.branch ?? null, dirty: info?.dirty ?? null, cwd };
+    },
+    async dirtyCount() {
+      // Short timeout (shutdown grace is 30 s) and re-check the folder so a swapped symlink is never read.
+      let cwd;
+      try { cwd = checkFolder(); } catch { return null; }
+      const info = await readGitInfo(cwd, { ...gitOpts, timeoutMs: Math.min(timeoutMs, 10_000) });
+      return info ? info.dirty : null;
     },
   };
 }
