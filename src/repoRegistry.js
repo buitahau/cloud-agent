@@ -190,7 +190,7 @@ export function createRepoRegistry(opts) {
   for (const rec of repoStore.list()) entries.set(rec.id, buildEntry(rec));
 
   const CREATE_FIELDS = new Set(['id', 'url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'token']);
-  const UPDATE_FIELDS = new Set(['url', 'defaultBranch', 'sshKeyPath', 'enabled', 'token']);
+  const UPDATE_FIELDS = new Set(['url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'enabled', 'token']);
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const given = (v) => v !== undefined && v !== null;
   const tokenNote = (hint) => (hint ? `set …${hint}` : 'set');
@@ -233,16 +233,76 @@ export function createRepoRegistry(opts) {
   /** Log line after commit. @param {MutationContext} ctx @param {string} action @param {string} repoId @param {object} details */
   const announce = (ctx, action, repoId, details) =>
     log.info(`[audit] ${ctx.actor}${ctx.ip ? ` (${ctx.ip})` : ''} ${action} ${repoId} ${JSON.stringify(details)}`);
-  /** Deletes a clone. Never an in-place project's folder (its workspaceDir is the user's source; full guard: task 006). @param {RepoEntry} e */
-  const wipe = (e) => {
-    if (e.config.sourcePath != null) return;
-    const dir = e.workspaceDir;
+  /**
+   * The only place that deletes a workspace. Deletes only when realpath(dir) is strictly inside realpath(WORKSPACE_ROOT);
+   * otherwise logs a refusal and deletes nothing (so an in-place project's folder, or anything outside, is never touched).
+   * A missing dir is a no-op. @param {string} dir
+   */
+  const wipe = (dir) => {
     try {
+      let real;
+      try { real = fs.realpathSync(dir); } catch (err) { if (err?.code === 'ENOENT') return; throw err; }
+      let root;
+      try { root = fs.realpathSync(opts.workspaceRoot); } catch { log.error(`[repos] refused to delete ${dir}: WORKSPACE_ROOT does not resolve`); return; }
+      if (real === root || !isSameOrInside(real, root)) {
+        log.error(`[repos] refused to delete ${dir}: not strictly inside WORKSPACE_ROOT`);
+        return;
+      }
+      // Use the realpath only for the check; delete the given path so a symlink is removed, not its target.
       fs.rmSync(dir, { recursive: true, force: true });
     } catch (err) {
       log.error(`[repos] could not delete workspace ${dir}: ${err?.message ?? err}`);
     }
   };
+  /** 409 when sourcePath equals/contains/is inside another in-place project's folder. @param {string} sourcePath @param {string} [exceptId] */
+  const assertNoOverlap = (sourcePath, exceptId) => {
+    for (const other of entries.values()) {
+      const o = other.config.sourcePath;
+      if (o && other.config.id !== exceptId && (isSameOrInside(sourcePath, o) || isSameOrInside(o, sourcePath))) {
+        throw new RepoMutationError(409, `sourcePath overlaps project "${other.config.id}" (${o})`);
+      }
+    }
+  };
+  const MODE_MSG = 'mode cannot be changed; delete and recreate the project';
+
+  /** PATCH of an in-place project: sourcePath (idle only, re-validated, no overlap), defaultBranch, enabled. @param {RepoEntry} e @param {Record<string, any>} p @param {MutationContext} ctx */
+  function updateInPlace(e, p, ctx) {
+    const cur = e.config;
+    const v = validateRepoInput(
+      { id: cur.id, sourcePath: 'sourcePath' in p ? p.sourcePath : cur.sourcePath, defaultBranch: 'defaultBranch' in p ? p.defaultBranch : cur.defaultBranch },
+      rules,
+    );
+    if (!v.ok) throw invalid(v.problems);
+    const next = v.repo;
+    const pathChanged = next.sourcePath !== cur.sourcePath;
+    if (pathChanged) {
+      assertNoOverlap(next.sourcePath, cur.id);
+      const a = activity(cur.id);
+      if (a.queued || a.running) {
+        throw new RepoMutationError(409, `project has ${a.queued} queued and ${a.running} running job(s); wait for them to finish before changing the path`);
+      }
+    }
+    const enabled = 'enabled' in p ? p.enabled : cur.enabled;
+    /** @type {Record<string, unknown>} */
+    const details = {};
+    for (const [k, from, to] of /** @type {Array<[string, unknown, unknown]>} */ ([
+      ['sourcePath', cur.sourcePath, next.sourcePath],
+      ['defaultBranch', cur.defaultBranch, next.defaultBranch],
+      ['enabled', cur.enabled, enabled],
+    ])) {
+      if (from !== to) details[k] = { from, to };
+    }
+    if (!Object.keys(details).length) return cur;
+    repoStore.tx(() => {
+      repoStore.updateRepo(cur.id, next);
+      if (enabled !== cur.enabled) repoStore.setEnabled(cur.id, enabled);
+      audit(ctx, 'repo.update', cur.id, details);
+    });
+    const ne = swap(cur.id);
+    announce(ctx, 'repo.update', cur.id, details);
+    return ne.config;
+  }
+
   /** Rebuild the entry from the (committed) row. @param {string} id */
   const swap = (id) => {
     const prev = entries.get(id);
@@ -293,12 +353,7 @@ export function createRepoRegistry(opts) {
       const repo = v.repo;
       if (entries.has(repo.id) || repoStore.get(repo.id)) throw new RepoMutationError(409, `repo "${repo.id}" already exists`);
       if (repo.sourcePath) {
-        for (const other of entries.values()) {
-          const o = other.config.sourcePath;
-          if (o && (isSameOrInside(repo.sourcePath, o) || isSameOrInside(o, repo.sourcePath))) {
-            throw new RepoMutationError(409, `sourcePath overlaps project "${other.config.id}" (${o})`);
-          }
-        }
+        assertNoOverlap(repo.sourcePath);
       }
       let token = null;
       if (repo.kind === 'https') {
@@ -325,7 +380,8 @@ export function createRepoRegistry(opts) {
      * wipes the workspace after the commit. Moving to another https origin (or to https from ssh/local) needs
      * `token` in the same patch because the stored token is bound to the old origin; leaving https drops it.
      * @param {string} id
-     * @param {unknown} patch  { url?, defaultBranch?, sshKeyPath?, enabled?, token? }
+     * @param {unknown} patch  { url?, defaultBranch?, sshKeyPath?, enabled?, token?, sourcePath? } (sourcePath only for in-place projects;
+     *   url/sshKeyPath/token on an in-place project, or sourcePath on a clone project, is a 400: mode cannot be changed)
      * @param {MutationContext} ctx
      * @returns {RepoConfig}
      * @throws {RepoMutationError}
@@ -339,6 +395,13 @@ export function createRepoRegistry(opts) {
       if ('enabled' in p && typeof p.enabled !== 'boolean') throw new RepoMutationError(400, 'enabled must be true or false');
       if (keys.length === 1 && keys[0] === 'enabled') return setEnabled(id, p.enabled, ctx);
       const cur = e.config;
+      if (cur.sourcePath == null) {
+        if (given(p.sourcePath)) throw new RepoMutationError(400, MODE_MSG);
+      } else {
+        if ('url' in p || 'sshKeyPath' in p || p.sourcePath === null) throw new RepoMutationError(400, MODE_MSG);
+        if ('token' in p) throw new RepoMutationError(400, 'in-place projects have no token');
+        return updateInPlace(e, p, ctx);
+      }
       const url = 'url' in p ? p.url : cur.url;
       const urlChanged = url !== cur.url;
       // Switching away from ssh clears the key path unless the patch says otherwise.
@@ -388,7 +451,7 @@ export function createRepoRegistry(opts) {
         if (token !== null) details.token = tokenNote(repoStore.setToken(id, token).hint);
         audit(ctx, 'repo.update', id, details);
       });
-      if (wipeWorkspace) wipe(e);
+      if (wipeWorkspace) wipe(e.workspaceDir);
       const ne = swap(id);
       announce(ctx, 'repo.update', id, details);
       return ne.config;
@@ -403,6 +466,7 @@ export function createRepoRegistry(opts) {
      */
     setToken(id, token, ctx) {
       const e = mustGet(id);
+      if (e.config.sourcePath != null) throw new RepoMutationError(400, 'in-place projects have no token');
       if (e.config.kind !== 'https') throw new RepoMutationError(400, 'tokens only apply to https repos');
       const t = checkToken(token);
       /** @type {Record<string, unknown>} */
@@ -415,7 +479,7 @@ export function createRepoRegistry(opts) {
     },
 
     /**
-     * Delete a repo, its token and its workspace. 409 while it has queued/pulling/running jobs. Job history stays.
+     * Delete a repo and its token. The clone workspace is deleted for clone projects only; an in-place folder is kept. 409 while it has queued/pulling/running jobs. Job history stays.
      * @param {string} id @param {MutationContext} ctx
      * @throws {RepoMutationError}
      */
@@ -425,14 +489,17 @@ export function createRepoRegistry(opts) {
       if (a.queued || a.running) {
         throw new RepoMutationError(409, `repo has ${a.queued} queued and ${a.running} running job(s); disable it and wait for them to finish`);
       }
+      const inPlace = e.config.sourcePath != null;
+      /** @type {Record<string, unknown>} */
       const details = { url: e.config.url, kind: e.config.kind };
+      if (inPlace) details.workspace = 'kept (external)';
       repoStore.tx(() => {
         repoStore.deleteRepo(id);
         audit(ctx, 'repo.delete', id, details);
       });
       entries.delete(id);
       dropGitInfo(id);
-      wipe(e);
+      if (!inPlace) wipe(e.workspaceDir);
       announce(ctx, 'repo.delete', id, details);
     },
 
