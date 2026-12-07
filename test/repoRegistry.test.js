@@ -531,3 +531,116 @@ test('git info: a throwing reader is logged once per refresh', async () => {
   await reg.refreshGitInfo('app');
   assert.equal(errors.length, 1);
 });
+
+// ---- lifecycle guards (task 006) --------------------------------------------------------------------------------
+test('006 AC1: wipe refuses outside dirs, a symlink pointing out and WORKSPACE_ROOT itself; deletes a real clone dir', () => {
+  const f = ipFixture();
+  const ws = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'ws-w-')));
+  const lines = { error: [] };
+  const mk = (url) => {
+    const reg = createRepoRegistry({
+      repoStore: f.store, jobs: createJobStore(), workspaceRoot: ws, gitTimeoutMs: 1000, gitSyncFactory: stubFactory().factory,
+      allowLocal: true, log: { info() {}, error: (m) => lines.error.push(m) },
+    });
+    return reg;
+  };
+  const outside = fs.mkdtempSync(path.join(tmp, 'outside-'));
+  fs.writeFileSync(path.join(outside, 'f.txt'), 'x');
+  // Symlinked workspace dir pointing out: url change on a clone project wipes workspaceDir.
+  const reg = mk();
+  reg.create({ id: 'sidelink', url: 'https://github.com/o/a.git', token: 'tok' }, CTX);
+  fs.symlinkSync(outside, path.join(ws, 'sidelink'));
+  reg.update('sidelink', { url: 'https://github.com/o/b.git' }, CTX);
+  assert.ok(fs.existsSync(path.join(outside, 'f.txt')), 'symlink target untouched');
+  assert.ok(lines.error.some((m) => /refused to delete/.test(m)));
+  // A real clone dir is deleted.
+  reg.create({ id: 'real', url: 'https://github.com/o/a.git', token: 'tok' }, CTX);
+  fs.mkdirSync(path.join(ws, 'real', 'sub'), { recursive: true });
+  reg.remove('real', CTX);
+  assert.ok(!fs.existsSync(path.join(ws, 'real')));
+  // WORKSPACE_ROOT itself: a clone project whose id dir resolves to the root via symlink.
+  fs.writeFileSync(path.join(ws, 'marker'), 'x');
+  fs.symlinkSync(ws, path.join(ws, 'self'));
+  reg.create({ id: 'self', url: 'https://github.com/o/a.git', token: 'tok' }, CTX);
+  reg.remove('self', CTX);
+  assert.ok(fs.existsSync(path.join(ws, 'marker')), 'workspace root untouched');
+  // Missing dir is a no-op.
+  reg.create({ id: 'gone', url: 'https://github.com/o/a.git', token: 'tok' }, CTX);
+  const n = lines.error.length;
+  reg.remove('gone', CTX);
+  assert.equal(lines.error.length, n);
+  assert.equal(reg.has('gone'), false);
+  // A symlink inside the root pointing at a sibling dir: only the link is removed, the sibling survives.
+  fs.mkdirSync(path.join(ws, 'sib'));
+  fs.writeFileSync(path.join(ws, 'sib', 'f.txt'), 'x');
+  fs.symlinkSync(path.join(ws, 'sib'), path.join(ws, 'sibcheck'));
+  reg.create({ id: 'sibcheck', url: 'https://github.com/o/a.git', token: 'tok' }, CTX);
+  reg.remove('sibcheck', CTX);
+  assert.ok(!fs.existsSync(path.join(ws, 'sibcheck')), 'link removed');
+  assert.ok(fs.existsSync(path.join(ws, 'sib', 'f.txt')), 'sibling target survives');
+});
+
+test('006 AC2: remove of an in-place project keeps folder, drops row, audits workspace kept (external)', () => {
+  const f = ipFixture();
+  const d = f.dir('app');
+  fs.writeFileSync(path.join(d, 'keep.txt'), 'x');
+  f.reg.create({ id: 'app', sourcePath: d }, CTX);
+  f.reg.remove('app', CTX);
+  assert.ok(fs.existsSync(path.join(d, 'keep.txt')));
+  assert.equal(f.reg.has('app'), false);
+  assert.ok(!f.store.get('app'));
+  const last = f.audits().at(-1);
+  assert.equal(last.action, 'repo.delete');
+  assert.equal(last.details.workspace, 'kept (external)');
+});
+
+test('006 AC3: mode cannot be switched either way (400)', () => {
+  const f = ipFixture();
+  f.reg.create({ id: 'app', sourcePath: f.dir('app') }, CTX);
+  f.reg.create({ id: 'web', url: 'https://github.com/o/r.git', token: 'tok' }, CTX);
+  const re = /mode cannot be changed; delete and recreate the project/;
+  mutErr(() => f.reg.update('web', { sourcePath: f.dir('x') }, CTX), 400, re);
+  mutErr(() => f.reg.update('app', { url: 'https://github.com/o/r.git' }, CTX), 400, re);
+  mutErr(() => f.reg.update('app', { sshKeyPath: keyFile }, CTX), 400, re);
+  mutErr(() => f.reg.update('app', { sourcePath: null }, CTX), 400, re);
+  assert.equal(f.reg.get('app').config.sourcePath, f.dir('app'));
+});
+
+test('006 AC4: path change ok and audited; 409 with a queued job; overlap rejected; validation re-run', () => {
+  const roots = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'roots-')));
+  const jobs = createJobStore();
+  const db = openDb(':memory:');
+  after(() => closeDb(db));
+  migrate(db);
+  const store = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+  const reg = createRepoRegistry({
+    repoStore: store, jobs, workspaceRoot: fs.mkdtempSync(path.join(tmp, 'ws-')), gitTimeoutMs: 1000, gitSyncFactory: stubFactory().factory,
+    allowLocal: false, existingSourceRoots: [roots], log: { info() {}, error() {} },
+  });
+  const dir = (n) => { const d = path.join(roots, n); fs.mkdirSync(d, { recursive: true }); return d; };
+  const a = dir('a'); const b = dir('b'); const c = dir('c');
+  reg.create({ id: 'one', sourcePath: a }, CTX);
+  reg.create({ id: 'two', sourcePath: b }, CTX);
+  mutErr(() => reg.update('one', { sourcePath: b }, CTX), 409, /"two"/);
+  mutErr(() => reg.update('one', { sourcePath: '/nope/x' }, CTX), 400);
+  const j = jobs.create({ prompt: 'p', branch: 'main', repoId: 'one' });
+  mutErr(() => reg.update('one', { sourcePath: c }, CTX), 409, /queued/);
+  jobs.transition(j.id, 'pulling');
+  jobs.transition(j.id, 'running');
+  mutErr(() => reg.update('one', { sourcePath: c }, CTX), 409, /running/);
+  jobs.transition(j.id, 'failed', { error: 'x' });
+  const cfg = reg.update('one', { sourcePath: c }, CTX);
+  assert.equal(cfg.sourcePath, c);
+  assert.equal(reg.get('one').workspaceDir, c);
+  assert.equal(reg.get('one').config.url, c);
+  const row = db.prepare('SELECT details FROM audit_log ORDER BY id DESC LIMIT 1').get();
+  assert.deepEqual(JSON.parse(row.details).sourcePath, { from: a, to: c });
+  assert.ok(fs.existsSync(a), 'old folder untouched');
+});
+
+test('006 AC5: setToken on an in-place project -> 400', () => {
+  const f = ipFixture();
+  f.reg.create({ id: 'app', sourcePath: f.dir('app') }, CTX);
+  mutErr(() => f.reg.setToken('app', 'tok', CTX), 400, /in-place projects have no token/);
+  mutErr(() => f.reg.update('app', { token: 'tok' }, CTX), 400, /in-place projects have no token/);
+});

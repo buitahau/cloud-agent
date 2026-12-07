@@ -350,6 +350,48 @@ describe('in-place projects through the admin API (no claude run)', { skip: SKIP
     assert.equal(job.status, 'succeeded', explain(job));
     assert.equal(fs.existsSync(path.join(ip.workspaces, 'stub')), false, 'nothing cloned into WORKSPACE_ROOT');
   });
+
+  test('006 E2E-1 / AC2: deleting an in-place project removes it from the list but keeps its folder and files; audit says kept (external)', async () => {
+    const { dir } = await createInPlace('delete-me');
+    fs.writeFileSync(path.join(dir, 'keep.txt'), 'do not delete\n');
+
+    const res = await admin('DELETE', '/admin/api/repos/delete-me');
+    assert.equal(res.status, 204, await res.text());
+
+    assert.equal((await admin('GET', '/admin/api/repos/delete-me')).status, 404, 'row is gone');
+    const list = await (await admin('GET', '/admin/api/repos')).json();
+    assert.equal(list.some((r) => r.id === 'delete-me'), false, 'project is no longer listed');
+
+    assert.ok(fs.existsSync(dir), 'folder still exists');
+    assert.equal(fs.readFileSync(path.join(dir, 'keep.txt'), 'utf8'), 'do not delete\n', 'file still exists with its content');
+
+    const audit = await (await admin('GET', '/admin/api/audit?repo=delete-me')).json();
+    const del = audit.entries.find((e) => e.action === 'repo.delete');
+    assert.ok(del, 'repo.delete audit row');
+    assert.equal(del.details.workspace, 'kept (external)', JSON.stringify(del.details));
+  });
+
+  test('006 E2E-2 / AC3, AC5: an in-place project rejects a switch to clone mode (url, sshKeyPath, sourcePath null) and a token, each with a 400', async () => {
+    const { real } = await createInPlace('mode-lock');
+    const expectedMode = 'mode cannot be changed; delete and recreate the project';
+
+    for (const body of [{ url: 'https://example.invalid/acme/app.git' }, { sshKeyPath: '/keys/id_ed25519' }, { sourcePath: null }]) {
+      const res = await admin('PATCH', '/admin/api/repos/mode-lock', body);
+      const text = await res.text();
+      assert.equal(res.status, 400, `${JSON.stringify(body)} -> ${text}`);
+      assert.equal(JSON.parse(text).error, expectedMode, JSON.stringify(body));
+    }
+
+    const tokenRes = await admin('PUT', '/admin/api/repos/mode-lock/token', { token: 'ghp_e2e_should_not_be_stored' });
+    const tokenText = await tokenRes.text();
+    assert.equal(tokenRes.status, 400, tokenText);
+    assert.equal(JSON.parse(tokenText).error, 'in-place projects have no token');
+
+    // The rejected requests changed nothing: still in-place, same realpath, no token.
+    const detail = await (await admin('GET', '/admin/api/repos/mode-lock')).json();
+    assert.equal(detail.in_place, true);
+    assert.equal(detail.source_path, real);
+  });
 });
 
 // ---- in-place runs through the real claude CLI (existing-source-folder 004) ----------------------------------------
