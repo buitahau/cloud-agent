@@ -8,7 +8,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
 | Feature | Status | Tasks done | Owner | Spec |
 |---|---|---|---|---|
-| existing-source-folder | In progress | 7 / 7 | | [spec](existing-source-folder.md) |
+| existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
 | agent-resume-needs-input | Todo | 0 / 11 | | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Todo | 0 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Todo | 0 / 8 | | [spec](orchestrator-chat.md) |
