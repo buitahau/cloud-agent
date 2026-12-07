@@ -13,9 +13,9 @@ export interface TokenInfo { set: true; hint: string; updated_at: string }
 export interface RepoAuth { kind: RepoKind; token: TokenInfo | null; ssh_key_path: string | null }
 
 /** POST /admin/api/repos */
-export interface RepoCreate { id: string; url: string; defaultBranch?: string; sshKeyPath?: string; token?: string }
+export interface RepoCreate { id: string; url?: string; defaultBranch?: string; sshKeyPath?: string; token?: string; sourcePath?: string }
 /** PATCH /admin/api/repos/:id */
-export interface RepoPatch { url?: string; defaultBranch?: string; sshKeyPath?: string; enabled?: boolean; token?: string }
+export interface RepoPatch { url?: string; defaultBranch?: string; sshKeyPath?: string; enabled?: boolean; token?: string; sourcePath?: string }
 
 export type AuditAction = 'repo.create' | 'repo.update' | 'repo.enable' | 'repo.disable' | 'repo.delete' | 'token.set' | 'key.rotate' | 'import';
 export interface AuditEntry {
@@ -39,6 +39,7 @@ export interface Summary {
   repos: number;
   persistence: boolean;
   existing_source_roots: string[];
+  claude_permission_mode: string | null;
 }
 
 export interface LastSync {
@@ -51,10 +52,18 @@ export interface LastSync {
   job_id: string;
 }
 
+/** In-place projects only: cached git info of the folder. */
+export interface RepoGit { branch: string; head: string; dirty: number }
+
 export interface RepoStatus {
   id: string;
   url_display: string;
   default_branch: string;
+  source_path: string | null;
+  in_place: boolean;
+  git?: RepoGit | null;
+  /** True until the first background git read of an in-place project has finished. */
+  git_pending?: boolean;
   workspace_dir: string;
   cloned: boolean;
   health: RepoHealth;
@@ -99,6 +108,9 @@ export interface ClaudeInfo {
   is_error: boolean | null;
 }
 
+/** In-place jobs only: porcelain line counts around the run. */
+export interface JobWorkspace { in_place: true; dirty_before: number | null; dirty_after: number | null }
+
 export interface JobDetail {
   id: string;
   status: JobStatus;
@@ -113,6 +125,7 @@ export interface JobDetail {
   error: string | null;
   logs_tail: string[];
   claude: ClaudeInfo | null;
+  workspace?: JobWorkspace | null;
   history: { status: JobStatus; at: string }[];
   log: string[];
   events_buffered: number;

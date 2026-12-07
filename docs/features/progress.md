@@ -8,7 +8,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
 | Feature | Status | Tasks done | Owner | Spec |
 |---|---|---|---|---|
-| existing-source-folder | In progress | 6 / 7 | | [spec](existing-source-folder.md) |
+| existing-source-folder | In progress | 7 / 7 | | [spec](existing-source-folder.md) |
 | agent-resume-needs-input | Todo | 0 / 11 | | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Todo | 0 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Todo | 0 / 8 | | [spec](orchestrator-chat.md) |
@@ -26,7 +26,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 004 | [Run jobs in place with a read-only sync](../tasks/existing-source-folder/004-in-place-safe-sync-and-run.md) | Done | | Depends on 003 |
 | 005 | [Cached git info for in-place repo status](../tasks/existing-source-folder/005-in-place-git-info-cache.md) | Done | | Depends on 004 |
 | 006 | [Guard edit, delete, token and wipe for in-place projects](../tasks/existing-source-folder/006-in-place-lifecycle-guards.md) | Done | | Depends on 003 |
-| 007 | [Dashboard: in-place checkbox, path field and status](../tasks/existing-source-folder/007-in-place-dashboard-ui.md) | Todo | | Depends on 004, 005, 006 |
+| 007 | [Dashboard: in-place checkbox, path field and status](../tasks/existing-source-folder/007-in-place-dashboard-ui.md) | Done | `feat/in-place-dashboard-ui` | Depends on 004, 005, 006 |
 
 ## agent-resume-needs-input
 

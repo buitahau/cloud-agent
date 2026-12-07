@@ -74,6 +74,7 @@ export class RepoMutationError extends Error {
  * @property {boolean} enabled
  * @property {{ kind: 'https'|'ssh'|'local', token: { set: true, hint: string, updated_at: string }|null, ssh_key_path: string|null }} auth
  * @property {{ id: string, status: string, created_at: string, finished_at: string|null }|null} last_job
+ * @property {boolean} [git_pending]   in-place only: true until the first git read finished
  * @property {{ branch: string, head: string, dirty: number }|null} [git]   in-place projects only (cached, see gitInfo)
  */
 
@@ -577,7 +578,10 @@ export function createRepoRegistry(opts) {
           };
         })(),
       };
-      if (e.config.sourcePath != null) status.git = gitInfo(id);
+      if (e.config.sourcePath != null) {
+        status.git = gitInfo(id);
+        if (!gitCache.has(id)) status.git_pending = true; // first read still running: not the same as "not a git folder"
+      }
       return status;
     },
   };

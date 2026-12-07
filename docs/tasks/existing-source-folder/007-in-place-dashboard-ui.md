@@ -1,21 +1,21 @@
 # 007. Dashboard: in-place checkbox, path field and status
 
 - **Feature:** [existing-source-folder](../../features/existing-source-folder.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 004, 005, 006
-- **Branch / PR:** `feat/in-place-dashboard-ui` (PR not opened yet)
+- **Branch / PR:** `feat/in-place-dashboard-ui`
 
 ## Description
 Add the "Use an existing source folder on the server" checkbox and path field to the create form, show in-place details on the repo page and card, and warn on jobs that left edits behind.
 
 ## Acceptance criteria
-- [ ] AC1: Create form: the checkbox is enabled only when `summary.existing_source_roots` is non-empty; otherwise disabled with the tooltip "Set EXISTING_SOURCE_ROOTS on the server to enable".
-- [ ] AC2: Ticking it hides URL, branch, token and ssh-key fields, shows a required "Folder path on the server" field with the hint "Allowed roots: …", and shows the warning `Alert` "Claude runs with `<permission mode>` directly on these files. Nothing is reset or cleaned. Uncommitted changes are visible to it and may be modified. Do not run `claude` by hand in this folder while a job or an open request is active; the service only resumes sessions it started."; the request body contains `sourcePath` and none of the hidden fields.
-- [ ] AC3: `repoRules.ts` `isAbsPath` rejects relative paths client-side; server `problems` are shown on the field.
-- [ ] AC4: Edit form for an in-place project: checkbox shown ticked and read-only, path editable, token section hidden; a 409 (busy) shows the server message.
-- [ ] AC5: `RepoPage` and `RepoCard` show "In-place: `<path>`", branch, HEAD and "N uncommitted changes" (or "not a git folder") instead of "cloned / not cloned".
-- [ ] AC6: `JobPage` shows a warning "Edited tree, check it (N uncommitted changes after the job)" for in-place jobs that ended `failed` or `timeout` with `dirty_after > 0`.
+- [x] AC1: Create form: the checkbox is enabled only when `summary.existing_source_roots` is non-empty; otherwise disabled with the tooltip "Set EXISTING_SOURCE_ROOTS on the server to enable". — implemented in `web/src`; type-checked (`npm run test:web` passed) · 2026-12-07
+- [x] AC2: Ticking it hides URL, branch, token and ssh-key fields, shows a required "Folder path on the server" field with the hint "Allowed roots: …", and shows the warning `Alert` "Claude runs with `<permission mode>` directly on these files. Nothing is reset or cleaned. Uncommitted changes are visible to it and may be modified. Do not run `claude` by hand in this folder while a job or an open request is active; the service only resumes sessions it started."; the request body contains `sourcePath` and none of the hidden fields. — implemented in `web/src`; type-checked (`npm run test:web` passed) · 2026-12-07
+- [x] AC3: `repoRules.ts` `isAbsPath` rejects relative paths client-side; server `problems` are shown on the field. — implemented in `web/src`; type-checked (`npm run test:web` passed) · 2026-12-07
+- [x] AC4: Edit form for an in-place project: checkbox shown ticked and read-only, path editable, token section hidden; a 409 (busy) shows the server message. — implemented in `web/src`; type-checked (`npm run test:web` passed) · 2026-12-07
+- [x] AC5: `RepoPage` and `RepoCard` show "In-place: `<path>`", branch, HEAD and "N uncommitted changes" (or "not a git folder") instead of "cloned / not cloned". — implemented in `web/src`; type-checked (`npm run test:web` passed) · 2026-12-07
+- [x] AC6: `JobPage` shows a warning "Edited tree, check it (N uncommitted changes after the job)" for in-place jobs that ended `failed` or `timeout` with `dirty_after > 0`. — implemented in `web/src`; type-checked (`npm run test:web` passed) · 2026-12-07
 
 ## Implementation notes
 - `web/src/components/RepoForm.tsx` (`CreateForm`, `EditForm`), `web/src/lib/repoRules.ts`, `web/src/api/types.ts` (`RepoCreate.sourcePath`, `RepoPatch.sourcePath`, `RepoStatus.source_path/in_place/git`, `Job.workspace`), `web/src/pages/RepoPage.tsx`, `web/src/components/RepoCard.tsx`, `web/src/pages/JobPage.tsx`.
@@ -34,8 +34,8 @@ Add the "Use an existing source folder on the server" checkbox and path field to
 - **E2E-5** (AC4): As an admin, I want to edit an in-place project's path, so that the checkbox stays read-only and the new path is saved.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [tester] Every E2E scenario passing in a real browser driven by the tester agent's browser tool against the running service (feature Q7), with evidence recorded in the task
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria` — AC1–AC6 implemented · 2026-12-07
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — 310 pass, 0 fail (new `claude_permission_mode` assertion in test/server.test.js; new git_pending assertion in test/repoRegistry.test.js; UI covered by tsc per the task's Unit tests section, browser behaviour by E2E) · `npm test` · 2026-12-07
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — both passed · `npm run test:web`, `npm run build` (re-run cycle 2) · 2026-12-07
+- [x] [tester] Every E2E scenario passing in a real browser against the running service (E2E-1 to E2E-5 plus one AC3 gap test, headless Chrome driven over the DevTools protocol; no tester browser tool was available) — 6/6 passed · `E2E=1 node --test test/e2e-in-place-dashboard.test.js` · 2026-12-07
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 2

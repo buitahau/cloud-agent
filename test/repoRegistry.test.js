@@ -424,9 +424,13 @@ test('git info AC1: in-place status has git (null until first read), clone has n
     repoStore: f.store, jobs: createJobStore(), workspaceRoot: path.join(tmp, 'ws-gi'), gitTimeoutMs: 1000,
     gitSyncFactory: stubFactory().factory, existingSourceRoots: [f.roots], readGitInfo: async () => ({ branch: 'main', head: 'abc1234', dirty: 2 }),
   });
-  assert.equal(reg.status('app', createJobStore(), NO_WORKER).git, null);
+  const first = reg.status('app', createJobStore(), NO_WORKER);
+  assert.equal(first.git, null);
+  assert.equal(first.git_pending, true);
   await settleMicro();
-  assert.deepEqual(reg.status('app', createJobStore(), NO_WORKER).git, { branch: 'main', head: 'abc1234', dirty: 2 });
+  const second = reg.status('app', createJobStore(), NO_WORKER);
+  assert.deepEqual(second.git, { branch: 'main', head: 'abc1234', dirty: 2 });
+  assert.equal(second.git_pending, undefined);
   assert.equal('git' in reg.status('clone', createJobStore(), NO_WORKER), false);
 });
 
