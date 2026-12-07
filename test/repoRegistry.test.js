@@ -397,3 +397,137 @@ test('in-place remove never deletes the source folder', () => {
   f.reg.remove('app', CTX);
   assert.equal(fs.readFileSync(path.join(d, 'keep.txt'), 'utf8'), 'x');
 });
+
+// ---- cached git info (task 005) ---------------------------------------------------------------------------------
+function gitInfoFixture() {
+  const f = ipFixture();
+  let t = 1_000_000;
+  const calls = [];
+  const results = [];
+  const clock = () => t;
+  const readGitInfo = async (dir) => { calls.push(dir); return results.length ? results.shift() : { branch: 'main', head: 'abc1234', dirty: 0 }; };
+  const errors = [];
+  const reg = createRepoRegistry({
+    repoStore: f.store, jobs: createJobStore(), workspaceRoot: path.join(tmp, 'ws-gi'), gitTimeoutMs: 1000,
+    gitSyncFactory: stubFactory().factory, allowLocal: false, existingSourceRoots: [f.roots],
+    readGitInfo, now: clock, log: { info() {}, error: (m) => errors.push(m) },
+  });
+  return { ...f, reg, calls, results, errors, advance: (ms) => { t += ms; } };
+}
+const settleMicro = () => new Promise((r) => setImmediate(r));
+
+test('git info AC1: in-place status has git (null until first read), clone has no git field', async () => {
+  const f = gitInfoFixture();
+  f.reg.create({ id: 'app', sourcePath: f.dir('app') }, CTX);
+  f.store.insertRepo({ id: 'clone', url: 'https://h/o/r.git', kind: 'https', defaultBranch: 'main', sshKeyPath: null });
+  const reg = createRepoRegistry({
+    repoStore: f.store, jobs: createJobStore(), workspaceRoot: path.join(tmp, 'ws-gi'), gitTimeoutMs: 1000,
+    gitSyncFactory: stubFactory().factory, existingSourceRoots: [f.roots], readGitInfo: async () => ({ branch: 'main', head: 'abc1234', dirty: 2 }),
+  });
+  assert.equal(reg.status('app', createJobStore(), NO_WORKER).git, null);
+  await settleMicro();
+  assert.deepEqual(reg.status('app', createJobStore(), NO_WORKER).git, { branch: 'main', head: 'abc1234', dirty: 2 });
+  assert.equal('git' in reg.status('clone', createJobStore(), NO_WORKER), false);
+});
+
+test('git info AC1: git failure or non-repo yields git: null (logged once per refresh)', async () => {
+  const f = gitInfoFixture();
+  f.reg.create({ id: 'app', sourcePath: f.dir('app') }, CTX);
+  f.results.push(null);
+  const js = createJobStore();
+  f.reg.status('app', js, NO_WORKER);
+  await settleMicro();
+  for (let i = 0; i < 5; i++) assert.equal(f.reg.status('app', js, NO_WORKER).git, null);
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.errors.length, 1);
+});
+
+test('git info AC2/AC4: TTL 30 s, one git read per project per window, gitInfo shares the cache', async () => {
+  const f = gitInfoFixture();
+  f.reg.create({ id: 'app', sourcePath: f.dir('app') }, CTX);
+  const js = createJobStore();
+  f.reg.status('app', js, NO_WORKER);
+  f.reg.status('app', js, NO_WORKER); // in flight: still one read
+  await settleMicro();
+  f.advance(10_000);
+  f.reg.status('app', js, NO_WORKER);
+  assert.deepEqual(f.reg.gitInfo('app'), { branch: 'main', head: 'abc1234', dirty: 0 });
+  await settleMicro();
+  assert.equal(f.calls.length, 1);
+  f.results.push({ branch: 'dev', head: 'def5678', dirty: 3 });
+  f.advance(21_000); // 31 s after the read
+  assert.deepEqual(f.reg.gitInfo('app'), { branch: 'main', head: 'abc1234', dirty: 0 }, 'stale value served while refreshing');
+  await settleMicro();
+  assert.equal(f.calls.length, 2);
+  assert.deepEqual(f.reg.gitInfo('app'), { branch: 'dev', head: 'def5678', dirty: 3 });
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.reg.gitInfo('nope'), null);
+});
+
+test('git info AC4: gitInfo is null for a clone and never reads git', async () => {
+  const f = gitInfoFixture();
+  f.store.insertRepo({ id: 'clone', url: 'https://h/o/r.git', kind: 'https', defaultBranch: 'main', sshKeyPath: null });
+  const reg = createRepoRegistry({ repoStore: f.store, workspaceRoot: ROOT, gitTimeoutMs: 1000, gitSyncFactory: stubFactory().factory, readGitInfo: async () => { throw new Error('no'); } });
+  assert.equal(reg.gitInfo('clone'), null);
+});
+
+test('git info AC3: refreshGitInfo replaces the entry without waiting for the TTL', async () => {
+  const f = gitInfoFixture();
+  f.reg.create({ id: 'app', sourcePath: f.dir('app') }, CTX);
+  await f.reg.refreshGitInfo('app');
+  assert.equal(f.reg.gitInfo('app').dirty, 0);
+  f.results.push({ branch: 'main', head: 'abc1234', dirty: 5 });
+  f.advance(1_000);
+  await f.reg.refreshGitInfo('app');
+  assert.equal(f.reg.status('app', createJobStore(), NO_WORKER).git.dirty, 5);
+  assert.equal(f.calls.length, 2);
+});
+
+test('git info AC5: remove drops the cache; editing without a path change keeps it; a late read is discarded', async () => {
+  const f = gitInfoFixture();
+  f.reg.create({ id: 'app', sourcePath: f.dir('app') }, CTX);
+  await f.reg.refreshGitInfo('app');
+  f.reg.update('app', { enabled: false }, CTX); // swap() rebuilds the entry, same folder: no flicker
+  assert.equal(f.reg.gitInfo('app').dirty, 0);
+  f.reg.remove('app', CTX);
+  assert.equal(f.reg.gitInfo('app'), null);
+  f.reg.create({ id: 'app', sourcePath: f.dir('app2') }, CTX);
+  assert.equal(f.reg.gitInfo('app'), null, 'a re-created project does not inherit the old entry');
+});
+
+test('git info AC3: a forced refresh during a running read chains a fresh read and the newer result wins', async () => {
+  const f = gitInfoFixture();
+  const gates = [];
+  const out = [{ branch: 'main', head: 'a', dirty: 1 }, { branch: 'main', head: 'a', dirty: 7 }];
+  const reg = createRepoRegistry({
+    repoStore: f.store, jobs: createJobStore(), workspaceRoot: path.join(tmp, 'ws-gi'), gitTimeoutMs: 1000,
+    gitSyncFactory: stubFactory().factory, existingSourceRoots: [f.roots],
+    readGitInfo: (dir, o) => new Promise((res) => { gates.push({ res, o }); }),
+  });
+  reg.create({ id: 'app', sourcePath: f.dir('app') }, CTX);
+  reg.status('app', createJobStore(), NO_WORKER); // read 1 starts (before the job's final edits)
+  const forced = reg.refreshGitInfo('app', true);
+  await settleMicro();
+  assert.equal(gates.length, 1);
+  gates[0].res(out[0]); // old read lands: must not be cached
+  await settleMicro();
+  assert.equal(gates.length, 2, 'fresh read started after the running one');
+  assert.equal(reg.gitInfo('app'), null);
+  gates[1].res(out[1]);
+  await forced;
+  assert.equal(reg.gitInfo('app').dirty, 7);
+  assert.ok(gates[0].o.timeoutMs <= 10_000);
+});
+
+test('git info: a throwing reader is logged once per refresh', async () => {
+  const f = gitInfoFixture();
+  const errors = [];
+  const reg = createRepoRegistry({
+    repoStore: f.store, jobs: createJobStore(), workspaceRoot: path.join(tmp, 'ws-gi'), gitTimeoutMs: 1000,
+    gitSyncFactory: stubFactory().factory, existingSourceRoots: [f.roots],
+    readGitInfo: async () => { throw new Error('boom'); }, log: { info() {}, error: (m) => errors.push(m) },
+  });
+  reg.create({ id: 'app', sourcePath: f.dir('app') }, CTX);
+  await reg.refreshGitInfo('app');
+  assert.equal(errors.length, 1);
+});

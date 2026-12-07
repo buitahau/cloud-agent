@@ -14,7 +14,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { createGitSync, createNoSync, normalizeRemote } from './gitSync.js';
+import { createGitSync, createNoSync, normalizeRemote, readGitInfo as defaultReadGitInfo } from './gitSync.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { validateRepoInput, validateToken, isSameOrInside } from './lib/repoValidate.js';
 import { validateRepoUrl } from './lib/validate.js';
@@ -74,12 +74,14 @@ export class RepoMutationError extends Error {
  * @property {boolean} enabled
  * @property {{ kind: 'https'|'ssh'|'local', token: { set: true, hint: string, updated_at: string }|null, ssh_key_path: string|null }} auth
  * @property {{ id: string, status: string, created_at: string, finished_at: string|null }|null} last_job
+ * @property {{ branch: string, head: string, dirty: number }|null} [git]   in-place projects only (cached, see gitInfo)
  */
 
 /**
  * @param {{ repoStore: import('./repoStore.js').RepoStore, jobs?: Pick<import('./jobStore.js').JobStore, 'list'>,
  *           workspaceRoot: string, gitTimeoutMs: number, secretEnvNames?: string[], gitSyncFactory?: typeof createGitSync, noSyncFactory?: typeof createNoSync,
  *           allowLocal?: boolean, sshKeysDir?: string|null, existingSourceRoots?: string[],
+ *           readGitInfo?: typeof defaultReadGitInfo, now?: () => number,
  *           log?: { info: (m: string) => void, error: (m: string) => void } }} opts
  *   Read-only callers (tests) may pass a repoStore with only list/getToken/tokenInfo.
  */
@@ -96,6 +98,58 @@ export function createRepoRegistry(opts) {
     existingRoots: opts.existingSourceRoots ?? [],
     workspaceRoot: workspaceReal,
   };
+
+  // Git info of in-place folders: Map<id, {at, info}> with a TTL, so dashboard polls do not run git each time.
+  // readGitInfo is async while status() is sync: status() returns the cached value (null until the first read
+  // lands) and starts a background refresh once the entry is missing or older than the TTL (single-flight per id).
+  const GIT_INFO_TTL_MS = 30_000;
+  const readInfo = opts.readGitInfo ?? defaultReadGitInfo;
+  const now = opts.now ?? Date.now;
+  /** @type {Map<string, { at: number, info: { branch: string, head: string, dirty: number }|null }>} */
+  const gitCache = new Map();
+  /** @type {Map<string, Promise<void>>} */
+  const gitInflight = new Map();
+
+  /**
+   * Reads git now and stores the result. Never rejects; a result for a dropped/replaced entry is discarded.
+   * With `force` and a read already running, a fresh read is chained after it (the running one may predate the
+   * caller's changes) and the running one's result is discarded. The read is capped at 10 s so a hung git cannot stall callers.
+   * @param {string} id @param {boolean} [force] @returns {Promise<void>}
+   */
+  function refreshGitInfo(id, force = false) {
+    const e = entries.get(id);
+    if (!e || e.config.sourcePath == null) return Promise.resolve();
+    const running = gitInflight.get(id);
+    if (running && !force) return running;
+    const p = (async () => {
+      if (running) {
+        await running;
+        if (gitInflight.get(id) !== p) return; // dropped while waiting
+      }
+      let info = null;
+      let failed = false;
+      try {
+        info = await readInfo(e.workspaceDir, { timeoutMs: Math.min(opts.gitTimeoutMs ?? 10_000, 10_000), secretEnvNames: opts.secretEnvNames ?? [] });
+      } catch (err) {
+        failed = true;
+        log.error(`[repos] git info for ${id} failed: ${err?.message ?? err}`);
+      }
+      if (gitInflight.get(id) !== p) return; // entry dropped or edited meanwhile
+      if (info === null && !failed) log.error(`[repos] no git info for ${id} (${e.workspaceDir}): not a git checkout or git failed`);
+      gitCache.set(id, { at: now(), info });
+    })().finally(() => { if (gitInflight.get(id) === p) gitInflight.delete(id); });
+    gitInflight.set(id, p);
+    return p;
+  }
+  const dropGitInfo = (id) => { gitCache.delete(id); gitInflight.delete(id); };
+  /** @param {string} id */
+  function gitInfo(id) {
+    const e = entries.get(id);
+    if (!e || e.config.sourcePath == null) return null;
+    const c = gitCache.get(id);
+    if (!c || now() - c.at >= GIT_INFO_TTL_MS) void refreshGitInfo(id);
+    return c ? c.info : null;
+  }
 
   /** @param {import('./repoStore.js').RepoRecord} rec @returns {RepoEntry} */
   function buildEntry(rec) {
@@ -191,8 +245,10 @@ export function createRepoRegistry(opts) {
   };
   /** Rebuild the entry from the (committed) row. @param {string} id */
   const swap = (id) => {
+    const prev = entries.get(id);
     const e = buildEntry(/** @type {import('./repoStore.js').RepoRecord} */ (repoStore.get(id)));
     entries.set(id, e);
+    if (prev?.workspaceDir !== e.workspaceDir) dropGitInfo(id);
     return e;
   };
 
@@ -375,9 +431,15 @@ export function createRepoRegistry(opts) {
         audit(ctx, 'repo.delete', id, details);
       });
       entries.delete(id);
+      dropGitInfo(id);
       wipe(e);
       announce(ctx, 'repo.delete', id, details);
     },
+
+    /** Cached {branch, head, dirty} of an in-place project, or null (clone, unknown id, not a git repo, not read yet). At most one git read per project per 30 s. */
+    gitInfo,
+    /** Re-reads git now and replaces the cache entry (the worker calls it after an in-place job ends). Never rejects. */
+    refreshGitInfo,
 
     /** @param {{ repoId?: string|null, limit?: number, before?: number|null }} [q] */
     listAudit: (q) => repoStore.listAudit(q),
@@ -423,7 +485,8 @@ export function createRepoRegistry(opts) {
 
       const runningJob = worker.stats().running.find((r) => r.repoId === id);
       const last = jobs.at(-1);
-      return {
+      /** @type {RepoStatus} */
+      const status = {
         id,
         url_display: e.config.url,
         default_branch: e.config.defaultBranch,
@@ -447,6 +510,8 @@ export function createRepoRegistry(opts) {
           };
         })(),
       };
+      if (e.config.sourcePath != null) status.git = gitInfo(id);
+      return status;
     },
   };
 }
