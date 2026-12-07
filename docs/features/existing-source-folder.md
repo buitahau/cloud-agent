@@ -104,7 +104,7 @@ E2E setup: API-level parts run in `test/e2e.test.js`; dashboard parts are driven
 - Q7: How are browser E2E scenarios (dashboard flows in this and the later features) automated? The project has no browser test framework (`package.json` has no Playwright or Puppeteer) and CLAUDE.md §4 defines E2E as the Node test runner against the real service. **Recommended default:** the tester agent drives the built dashboard with its browser tool against the running service (`npm run build` then the server, or `npm run dev` + `npm run dev:web`) and records the steps and result as evidence in the task; API-level parts stay in `test/e2e.test.js`; no new npm dependency. Adding Playwright would need its own chore task and ADR. Assumption: tester browser tool, no new dependency.
 
 ## Completion checklist
-- [ ] [developer] All tasks in [docs/tasks/existing-source-folder/](../tasks/existing-source-folder/) are `Done`
+- [x] [developer] All tasks in [docs/tasks/existing-source-folder/](../tasks/existing-source-folder/) are `Done` — 001–007 all Done, no unticked checklist items · 2026-12-07
 - [ ] [developer] Every acceptance criterion (AC1–AC16) is met and ticked
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-6) pass against the real service (`npm run test:e2e` for API parts; dashboard parts with the tester agent's browser tool, Q7)
 - [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:`

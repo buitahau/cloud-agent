@@ -13,6 +13,7 @@ import { Dot, StatusTag, statusTone } from '../components/StatusTag';
 import { CopyButton, PageHeader, Panel, TimeAgo, useNow } from '../components/ui';
 import { useJobEvents } from '../hooks/useJobEvents';
 import { clock, dur, label, money, shortId, stamp } from '../lib/format';
+import { changesText } from '../lib/repoRules';
 
 const enc = encodeURIComponent;
 
@@ -123,6 +124,16 @@ export function JobPage() {
           </>
         }
       />
+
+      {j.workspace?.in_place && (j.status === 'failed' || j.status === 'timeout') && (j.workspace.dirty_after ?? 0) > 0 && (
+        <Alert
+          type="warning"
+          showIcon
+          style={{ marginBottom: 16 }}
+          data-testid="edited-tree-warning"
+          title={`Edited tree, check it (${changesText(j.workspace.dirty_after ?? 0)} after the job)`}
+        />
+      )}
 
       {j.error && (
         <Alert

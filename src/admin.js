@@ -48,6 +48,7 @@ export function adminConfigFrom(config) {
     trustProxy: config.trustProxy,
     maxConcurrentJobs: config.maxConcurrentJobs,
     existingSourceRoots: config.existingSourceRoots,
+    claudePermissionMode: config.claudePermissionMode,
   };
 }
 
@@ -87,6 +88,7 @@ export function createAdminRouter(deps) {
         repos: repos.ids().length,
         persistence: Boolean(deps.persistence),
         existing_source_roots: config.existingSourceRoots ?? [],
+        claude_permission_mode: config.claudePermissionMode ?? null,
       });
     });
 

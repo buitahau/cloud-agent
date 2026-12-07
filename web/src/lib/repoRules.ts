@@ -18,6 +18,9 @@ export function urlKind(url: string): RepoKind | null {
   return null;
 }
 
+/** Absolute POSIX path (client-side hint; the server checks it against EXISTING_SOURCE_ROOTS). */
+export const isAbsPath = (p: string) => /^\/[^\x00-\x1f\x7f]*$/.test(p);
+
 /** https origin a stored token is bound to (src/secrets.js originOf), or null. */
 export function httpsOrigin(url: string): string | null {
   try {
@@ -55,5 +58,11 @@ export function tokenWillDrop(cur: Pick<RepoStatus, 'url_display' | 'auth'>, nex
   if (nextUrl === cur.url_display || cur.auth.kind !== 'https' || !cur.auth.token) return false;
   return urlKind(nextUrl) !== 'https' || httpsOrigin(nextUrl) !== httpsOrigin(cur.url_display);
 }
+
+/** Text for "N uncommitted changes" / "not a git folder" of an in-place project. */
+export const changesText = (n: number) => `${n} uncommitted change${n === 1 ? '' : 's'}`;
+
+export const dirtyText = (git: RepoStatus['git']) =>
+  !git ? 'not a git folder' : changesText(git.dirty);
 
 export const tokenHint = (hint: string) => (hint ? `…${hint}` : '(short token)');

@@ -23,5 +23,5 @@ export function AuthInfo({ auth }: { auth: RepoAuth }) {
       </Tooltip>
     );
   }
-  return <span data-testid="auth-info" className="muted">local path · no credentials</span>;
+  return <span data-testid="auth-info" className="muted">clone from a local path · no credentials</span>;
 }

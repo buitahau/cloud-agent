@@ -57,8 +57,10 @@ function DeleteForm({ repo: r, onCancel }: { repo: RepoStatus; onCancel: () => v
   return (
     <form onSubmit={(e) => { e.preventDefault(); if (typed === r.id) del.mutate(); }}>
       <p style={{ marginTop: 0 }}>
-        This removes the repository, its stored token and its workspace clone on the server. Job history is kept.
-        This can’t be undone.
+        {r.in_place
+          ? <>This removes the project from the service. The folder <span className="mono">{r.source_path}</span> on the server is not touched. Job history is kept.</>
+          : 'This removes the repository, its stored token and its workspace clone on the server. Job history is kept.'}
+        {' '}This can’t be undone.
       </p>
       {active && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }}

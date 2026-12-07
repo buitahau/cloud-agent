@@ -1,15 +1,16 @@
-import { Alert, App, Button, Form, Input, Modal } from 'antd';
+import { Alert, App, Button, Checkbox, Form, Input, Modal, Tooltip } from 'antd';
 import { useNavigate } from 'react-router';
-import { useCreateRepo, useUpdateRepo } from '../api/queries';
+import { useCreateRepo, useSummary, useUpdateRepo } from '../api/queries';
+import { ApiError } from '../api/client';
 import type { RepoCreate, RepoKind, RepoPatch, RepoStatus } from '../api/types';
 import {
-  hasCredentials, httpsOrigin, MAX_TOKEN_LENGTH, REPO_ID_RE, RESERVED_REPO_IDS, TOKEN_BAD, tokenHint, tokenRequirement,
+  hasCredentials, httpsOrigin, isAbsPath, MAX_TOKEN_LENGTH, REPO_ID_RE, RESERVED_REPO_IDS, TOKEN_BAD, tokenHint, tokenRequirement,
   tokenWillDrop, urlKind,
 } from '../lib/repoRules';
 import { ApiErrorAlert } from './QueryError';
 
 const enc = encodeURIComponent;
-type Values = { id?: string; url: string; defaultBranch: string; sshKeyPath?: string; token?: string };
+type Values = { id?: string; url: string; defaultBranch: string; sshKeyPath?: string; token?: string; inPlace?: boolean; sourcePath?: string };
 
 const urlRules = [
   { required: true, whitespace: true, message: 'Enter the git URL' },
@@ -38,7 +39,7 @@ export const tokenRules = (required: boolean) => [
 const KIND_TEXT: Record<RepoKind, string> = {
   https: 'https · uses a token',
   ssh: 'ssh · uses a key file on the server',
-  local: 'local path · needs ALLOW_LOCAL_REPOS=true',
+  local: 'Clone from a local path · needs ALLOW_LOCAL_REPOS=true',
 };
 
 function UrlField({ kind }: { kind: RepoKind | null }) {
@@ -46,6 +47,39 @@ function UrlField({ kind }: { kind: RepoKind | null }) {
     <Form.Item name="url" label="Git URL" rules={urlRules} extra={kind ? `Detected: ${KIND_TEXT[kind]}` : undefined}>
       <Input className="mono" autoComplete="off" spellCheck={false} placeholder="https://github.com/org/repo.git or git@github.com:org/repo.git" />
     </Form.Item>
+  );
+}
+
+export const IN_PLACE_TOOLTIP = 'Set EXISTING_SOURCE_ROOTS on the server to enable';
+const IN_PLACE_LABEL = 'Use an existing source folder on the server';
+
+const pathRules = [
+  { required: true, whitespace: true, message: 'Enter the folder path' },
+  {
+    validator: (_: unknown, raw?: string) => {
+      const v = (raw ?? '').trim();
+      return !v || isAbsPath(v) ? Promise.resolve() : Promise.reject(new Error('The path must be an absolute path (start with /)'));
+    },
+  },
+];
+
+/** Server `problems` of a rejected write, to show on the path field. */
+const problemsOf = (e: unknown) => (e instanceof ApiError ? (e.problems.length ? e.problems : [e.message]) : []);
+
+function SourcePathField({ roots, serverError }: { roots: string[]; serverError: string[] }) {
+  return (
+    <Form.Item name="sourcePath" label="Folder path on the server" rules={pathRules}
+      {...(serverError.length ? { validateStatus: 'error' as const, help: serverError.join(' · ') } : {})}
+      extra={`Allowed roots: ${roots.join(', ') || 'none'}`}>
+      <Input className="mono" autoComplete="off" spellCheck={false} placeholder={`${roots[0] ?? '/srv/projects'}/my-project`} />
+    </Form.Item>
+  );
+}
+
+function InPlaceWarning({ mode }: { mode: string | null | undefined }) {
+  return (
+    <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+      title={`Claude runs with ${mode ?? 'the configured permission mode'} directly on these files. Nothing is reset or cleaned. Uncommitted changes are visible to it and may be modified. Do not run \`claude\` by hand in this folder while a job or an open request is active; the service only resumes sessions it started.`} />
   );
 }
 
@@ -94,7 +128,7 @@ export function RepoFormModal(props: ModalProps) {
   return (
     <Modal open={open} title={props.mode === 'create' ? 'Add repository' : `Edit ${props.repo.id}`} footer={null}
       destroyOnHidden maskClosable={false} width={560} onCancel={onClose}>
-      {props.mode === 'create' ? <CreateForm onDone={onClose} /> : <EditForm repo={props.repo} onDone={onClose} />}
+      {props.mode === 'create' ? <CreateForm onDone={onClose} /> : props.repo.in_place ? <InPlaceEditForm repo={props.repo} onDone={onClose} /> : <EditForm repo={props.repo} onDone={onClose} />}
     </Modal>
   );
 }
@@ -105,8 +139,18 @@ function CreateForm({ onDone }: { onDone: () => void }) {
   const nav = useNavigate();
   const { message } = App.useApp();
   const kind = urlKind((Form.useWatch('url', form) ?? '').trim());
+  const summary = useSummary();
+  const roots = summary.data?.existing_source_roots ?? [];
+  const inPlace = Boolean(Form.useWatch('inPlace', form));
+  // In-place validation problems (HTTP 400) go on the path field; other errors stay in the general alert.
+  const pathProblems = inPlace && create.error instanceof ApiError && create.error.status === 400 && create.error.problems.length > 0;
 
   const submit = (v: Values) => {
+    if (v.inPlace) {
+      const body: RepoCreate = { id: (v.id ?? '').trim(), sourcePath: (v.sourcePath ?? '').trim() };
+      create.mutate(body, { onSuccess: (r) => { form.resetFields(); message.success(`Added ${r.id}`); onDone(); nav(`/repos/${enc(r.id)}`); } });
+      return;
+    }
     const url = v.url.trim();
     const k = urlKind(url);
     const body: RepoCreate = { id: (v.id ?? '').trim(), url, defaultBranch: v.defaultBranch.trim() || 'main' };
@@ -126,7 +170,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
     <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
       initialValues={{ defaultBranch: 'main' }} disabled={create.isPending}
       onValuesChange={() => { if (create.error) create.reset(); }} onFinish={submit}>
-      <ApiErrorAlert error={create.error} />
+      {!pathProblems && <ApiErrorAlert error={create.error} />}
       <Form.Item name="id" label="Repo id" rules={[
         { required: true, message: 'Enter an id' },
         { pattern: REPO_ID_RE, message: '1–40 characters: a–z, 0–9 and “-” (not at the start or end)' },
@@ -134,15 +178,57 @@ function CreateForm({ onDone }: { onDone: () => void }) {
       ]} extra="Used in API paths (POST /<id>/run-agent) and as the workspace folder name. Can’t be changed later.">
         <Input className="mono" autoComplete="off" spellCheck={false} placeholder="web" autoFocus />
       </Form.Item>
-      <UrlField kind={kind} />
-      <BranchField />
-      {kind === 'ssh' && <SshKeyField />}
-      {kind === 'https' && (
+      <div style={{ marginBottom: 12 }}>
+        <Tooltip title={summary.isLoading || roots.length ? undefined : IN_PLACE_TOOLTIP}>
+          <span style={{ display: 'inline-block' }}>
+            <Form.Item name="inPlace" valuePropName="checked" noStyle>
+              <Checkbox disabled={summary.isLoading || !roots.length}>{IN_PLACE_LABEL}</Checkbox>
+            </Form.Item>
+          </span>
+        </Tooltip>
+      </div>
+      {inPlace && <SourcePathField roots={roots} serverError={pathProblems ? problemsOf(create.error) : []} />}
+      {inPlace && <InPlaceWarning mode={summary.data?.claude_permission_mode} />}
+      {!inPlace && <UrlField kind={kind} />}
+      {!inPlace && <BranchField />}
+      {!inPlace && kind === 'ssh' && <SshKeyField />}
+      {!inPlace && kind === 'https' && (
         <TokenField required label="Access token"
           extra="Stored encrypted on the server and never shown again; only the last 4 characters are kept as a hint." />
       )}
-      {kind === 'local' && <Alert type="info" showIcon style={{ marginBottom: 16 }} title="Local paths are only accepted when the server runs with ALLOW_LOCAL_REPOS=true." />}
+      {!inPlace && kind === 'local' && <Alert type="info" showIcon style={{ marginBottom: 16 }} title="Clone from a local path is only accepted when the server runs with ALLOW_LOCAL_REPOS=true." />}
       <FormActions pending={create.isPending} okText="Add repository" onCancel={onDone} />
+    </Form>
+  );
+}
+
+function InPlaceEditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void }) {
+  const [form] = Form.useForm<Values>();
+  const update = useUpdateRepo(r.id);
+  const { message } = App.useApp();
+  const summary = useSummary();
+  const roots = summary.data?.existing_source_roots ?? [];
+
+  const submit = (v: Values) => {
+    const next = (v.sourcePath ?? '').trim();
+    if (next === (r.source_path ?? '')) { message.info('No changes to save'); onDone(); return; }
+    update.mutate({ sourcePath: next }, { onSuccess: () => { form.resetFields(); message.success(`Saved ${r.id}`); onDone(); } });
+  };
+
+  const err = update.error;
+  // Validation problems (HTTP 400) go on the path field; other errors (409, 403, 5xx) stay in the alert.
+  const pathProblems = err instanceof ApiError && err.status === 400 && err.problems.length > 0;
+  return (
+    <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
+      initialValues={{ inPlace: true, sourcePath: r.source_path ?? '' }}
+      disabled={update.isPending} onValuesChange={() => { if (err) update.reset(); }} onFinish={submit}>
+      {err && !pathProblems && <ApiErrorAlert error={err} />}
+      <Form.Item name="inPlace" valuePropName="checked" style={{ marginBottom: 12 }}>
+        <Checkbox disabled>{IN_PLACE_LABEL}</Checkbox>
+      </Form.Item>
+      <SourcePathField roots={roots} serverError={pathProblems ? problemsOf(err) : []} />
+      <InPlaceWarning mode={summary.data?.claude_permission_mode} />
+      <FormActions pending={update.isPending} okText="Save changes" onCancel={onDone} />
     </Form>
   );
 }

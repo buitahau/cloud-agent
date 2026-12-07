@@ -10,6 +10,7 @@ import { AuditLog } from '../components/AuditLog';
 import { JobsTable } from '../components/JobsTable';
 import { QueryError } from '../components/QueryError';
 import { DeleteRepoModal, EnabledSwitch } from '../components/RepoActions';
+import { InPlaceInfo } from '../components/InPlaceInfo';
 import { AuthInfo } from '../components/RepoAuth';
 import { RepoFormModal } from '../components/RepoForm';
 import { DisabledTag, HealthTag } from '../components/StatusTag';
@@ -40,15 +41,19 @@ export function RepoPage() {
         title={<>{r.id} {!r.enabled && <DisabledTag large />} <HealthTag health={r.health} large /></>}
         sub={
           <>
-            <span className="mono">{r.url_display}<CopyButton text={r.url_display} label="Copy repo URL" /></span>
-            <span><BranchesOutlined /> default {r.default_branch}</span>
-            <AuthInfo auth={r.auth} />
+            {r.in_place ? <InPlaceInfo repo={r} /> : (
+              <>
+                <span className="mono">{r.url_display}<CopyButton text={r.url_display} label="Copy repo URL" /></span>
+                <span><BranchesOutlined /> default {r.default_branch}</span>
+                <AuthInfo auth={r.auth} />
+              </>
+            )}
           </>
         }
         extra={
           <>
             <EnabledSwitch repo={r} />
-            {r.auth.kind === 'https' && (
+            {!r.in_place && r.auth.kind === 'https' && (
               <Button icon={<KeyOutlined />} onClick={() => setDialog('token')}>{r.auth.token ? 'Replace token' : 'Set token'}</Button>
             )}
             <Button icon={<EditOutlined />} onClick={() => setDialog('edit')}>Edit</Button>
@@ -66,7 +71,7 @@ export function RepoPage() {
           description="New jobs are refused (409) and queued jobs fail. A running job finishes normally."
         />
       )}
-      {r.auth.kind === 'https' && !r.auth.token && (
+      {!r.in_place && r.auth.kind === 'https' && !r.auth.token && (
         <Alert
           type="warning"
           showIcon
@@ -127,7 +132,7 @@ export function RepoPage() {
             icon={<CloudSyncOutlined />}
             color={ls ? (ls.ok ? token.colorSuccess : token.colorError) : token.colorTextTertiary}
             value={<span style={{ fontSize: 20 }}>{ls ? <TimeAgo at={ls.at} /> : 'never'}</span>}
-            foot={ls ? <>{ls.branch}{ls.commit && <> @ <span className="mono">{ls.commit.slice(0, 8)}</span></>} · {dur(ls.duration_ms)}</> : r.cloned ? 'workspace cloned' : 'workspace not cloned yet'}
+            foot={ls ? <>{ls.branch}{ls.commit && <> @ <span className="mono">{ls.commit.slice(0, 8)}</span></>} · {dur(ls.duration_ms)}</> : r.in_place ? 'in-place folder' : r.cloned ? 'workspace cloned' : 'workspace not cloned yet'}
           />
         </Col>
       </Row>
@@ -135,7 +140,7 @@ export function RepoPage() {
       <Panel style={{ marginTop: 16 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', marginBottom: 8, fontSize: 13 }}>
           <strong>{total} job{total === 1 ? '' : 's'} in memory</strong>
-          <Tooltip title="Workspace directory on the server">
+          <Tooltip title={r.in_place ? 'Source folder on the server' : 'Workspace directory on the server'}>
             <span className="muted mono" style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
               <FolderOutlined /> {r.workspace_dir}
               <CopyButton text={r.workspace_dir} label="Copy workspace path" />

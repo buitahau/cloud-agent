@@ -385,7 +385,7 @@ test('SSE: client disconnect unsubscribes; closeStreams() ends open streams', as
 
 // ---- admin dashboard (/admin) ------------------------------------------------------------------------------
 
-const ADMIN = { adminUser: 'ops', adminPassword: 'admin-secret-pw', existingSourceRoots: ['/srv/projects'] };
+const ADMIN = { adminUser: 'ops', adminPassword: 'admin-secret-pw', existingSourceRoots: ['/srv/projects'], claudePermissionMode: 'acceptEdits' };
 const basic = (u, p) => ({ authorization: `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}` });
 const AUTH = basic(ADMIN.adminUser, ADMIN.adminPassword);
 
@@ -496,6 +496,7 @@ test('admin: summary, repos (health from job history), repo detail, jobs list, j
     assert.equal(sum.persistence, true);
     assert.equal(sum.repos, 2);
     assert.deepEqual(sum.existing_source_roots, ['/srv/projects']);
+    assert.equal(sum.claude_permission_mode, 'acceptEdits');
 
     const list = await (await get(base, '/admin/api/repos', AUTH)).json();
     const web = list.find((r) => r.id === 'web');

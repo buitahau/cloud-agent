@@ -3,6 +3,7 @@ import { theme, Tooltip } from 'antd';
 import { Link } from 'react-router';
 import type { RepoStatus } from '../api/types';
 import { dur, shortId } from '../lib/format';
+import { InPlaceInfo } from './InPlaceInfo';
 import { AuthInfo } from './RepoAuth';
 import { DisabledTag, HealthTag, healthTone, StatusTag } from './StatusTag';
 import { CopyButton, StatusDistribution, TimeAgo } from './ui';
@@ -25,8 +26,14 @@ export function RepoCard({ repo: r }: { repo: RepoStatus }) {
         </span>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginTop: -6 }}>
-        <span className="mono muted ellipsis" style={{ fontSize: 12 }} title={r.url_display}>{r.url_display}</span>
-        <CopyButton text={r.url_display} label="Copy repo URL" />
+        {r.in_place ? (
+          <span className="muted" style={{ fontSize: 12 }}><InPlaceInfo repo={r} /></span>
+        ) : (
+          <>
+            <span className="mono muted ellipsis" style={{ fontSize: 12 }} title={r.url_display}>{r.url_display}</span>
+            <CopyButton text={r.url_display} label="Copy repo URL" />
+          </>
+        )}
       </div>
 
       {ls && !ls.ok && (
@@ -48,8 +55,8 @@ export function RepoCard({ repo: r }: { repo: RepoStatus }) {
           )}
           {r.queued > 0 && <span className="muted"> · {r.queued} queued</span>}
         </dd>
-        <dt>Auth</dt>
-        <dd><AuthInfo auth={r.auth} /></dd>
+        {!r.in_place && <dt>Auth</dt>}
+        {!r.in_place && <dd><AuthInfo auth={r.auth} /></dd>}
         <dt>Last job</dt>
         <dd>
           {r.last_job ? (
@@ -70,7 +77,7 @@ export function RepoCard({ repo: r }: { repo: RepoStatus }) {
               </span>
             </Tooltip>
           ) : (
-            <span className="muted">never{r.cloned ? '' : ' · workspace not cloned yet'}</span>
+            <span className="muted">never{r.cloned || r.in_place ? '' : ' · workspace not cloned yet'}</span>
           )}
         </dd>
       </dl>
