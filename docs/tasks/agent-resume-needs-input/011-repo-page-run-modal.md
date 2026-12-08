@@ -1,7 +1,7 @@
 # 011. Repo page "Run" modal
 
 - **Feature:** [agent-resume-needs-input](../../features/agent-resume-needs-input.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 006
 - **Branch / PR:** `feat/repo-page-run-modal` (PR not opened yet)
@@ -10,11 +10,11 @@
 Add a "Run" button to the dashboard repo page that opens a modal to submit a prompt through the admin run endpoint of task 006, warns when the project waits for an answer, and offers a "Force (abandon #N)" checkbox. Frontend only; the endpoint, the guard and the audit already exist from task 006.
 
 ## Acceptance criteria
-- [ ] AC1: `RepoPage` shows a "Run" button for an enabled project; it is disabled (with a tooltip "Project is disabled") for a disabled project.
-- [ ] AC2: The button opens a modal with a prompt textarea (required, ≤ 8 kB, counter shown) and a submit button; an empty or too-long prompt cannot be submitted.
-- [ ] AC3: When the project has an open blocking request #N (from `GET /admin/api/requests?state=open&repoId=`), the modal shows "Project waits for an answer to #N" and a "Force (abandon #N)" checkbox; submitting without the checkbox shows the 409 error text from the server and keeps the modal open with the prompt intact. For an advisory request (`blocking: false`), the modal shows "Project has an open request #N (advisory); it will be abandoned when this run starts" with no Force checkbox, and submitting succeeds without `force`.
-- [ ] AC4: With "Force" ticked, the request sends `force: true`; on 202 the modal closes and the app navigates to the new job page.
-- [ ] AC5: Any other error (400, 404, 5xx) is shown in the modal as the server's `error` text; the prompt is not lost.
+- [x] AC1: `RepoPage` shows a "Run" button for an enabled project; it is disabled (with a tooltip "Project is disabled") for a disabled project.
+- [x] AC2: The button opens a modal with a prompt textarea (required, ≤ 8 kB, counter shown) and a submit button; an empty or too-long prompt cannot be submitted.
+- [x] AC3: When the project has an open blocking request #N (from `GET /admin/api/requests?state=open&repoId=`), the modal shows "Project waits for an answer to #N" and a "Force (abandon #N)" checkbox; submitting without the checkbox shows the 409 error text from the server and keeps the modal open with the prompt intact. For an advisory request (`blocking: false`), the modal shows "Project has an open request #N (advisory); it will be abandoned when this run starts" with no Force checkbox, and submitting succeeds without `force`.
+- [x] AC4: With "Force" ticked, the request sends `force: true`; on 202 the modal closes and the app navigates to the new job page.
+- [x] AC5: Any other error (400, 404, 5xx) is shown in the modal as the server's `error` text; the prompt is not lost.
 
 ## Implementation notes
 - `web/src/api/queries.ts`: `useRunRepo(id)` mutation (`POST /admin/api/repos/:id/run` with `X-Admin-Request: 1`, via the existing fetch helper) and `useOpenRequests(repoId)`; invalidate the jobs and requests queries on success.
@@ -35,10 +35,10 @@ Add a "Run" button to the dashboard repo page that opens a modal to submit a pro
 - **E2E-4** (AC1): As an admin, I want to view the repo page of a disabled project, so that the "Run" button is disabled.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests: no web unit-test runner exists, so every AC is covered by `npm run test:web` types plus the E2E scenarios; `npm test` still passes
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [tester] Every E2E scenario automated and passing in a real browser (the Run modal driven by the tester agent's browser tool against the real service)
-- [ ] [developer] Advisory case of AC3 checked manually against a seeded `failed`/`timeout` open request (advisory text shown, no Force checkbox, run starts without `force`), with the steps noted in the PR
-- [ ] [developer] README dashboard section mentions the "Run" button and the Force option
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria` — AC1–AC5 implemented and seen working in headless Chrome against the service with the fake claude · 2026-12-08
+- [x] [developer] Unit tests: no web unit-test runner exists, so every AC is covered by `npm run test:web` types plus the E2E scenarios; `npm test` still passes — modal rules also unit tested in `test/runPrompt.test.js`; 448/448 passed · `npm test` · 2026-12-08
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — type-check and build passed · `npm run test:web`, `npm run build` · 2026-12-08
+- [x] [tester] Every E2E scenario automated and passing in a real browser (E2E-1 to E2E-4 in `test/e2e-repo-run-modal.test.js`, headless Chrome against the real service and claude CLI; AC3 advisory case stays manual, see the developer item) — 6/6 passed · `E2E=1 node --test test/e2e-repo-run-modal.test.js` · 2026-12-08
+- [x] [developer] Advisory case of AC3 checked manually against a seeded `failed`/`timeout` open request (advisory text shown, no Force checkbox, run starts without `force`), with the steps noted in the PR — passed 2026-12-08. Steps (copy into the PR): temp service with `CLAUDE_BIN=test-support/fake-claude.js` and an in-place project; run prompt `[[fake:error]]` so the service stores an open `failed` request #1; open the repo page, click Run: advisory text shown, no Force checkbox; submit a prompt: navigated to the new job page and #1 is `abandoned`
+- [x] [developer] README dashboard section mentions the "Run" button and the Force option — "Run" and Force described under "Admin dashboard" · 2026-12-08
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

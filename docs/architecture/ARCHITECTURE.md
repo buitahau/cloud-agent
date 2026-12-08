@@ -2,8 +2,8 @@
 
 `cloud-agent` is a small Node/Express service. A caller submits a prompt for one of the configured repos;
 the service pulls the latest commit of that repo into the repo's own workspace, runs `claude -p` headless
-inside it, and exposes the job's status, result and live progress over HTTP. A read-only admin dashboard
-shows every repo's health and jobs.
+inside it, and exposes the job's status, result and live progress over HTTP. An admin dashboard
+shows every repo's health and jobs, manages repos and starts runs.
 
 Sequence diagrams: [diagram/sequence-diagram.md](diagram/sequence-diagram.md).
 
@@ -51,7 +51,7 @@ flowchart LR
 | `src/config.js` | Parse and validate env (fail fast; retired repos.json-era vars rejected). |
 | `src/repoRegistry.js` | The configured repos, one `gitSync` each; repo health/status derived from job history. Refuses a URL or `sourcePath` change and a delete with 409 while the project has any open input request, blocking or advisory (`hasOpenRequest`, wired from `requestStore.openAny` in `index.js`). |
 | `src/server.js` | API routes (`/repos`, `/<repo>/run-agent...`), `x-api-key` auth, `createSseHandler` (shared with admin), `closeStreams`. |
-| `src/admin.js` + `web/` | Read-only dashboard (React + Ant Design app built into `web/dist`) and its JSON API, behind HTTP Basic auth. |
+| `src/admin.js` + `web/` | Admin dashboard (React + Ant Design app built into `web/dist`) and its JSON API, behind HTTP Basic auth. |
 | `src/jobStore.js` | In-memory jobs; the **only** code allowed to change status. Status history, listing/paging, retention, per-job log ring and event ring with subscribers, snapshot/hydrate for persistence, optional `onTransition(job, from, to)` hook (a failing listener is logged and ignored). |
 | `src/stuckDetector.js` | Pure `detectAttention()`: whether a finished claude run needs a human (`asked`, `max_turns`, `timeout`, `failed`). The worker stores the result as `job.attention` in the terminal transition. |
 | `src/requestStore.js` | Durable input requests (SQLite `input_requests`, at most one open per project). The worker inserts one synchronously with the terminal transition of a job that needs attention; the admin API lists and abandons them. |
@@ -149,11 +149,13 @@ flowchart LR
 - CSP allows `style-src 'unsafe-inline'` because antd injects its styles at runtime; scripts stay `'self'` only.
 - Repo health is derived, not stored: the newest job that entered `pulling` decides it (`running` next =
   `ok`, `failed` next = `sync_error`, still pulling = `syncing`, none = `never_synced`).
-- Not mounted unless `ADMIN_PASSWORD` is set. Read-only; CSP `default-src 'self'`, `frame-ancestors 'none'`,
+- Not mounted unless `ADMIN_PASSWORD` is set. CSP `default-src 'self'`, `frame-ancestors 'none'`,
   `Cache-Control: no-store` on the API.
 - Input requests: the job page of the asking job shows the request (answer, abandon, fresh run with context; the project
   and exact text are confirmed before sending) and polls while it is open. `admin.js` derives `input_request` and
   `resumed_by` for job detail and `needs_input` for job list rows from `requestStore`; none of these are stored on the job.
+- Run: the repo page's "Run" modal posts to `POST /admin/api/repos/:id/run`. It reads the project's open request to warn
+  about it and to offer "Force (abandon #N)" for a blocking one; the server guard in `submitJob()` stays authoritative.
 
 ## Key design decisions
 

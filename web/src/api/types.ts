@@ -135,6 +135,14 @@ export interface InputRequest {
   fresh_run_prefix: string;
 }
 
+/** A row of GET /admin/api/requests (no fresh_run_prefix: only the job detail adds it). */
+export type OpenRequest = Omit<InputRequest, 'fresh_run_prefix'>;
+export interface RequestList { requests: OpenRequest[] }
+
+/** POST /admin/api/repos/:id/run */
+export interface RunRepoRequest { prompt: string; force?: boolean }
+export interface RunRepoResponse { job_id: string }
+
 /** Body of the answer and fresh-run routes. */
 export type AnswerBody = { text: string } | { option: number };
 

@@ -143,9 +143,9 @@ E2E setup: the needs-input prompt is `E2E_NEEDS_INPUT_PROMPT`; resume results ar
 - Q11: Do answers given on the dashboard job page to a `deploy` project's request need an extra confirmation or a deploy approver? **Recommended default:** no extra card on the job page: the admin is authenticated and task 010 already shows the exact project and text before sending. In chat, answers on deploy projects go through a confirm card, and on external channels they need a deploy approver ([orchestrator-chat](orchestrator-chat.md), [chat-channel-zalo](chat-channel-zalo.md)). Assumption: as stated.
 
 ## Completion checklist
-- [ ] [developer] All tasks in [docs/tasks/agent-resume-needs-input/](../tasks/agent-resume-needs-input/) are `Done`
+- [x] [developer] All tasks in [docs/tasks/agent-resume-needs-input/](../tasks/agent-resume-needs-input/) are `Done` — 11/11 tasks Done in progress.md · 2026-12-08
 - [ ] [developer] Every acceptance criterion (AC1–AC16) is met and ticked
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-9) pass against the real service and claude CLI (`npm run test:e2e`; job page flows with the tester agent's browser tool)
-- [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:`
+- [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` — Q1–Q11 each record an `Assumption:` · 2026-12-08
 - [x] [developer] `docs/architecture/claude-cli-contract.md` and the ADR exist and are linked above — both files exist and are listed under "Related ADRs / architecture" · 2026-12-08
 - [ ] [developer] `progress.md`, README, Dockerfile and `docs/architecture/ARCHITECTURE.md` are up to date

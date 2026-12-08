@@ -1,6 +1,6 @@
 import {
   BranchesOutlined, CheckCircleOutlined, CloudSyncOutlined, DeleteOutlined, EditOutlined, FolderOutlined, KeyOutlined,
-  PlayCircleOutlined, WarningOutlined,
+  PlayCircleOutlined, SendOutlined, WarningOutlined,
 } from '@ant-design/icons';
 import { Alert, Button, Col, Row, Skeleton, Tabs, theme, Tooltip } from 'antd';
 import { useState } from 'react';
@@ -14,6 +14,7 @@ import { InPlaceInfo } from '../components/InPlaceInfo';
 import { AuthInfo } from '../components/RepoAuth';
 import { RepoFormModal } from '../components/RepoForm';
 import { DisabledTag, HealthTag } from '../components/StatusTag';
+import { RunModal } from '../components/RunModal';
 import { TokenModal } from '../components/TokenModal';
 import { CopyButton, PageHeader, Panel, StatTile, StatusDistribution, TimeAgo } from '../components/ui';
 import { dur, shortId } from '../lib/format';
@@ -22,7 +23,7 @@ export function RepoPage() {
   const { id = '' } = useParams();
   const { token } = theme.useToken();
   const repo = useRepo(id);
-  const [dialog, setDialog] = useState<null | 'edit' | 'token' | 'delete'>(null);
+  const [dialog, setDialog] = useState<null | 'run' | 'edit' | 'token' | 'delete'>(null);
   const [tab, setTab] = useState('jobs');
 
   if (repo.error) return <QueryError error={repo.error} what={`Repository "${id}"`} />;
@@ -53,6 +54,9 @@ export function RepoPage() {
         extra={
           <>
             <EnabledSwitch repo={r} />
+            <Tooltip title={r.enabled ? undefined : 'Project is disabled'}>
+              <Button type="primary" icon={<SendOutlined />} disabled={!r.enabled} onClick={() => setDialog('run')}>Run</Button>
+            </Tooltip>
             {!r.in_place && r.auth.kind === 'https' && (
               <Button icon={<KeyOutlined />} onClick={() => setDialog('token')}>{r.auth.token ? 'Replace token' : 'Set token'}</Button>
             )}
@@ -160,6 +164,7 @@ export function RepoPage() {
         ]}
       />
 
+      <RunModal repoId={r.id} open={dialog === 'run'} onClose={() => setDialog(null)} />
       <RepoFormModal mode="edit" repo={r} open={dialog === 'edit'} onClose={() => setDialog(null)} />
       {r.auth.kind === 'https' && <TokenModal repo={r} open={dialog === 'token'} onClose={() => setDialog(null)} />}
       <DeleteRepoModal repo={r} open={dialog === 'delete'} onClose={() => setDialog(null)} />
