@@ -118,10 +118,29 @@ At startup the service checks `claude --version`, `claude auth status` (must be 
 the default) runs a 1-turn probe prompt to prove the login really works. It costs a little usage per boot;
 set `CLAUDE_AUTH_PROBE=false` to skip it.
 
+It then runs `claude --help` (10 s timeout) and stops with one `Claude flag check failed at ...` error naming every
+required flag that is not listed. Hidden flags such as `--max-turns` are not checked.
+
+### Claude CLI version
+
+The Docker image installs Claude Code **2.1.336** (`ARG CLAUDE_CODE_VERSION` in the `Dockerfile`), the version verified
+in [claude-cli-contract.md](docs/architecture/claude-cli-contract.md). Outside Docker, install the same one:
+`npm install -g @anthropic-ai/claude-code@2.1.336`.
+
+To bump it:
+
+1. Re-run the spike checklist in the contract (all items and the required flags) with the new version, and update the
+   document. If the listed flags change, update `REQUIRED_CLAUDE_FLAGS` in `src/claudeFlags.js`.
+2. Change the `Dockerfile` default and the version in this section (`npm test` checks both against the contract).
+3. `docker compose build`.
+
+To try another version in one build without changing the pin:
+`docker compose build --build-arg CLAUDE_CODE_VERSION=<version>`.
+
 ## Run
 
 ```bash
-npm start        # logs "Claude auth OK (...)" then "Listening on :8080"
+npm start        # logs "Claude auth OK (...)", "Claude CLI flags OK", then "Listening on :8080"
 npm run dev      # same, with node --watch
 ```
 

@@ -59,6 +59,7 @@ flowchart LR
 | `src/claudeRunner.js` | Run `claude -p --output-format stream-json --verbose`, map each NDJSON line to a live event (`toEvents`), classify the outcome. |
 | `src/lib/processRunner.js` | The only place that spawns processes: timeout, abort, process-group kill, output capture. |
 | `src/claudeAuth.js` | Startup check that the machine is logged in to a Claude subscription. |
+| `src/claudeFlags.js` | Startup check, after the auth check, that `claude --help` lists the required flags ([contract](claude-cli-contract.md#required-flags)). |
 
 ## Sync modes
 

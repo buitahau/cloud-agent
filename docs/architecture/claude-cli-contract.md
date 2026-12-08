@@ -1,7 +1,7 @@
 # Claude CLI contract architecture
 
 - **Last updated:** 2026-12-08
-- **CLI version tested:** 2.1.336 (Claude Code), the version to pin (task 002)
+- **CLI version tested:** 2.1.336 (Claude Code), pinned in the Dockerfile (task 002)
 - **Related ADRs:** none yet (resume ADR is written in task 007); plan: [in-place-projects-and-orchestrator](in-place-projects-and-orchestrator.md)
 
 ## Overview
