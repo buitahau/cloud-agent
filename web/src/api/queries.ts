@@ -1,6 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { enc, getJson, sendJson } from './client';
-import type { AuditPage, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, Summary } from './types';
+import type { AnswerBody, AuditPage, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, Summary } from './types';
 
 export const POLL_MS = 5000;
 const PAGE_SIZE = 50;
@@ -32,6 +32,8 @@ export const useJob = (id: string) =>
   useQuery({
     queryKey: keys.job(id),
     queryFn: () => getJson<JobDetail>(`/jobs/${enc(id)}`),
+    // An open request can be answered or superseded elsewhere.
+    refetchInterval: (query) => (query.state.data?.input_request?.state === 'open' ? POLL_MS : false),
     retry: (n, err) => (err as { status?: number }).status !== 404 && n < 2,
   });
 
@@ -139,3 +141,28 @@ export function useDeleteRepo(id: string, onDeleted: () => void) {
     },
   });
 }
+
+// ---- input requests ----
+
+/** Refetch also after a refusal: a 409 usually means the request changed under us. */
+function useRequestMutation<V, T>(jobId: string, mutationFn: (v: V) => Promise<T>) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: keys.job(jobId) }),
+        qc.invalidateQueries({ queryKey: ['jobs'] }),
+        qc.invalidateQueries({ queryKey: keys.summary }),
+      ]),
+  });
+}
+
+export const useAnswerRequest = (jobId: string, requestId: number) =>
+  useRequestMutation(jobId, (body: AnswerBody) => sendJson<{ job_id: string }>('POST', `/requests/${requestId}/answer`, body));
+
+export const useFreshRun = (jobId: string, requestId: number) =>
+  useRequestMutation(jobId, (body: AnswerBody) => sendJson<{ job_id: string }>('POST', `/requests/${requestId}/fresh-run`, body));
+
+export const useAbandonRequest = (jobId: string, requestId: number) =>
+  useRequestMutation(jobId, () => sendJson('POST', `/requests/${requestId}/abandon`, {}));

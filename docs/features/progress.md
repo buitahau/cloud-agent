@@ -9,7 +9,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | Feature | Status | Tasks done | Owner | Spec |
 |---|---|---|---|---|
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
-| agent-resume-needs-input | In progress | 9 / 11 | | [spec](agent-resume-needs-input.md) |
+| agent-resume-needs-input | In progress | 10 / 11 | | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Todo | 0 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Todo | 0 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
@@ -41,7 +41,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 007 | [Answer a request and resume without git sync](../tasks/agent-resume-needs-input/007-answer-request-resume-job.md) | Done | `feat/answer-and-resume` | Depends on 006; ADR |
 | 008 | ["Fresh run with context" fallback](../tasks/agent-resume-needs-input/008-fresh-run-with-context.md) | Done | `feat/fresh-run-with-context` | Depends on 007 |
 | 009 | [Block repo edits and deletes while a request is open](../tasks/agent-resume-needs-input/009-registry-guards-open-request.md) | Done | `feat/registry-open-request-guard` | Depends on 005, existing-source-folder 006 |
-| 010 | [Job page: needs-input panel, reply and resume chain](../tasks/agent-resume-needs-input/010-job-page-attention-reply-ui.md) | Todo | | Depends on 007, 008 |
+| 010 | [Job page: needs-input panel, reply and resume chain](../tasks/agent-resume-needs-input/010-job-page-attention-reply-ui.md) | Done | `feat/job-page-reply-ui` | Depends on 007, 008 |
 | 011 | [Repo page "Run" modal](../tasks/agent-resume-needs-input/011-repo-page-run-modal.md) | Todo | | Depends on 006; frontend only |
 
 ## project-status-digest

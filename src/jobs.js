@@ -214,6 +214,12 @@ function queueAnswerJob(deps, { request, actor, ip, action, details, job: input,
 /** An evicted job (undefined) is unknown, so it does not count. */
 const failedBeforeClaude = (job) => job?.status === STATUS.FAILED && !job.claude?.session_id;
 
+/**
+ * What a fresh run's prompt holds before the answer text, so the dashboard can show the exact text before sending.
+ * @param {import('./requestStore.js').InputRequest} request
+ */
+export const freshRunPromptPrefix = (request) => freshPrompt(request, '');
+
 /** Only the question is clipped to fit: the original prompt and the answer have their own, smaller limits. */
 function freshPrompt(request, answer) {
   const head = `${clipBytes(request.prompt, MAX_ORIGINAL_PROMPT_BYTES)}\n\n---\n\nThe previous run stopped with: `;

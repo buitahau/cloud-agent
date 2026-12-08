@@ -27,7 +27,7 @@ import { isValidRepoId, validateJobListQuery, MAX_LIST_LIMIT } from './lib/valid
 import { csrfGuard } from './lib/csrf.js';
 import { RepoMutationError } from './repoRegistry.js';
 import { abandonRequest } from './requestStore.js';
-import { submitJob, answerRequest, freshRunFromRequest } from './jobs.js';
+import { submitJob, answerRequest, freshRunFromRequest, freshRunPromptPrefix } from './jobs.js';
 
 /** Prompt size limit of POST /admin/api/repos/:id/run. */
 const MAX_ADMIN_PROMPT_BYTES = 8 * 1024;
@@ -64,6 +64,26 @@ export function createAdminRouter(deps) {
   const logger = deps.logger ?? console;
   const now = deps.now ?? Date.now;
   const startedAt = now();
+
+  /** Listing rows plus `needs_input`: the job asked the question of a request that is still open. */
+  const summaries = (jobs) => {
+    const asking = new Set(requests?.listOpen().map((r) => r.job_id));
+    return jobs.map((j) => ({ ...store.toSummary(j), needs_input: asking.has(j.id) }));
+  };
+
+  /**
+   * The request this job opened (not one it merely answers), and the job that resumed it. A fresh run answers a
+   * request too, but is a new session, so it is not `resumed_by`.
+   */
+  const attentionOf = (job) => {
+    const r = requests && job.request_id != null ? requests.get(job.request_id) : null;
+    if (!r || r.job_id !== job.id) return { input_request: null, resumed_by: null };
+    const answer = r.answer_job_id;
+    return {
+      input_request: { ...r, fresh_run_prefix: freshRunPromptPrefix(r) },
+      resumed_by: answer && store.get(answer)?.fresh_run_of == null ? answer : null,
+    };
+  };
 
   return (makeSse) => {
     const sse = makeSse((req) => store.get(req.params.id));
@@ -110,7 +130,7 @@ export function createAdminRouter(deps) {
         res.status(404).json({ error: 'repo not found' });
         return;
       }
-      const recent = store.query({ repoId: req.params.id, limit: 20 }).jobs.map((j) => store.toSummary(j));
+      const recent = summaries(store.query({ repoId: req.params.id, limit: 20 }).jobs);
       res.json({ ...st, recent_jobs: recent });
     });
 
@@ -130,7 +150,7 @@ export function createAdminRouter(deps) {
         repoId = req.query.repo;
       }
       const page = store.query({ repoId, statuses: q.statuses, limit: q.limit, before: q.before });
-      res.json({ jobs: page.jobs.map((j) => store.toSummary(j)), next: page.next });
+      res.json({ jobs: summaries(page.jobs), next: page.next });
     });
 
     api.get('/jobs/:id', (req, res) => {
@@ -142,6 +162,7 @@ export function createAdminRouter(deps) {
       const events = store.readEvents(job.id);
       res.json({
         ...store.toPublic(job),
+        ...attentionOf(job),
         history: job.history.map((h) => ({ ...h })),
         log: store.readLog(job.id) ?? [],
         events_buffered: events ? events.events.length : 0,

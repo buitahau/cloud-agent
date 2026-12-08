@@ -950,6 +950,78 @@ test('admin requests: after a restart (new database handle, empty job store) the
   });
 });
 
+// ---- job page data (task 010 AC1, AC2, AC4-AC6) ---------------------------------------------------------------
+
+test('admin jobs: input_request, resumed_by and needs_input follow the request from open to closed', async () => {
+  await withRun(async ({ base, store, requests }) => {
+    const json = async (p) => (await get(base, `/admin/api${p}`, AUTH)).json();
+    const asking = (prompt = 'do it') => {
+      const job = store.create({ prompt, branch: 'main', repoId: 'web' });
+      store.transition(job.id, 'pulling');
+      store.transition(job.id, 'running');
+      const id = addRequest(requests, { jobId: job.id, prompt });
+      store.transition(job.id, 'succeeded', { request_id: id });
+      return { job, id };
+    };
+    const flags = async () => {
+      const list = (await json('/jobs')).jobs;
+      assert.deepEqual((await json('/repos/web')).recent_jobs, list);
+      return Object.fromEntries(list.map((j) => [j.id, j.needs_input]));
+    };
+
+    const a = asking();
+    let detail = await json(`/jobs/${a.job.id}`);
+    assert.deepEqual(
+      [detail.input_request.code, detail.input_request.state, detail.input_request.reason, detail.input_request.question, detail.input_request.options],
+      [`#${a.id}`, 'open', 'asked', 'Q?', ['a', 'b']],
+    );
+    assert.equal(detail.resumed_by, null);
+    assert.deepEqual(await flags(), { [a.job.id]: true });
+
+    // answered with a resume job
+    const resume = store.create({ prompt: 'a', branch: 'main', repoId: 'web', resumeOf: a.job.id, requestId: a.id });
+    requests.markAnswered(a.id, { actor: 'ops', answerJobId: resume.id });
+    detail = await json(`/jobs/${a.job.id}`);
+    assert.deepEqual([detail.input_request.state, detail.input_request.answered_by, detail.resumed_by], ['answered', 'ops', resume.id]);
+    assert.ok(Date.parse(detail.input_request.updated_at));
+    const next = await json(`/jobs/${resume.id}`);
+    assert.deepEqual([next.resume_of, next.input_request, next.resumed_by], [a.job.id, null, null]); // it only answers
+    assert.deepEqual(await flags(), { [a.job.id]: false, [resume.id]: false });
+
+    // answered with a fresh run: a new session, so not "resumed by"
+    const b = asking();
+    const fresh = store.create({ prompt: 'f', branch: 'main', repoId: 'web', freshRunOf: b.id });
+    requests.markAnswered(b.id, { actor: 'ops', answerJobId: fresh.id });
+    detail = await json(`/jobs/${b.job.id}`);
+    assert.deepEqual([detail.input_request.answer_job_id, detail.resumed_by], [fresh.id, null]);
+
+    // superseded and abandoned requests stay readable and lose the tag
+    const c = asking();
+    const d = asking();
+    assert.equal((await json(`/jobs/${c.job.id}`)).input_request.state, 'superseded');
+    assert.equal((await flags())[d.job.id], true);
+    assert.equal((await send(base, 'POST', `/admin/api/requests/${d.id}/abandon`, {})).status, 200);
+    detail = await json(`/jobs/${d.job.id}`);
+    assert.deepEqual([detail.input_request.state, detail.input_request.answered_by], ['abandoned', 'ops']);
+    assert.equal((await flags())[d.job.id], false);
+  });
+});
+
+test('admin jobs: fresh_run_prefix + answer is exactly the prompt the fresh run sends', async () => {
+  await withRun(async ({ base, store, requests }) => {
+    const job = store.create({ prompt: 'x'.repeat(5000), branch: 'main', repoId: 'web' });
+    store.transition(job.id, 'pulling');
+    store.transition(job.id, 'running');
+    const id = addRequest(requests, { jobId: job.id, prompt: job.prompt });
+    store.transition(job.id, 'succeeded', { request_id: id });
+    const { input_request: r } = await (await get(base, `/admin/api/jobs/${job.id}`, AUTH)).json();
+    const text = 'y'.repeat(8 * 1024);
+    const res = await send(base, 'POST', `/admin/api/requests/${id}/fresh-run`, { text });
+    assert.equal(res.status, 202);
+    assert.equal(store.get((await res.json()).job_id).prompt, r.fresh_run_prefix + text);
+  });
+});
+
 // ---- admin run + open-request guard (task 006 AC1-AC4) --------------------------------------------------------
 
 async function withRun(fn, { enqueue, insertAudit, workspaceRoot = '/tmp/cloud-agent-test-nonexistent' } = {}) {

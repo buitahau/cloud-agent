@@ -7,6 +7,7 @@ import {
   FieldTimeOutlined,
   LoadingOutlined,
   MinusCircleOutlined,
+  QuestionCircleFilled,
   StopOutlined,
   SyncOutlined,
 } from '@ant-design/icons';
@@ -88,6 +89,16 @@ export function StatusTag({ status, children, large, hint = true }: { status: Jo
   return (
     <Pill tone={statusTone(token, status)} icon={STATUS_ICON[status]} large={large} hint={hint ? STATUS_HINT[status] : undefined}>
       <span data-testid="status-text">{children ?? label(status)}</span>
+    </Pill>
+  );
+}
+
+/** The job's input request is still open. */
+export function NeedsInputTag() {
+  const { token } = theme.useToken();
+  return (
+    <Pill tone={{ fg: token.colorWarningText, solid: token.colorWarning }} icon={<QuestionCircleFilled />}>
+      <span data-testid="needs-input">needs input</span>
     </Pill>
   );
 }

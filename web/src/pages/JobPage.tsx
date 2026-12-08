@@ -7,6 +7,7 @@ import { Alert, Col, Row, Skeleton, Tabs, Tooltip, theme } from 'antd';
 import { Link, useParams } from 'react-router';
 import { useJob } from '../api/queries';
 import { TERMINAL, type JobDetail, type JobEvent } from '../api/types';
+import { AttentionPanel } from '../components/AttentionPanel';
 import { EventStream } from '../components/EventStream';
 import { QueryError } from '../components/QueryError';
 import { Dot, StatusTag, statusTone } from '../components/StatusTag';
@@ -121,6 +122,8 @@ export function JobPage() {
             </span>
             <span><CalendarOutlined /><TimeAgo at={j.created_at} prefix="created " /></span>
             {j.finished_at && <span><TimeAgo at={j.finished_at} prefix="finished " /></span>}
+            {j.resume_of && <Link to={`/jobs/${enc(j.resume_of)}`} data-testid="resumed-from">Resumed from #{shortId(j.resume_of)}</Link>}
+            {j.resumed_by && <Link to={`/jobs/${enc(j.resumed_by)}`} data-testid="resumed-by">Resumed by #{shortId(j.resumed_by)}</Link>}
           </>
         }
       />
@@ -145,6 +148,9 @@ export function JobPage() {
           action={<CopyButton text={j.error} label="Copy error" />}
         />
       )}
+
+      {/* keyed: a draft reply or an error must not follow the user to another job's request */}
+      {j.input_request && <AttentionPanel key={j.input_request.id} request={j.input_request} resumedBy={j.resumed_by} />}
 
       <div className="facts">
         <Fact icon={<ClockCircleOutlined />} label={terminal ? 'Total time' : 'Elapsed'} hint="From creation to finish">
