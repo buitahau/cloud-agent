@@ -1003,3 +1003,229 @@ describe('agent-resume-needs-input 005: durable input requests (real claude CLI)
     assert.equal(after.state, 'open');
   });
 });
+
+// ---- admin run and the open-request guard (agent-resume-needs-input 006) ------------------------------------------------
+// Own service on a temp DB (JOBS_FILE unset), one plain folder per scenario inside a temp EXISTING_SOURCE_ROOTS, so each
+// scenario owns its open request. Runs claude (subscription). Titles are prefixed "006 E2E-n" to keep them apart from 003-005.
+
+const RUN_OK_PROMPT = 'Reply with exactly: OK';
+
+describe('agent-resume-needs-input 006: admin run and open-request guard (real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 900_000 }, () => {
+  /** @type {{ svc: any, dir: string, projects: string, env: object, apiKey: string, adminPassword: string }|null} */
+  let s6 = null;
+
+  const admin6 = (method, p, body, { csrf = true } = {}) => fetch(`${s6.svc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${s6.adminPassword}`).toString('base64')}`,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(csrf ? { 'x-admin-request': '1' } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  const api6 = (repoId, method, p, body) => fetch(`${s6.svc.base}/${repoId}/run-agent${p}`, {
+    method,
+    headers: { 'x-api-key': s6.apiKey, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  const listRequests6 = async (query) => {
+    const res = await admin6('GET', `/admin/api/requests?${new URLSearchParams(query)}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text).requests;
+  };
+
+  /** Creates a plain folder under the roots and registers it as an in-place project; asserts 201. Returns the folder. */
+  async function createProject6(id) {
+    const dir = path.join(s6.projects, id);
+    fs.mkdirSync(dir);
+    const res = await admin6('POST', '/admin/api/repos', { id, sourcePath: dir });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+    return dir;
+  }
+
+  /** Waits for a job through the admin job endpoint (2s interval, JOB_WAIT_MS cap). */
+  const waitJob6 = async (id) => {
+    const end = Date.now() + JOB_WAIT_MS;
+    while (Date.now() < end) {
+      const res = await admin6('GET', `/admin/api/jobs/${id}`);
+      assert.equal(res.status, 200);
+      const job = await res.json();
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) return job;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    throw new Error(`job ${id} did not finish within ${JOB_WAIT_MS}ms`);
+  };
+
+  const auditFor = async (repoId) => {
+    const res = await admin6('GET', `/admin/api/audit?repo=${repoId}`);
+    assert.equal(res.status, 200);
+    return (await res.json()).entries;
+  };
+
+  /** Runs the needs-input prompt through the public API on the project; asserts the job asked and returns its open request. */
+  async function askForApi(repoId) {
+    const prompt = process.env.E2E_NEEDS_INPUT_PROMPT || DEFAULT_NEEDS_INPUT;
+    const res = await api6(repoId, 'POST', '', { prompt });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { id } = JSON.parse(text);
+    const job = await waitJob6(id);
+    assert.equal(job.status, 'succeeded', explain(job));
+    assert.equal(job.attention?.reason, 'asked', JSON.stringify(job.attention));
+    const open = await listRequests6({ state: 'open', repoId });
+    const req = open.find((r) => r.job_id === id);
+    assert.ok(req, `no open request for job ${id}: ${JSON.stringify(open)}`);
+    return { id, req };
+  }
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-006-'));
+    fs.mkdirSync(path.join(dir, 'projects'));
+    const projects = fs.realpathSync(path.join(dir, 'projects'));
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const env = {
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: projects,
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    };
+    delete env.JOBS_FILE;
+    s6 = { svc: null, dir, projects, env, apiKey, adminPassword };
+    s6.svc = await spawnIsolatedService(env);
+  });
+
+  after(async () => {
+    if (!s6) return;
+    await stopIsolatedService(s6.svc);
+    fs.rmSync(s6.dir, { recursive: true, force: true });
+  });
+
+  test('gap (AC1): the admin run endpoint refuses a POST without X-Admin-Request (403), an empty prompt (400) and an unknown project (404)', T, async () => {
+    const id = 'e2e-006-gap1';
+    await createProject6(id);
+    const csrf = await admin6('POST', `/admin/api/repos/${id}/run`, { prompt: RUN_OK_PROMPT }, { csrf: false });
+    assert.equal(csrf.status, 403);
+    const empty = await admin6('POST', `/admin/api/repos/${id}/run`, { prompt: '' });
+    assert.equal(empty.status, 400);
+    const unknown = await admin6('POST', '/admin/api/repos/e2e-006-nope/run', { prompt: RUN_OK_PROMPT });
+    assert.equal(unknown.status, 404);
+    assert.equal((await unknown.json()).error, 'repo not found');
+  });
+
+  test('006 E2E-1 / AC1, AC4: POST /admin/api/repos/:id/run returns 202 {job_id}; the job lists the admin as actor and the job.create audit row holds no prompt text', T, async () => {
+    const id = 'e2e-006-e1';
+    await createProject6(id);
+    const res = await admin6('POST', `/admin/api/repos/${id}/run`, { prompt: RUN_OK_PROMPT });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { job_id: jobId } = JSON.parse(text);
+    assert.ok(typeof jobId === 'string' && jobId.length > 0, text);
+
+    const job = await waitJob6(jobId);
+    assert.equal(job.repo_id, id);
+    assert.equal(job.actor, IP_ADMIN_USER, JSON.stringify(job));
+    assert.equal(job.status, 'succeeded', explain(job));
+
+    const audit = await auditFor(id);
+    const row = audit.find((e) => e.action === 'job.create' && e.details?.job === jobId);
+    assert.ok(row, `no job.create audit row for ${jobId}: ${JSON.stringify(audit)}`);
+    assert.equal(row.actor, IP_ADMIN_USER);
+    assert.equal(row.repo_id, id);
+    assert.ok(!JSON.stringify(row).includes(RUN_OK_PROMPT), 'prompt text leaked into the audit row');
+  });
+
+  test('006 E2E-2 / AC2: while the project has an open request, the public API and the admin run both answer 409 with the request number and create no job', T, async () => {
+    const id = 'e2e-006-e2';
+    await createProject6(id);
+    const { req } = await askForApi(id);
+
+    const before = await api6(id, 'GET', '');
+    const jobsBefore = (await before.json()).jobs.length;
+
+    const apiRes = await api6(id, 'POST', '', { prompt: RUN_OK_PROMPT });
+    const apiText = await apiRes.text();
+    assert.equal(apiRes.status, 409, apiText);
+    const apiBody = JSON.parse(apiText);
+    assert.equal(apiBody.error, `project waits for an answer to #${req.id}`);
+    assert.equal(apiBody.request, req.id);
+
+    const adminRes = await admin6('POST', `/admin/api/repos/${id}/run`, { prompt: RUN_OK_PROMPT });
+    const adminText = await adminRes.text();
+    assert.equal(adminRes.status, 409, adminText);
+    assert.equal(JSON.parse(adminText).request, req.id);
+
+    const after = await api6(id, 'GET', '');
+    assert.equal((await after.json()).jobs.length, jobsBefore, 'a refused run created a job');
+    const stillOpen = await listRequests6({ state: 'open', repoId: id });
+    assert.ok(stillOpen.some((r) => r.id === req.id), 'the refusal must not change the request');
+  });
+
+  test('006 E2E-3 / AC3: a forced admin run while request #N is open is accepted, #N shows as abandoned, and the audit rows record forced: true', T, async () => {
+    const id = 'e2e-006-e3';
+    await createProject6(id);
+    const { req } = await askForApi(id);
+
+    const res = await admin6('POST', `/admin/api/repos/${id}/run`, { prompt: RUN_OK_PROMPT, force: true });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { job_id: jobId } = JSON.parse(text);
+
+    const all = await listRequests6({ state: 'all', repoId: id });
+    assert.equal(all.find((r) => r.id === req.id)?.state, 'abandoned');
+    const open = await listRequests6({ state: 'open', repoId: id });
+    assert.ok(!open.some((r) => r.id === req.id), 'abandoned request still in the open list');
+
+    const audit = await auditFor(id);
+    assert.ok(
+      audit.some((e) => e.action === 'request.abandon' && e.details?.request === req.id && e.details?.forced === true && e.actor === IP_ADMIN_USER),
+      `no forced request.abandon audit row: ${JSON.stringify(audit)}`,
+    );
+    assert.ok(audit.some((e) => e.action === 'job.create' && e.details?.job === jobId), 'no job.create audit row for the forced run');
+
+    const job = await waitJob6(jobId);
+    assert.equal(job.status, 'succeeded', explain(job));
+  });
+
+  test('006 E2E-4 / AC5: job B queued right behind job A on the same project is failed with "project waits for an answer" after A asks; the folder is unchanged and B never ran claude', T, async () => {
+    const id = 'e2e-006-e4';
+    const dir = await createProject6(id);
+    const sentinel = path.join(dir, 'sentinel.txt');
+    fs.writeFileSync(sentinel, 'keep me\n');
+
+    const prompt = process.env.E2E_NEEDS_INPUT_PROMPT || DEFAULT_NEEDS_INPUT;
+    const resA = await api6(id, 'POST', '', { prompt });
+    assert.equal(resA.status, 202, await resA.clone().text());
+    const { id: jobA } = await resA.json();
+    const resB = await api6(id, 'POST', '', { prompt: RUN_OK_PROMPT });
+    assert.equal(resB.status, 202, await resB.clone().text());
+    const { id: jobB } = await resB.json();
+
+    const a = await waitJob6(jobA);
+    assert.equal(a.status, 'succeeded', explain(a));
+    assert.equal(a.attention?.reason, 'asked', JSON.stringify(a.attention));
+    const open = (await listRequests6({ state: 'open', repoId: id })).find((r) => r.job_id === jobA);
+    assert.ok(open, `no open request for job A ${jobA}`);
+
+    const b = await waitJob6(jobB);
+    assert.equal(b.status, 'failed', explain(b));
+    assert.equal(b.error, `project waits for an answer to #${open.id}`, explain(b));
+    assert.equal(b.commit, null, 'a refused job must not reach a commit');
+    assert.equal(b.claude, null, 'a refused job must not run claude');
+
+    assert.equal(fs.readFileSync(sentinel, 'utf8'), 'keep me\n', 'the folder changed while the refused job was queued');
+    const all = await listRequests6({ state: 'all', repoId: id });
+    assert.equal(all.length, 1, `refused job B must not open a request: ${JSON.stringify(all)}`);
+    assert.equal(all[0].job_id, jobA);
+  });
+});

@@ -949,3 +949,182 @@ test('admin requests: after a restart (new database handle, empty job store) the
     assert.deepEqual(requests.map((r) => [r.id, r.job_id, r.question]), [[id, 'job_1', 'Q?']]);
   });
 });
+
+// ---- admin run + open-request guard (task 006 AC1-AC4) --------------------------------------------------------
+
+async function withRun(fn, { enqueue, insertAudit } = {}) {
+  const db = openDb(':memory:');
+  migrate(db);
+  const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+  const requests = createRequestStore({ db, insertAudit: insertAudit ?? repoStore.insertAudit });
+  const store = createJobStore();
+  const calls = [];
+  const errors = [];
+  const logger = { ...silent, error: (m) => errors.push(m) };
+  const worker = {
+    enqueue: enqueue ?? ((id) => calls.push(id)),
+    stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0, poke() {},
+  };
+  const list = [...REPOS, { ...REPOS[0], id: 'off', enabled: false }];
+  const registry = createRepoRegistry({
+    repoStore: { list: () => list, getToken: () => null, tokenInfo: () => null }, workspaceRoot: '/tmp/cloud-agent-test-nonexistent', gitTimeoutMs: 1000,
+  });
+  const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, requests, logger, publicDir: ADMIN_FIXTURE });
+  const app = createApp({ config: { apiKey: KEY }, store, worker, repos: registry, requests, logger, adminRouter });
+  const server = await startServer(app, 0, '127.0.0.1');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const run = (body, { repo = 'web', headers = { ...AUTH, 'x-admin-request': '1' } } = {}) => fetch(`${base}/admin/api/repos/${repo}/run`, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+  });
+  const audit = () => repoStore.listAudit({ limit: 50 }).entries.reverse();
+  try {
+    await fn({ base, run, store, calls, errors, requests, audit });
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    closeDb(db);
+  }
+}
+
+test('admin run: 202 {job_id}, queued on the default branch with the admin user as actor (task 006 AC1)', async () => {
+  await withRun(async ({ run, store, calls }) => {
+    const res = await run({ prompt: 'do it' });
+    assert.equal(res.status, 202);
+    const body = await res.json();
+    assert.deepEqual(Object.keys(body), ['job_id']);
+    assert.deepEqual(calls, [body.job_id]);
+    const job = store.get(body.job_id);
+    assert.deepEqual([job.repo_id, job.branch, job.prompt, job.actor], ['web', 'dev', 'do it', 'ops']);
+  });
+});
+
+test('admin run: auth, CSRF, prompt rules, unknown and disabled repo (task 006 AC1)', async () => {
+  await withRun(async ({ base, run, calls }) => {
+    assert.equal((await run({ prompt: 'p' }, { headers: { 'x-admin-request': '1' } })).status, 401);
+    assert.equal((await run({ prompt: 'p' }, { headers: { 'x-api-key': KEY, 'x-admin-request': '1' } })).status, 401);
+    assert.equal((await run({ prompt: 'p' }, { headers: AUTH })).status, 403);
+    for (const body of [{}, { prompt: '  ' }, { prompt: 5 }, []]) assert.equal((await run(body)).status, 400);
+    const long = await run({ prompt: 'x'.repeat(8193) });
+    assert.equal(long.status, 400);
+    assert.deepEqual(await long.json(), { error: 'prompt exceeds 8192 bytes' });
+    assert.equal((await run({ prompt: 'é'.repeat(4097) })).status, 400); // bytes, not characters
+    assert.equal(calls.length, 0);
+    assert.equal((await run({ prompt: 'x'.repeat(8192) })).status, 202);
+
+    for (const [repo, status] of [['nope', 404], ['off', 409]]) {
+      const admin = await run({ prompt: 'p' }, { repo });
+      const api = await post(base, { prompt: 'p' }, undefined, repo);
+      assert.deepEqual([admin.status, api.status], [status, status], repo);
+      assert.deepEqual(await admin.json(), await api.json());
+    }
+    assert.equal(calls.length, 1);
+  });
+});
+
+test('open blocking request: 409 with the code for API and admin, nothing created (task 006 AC2)', async () => {
+  for (const reason of ['asked', 'max_turns']) {
+    await withRun(async ({ base, run, store, calls, requests, audit }) => {
+      const id = addRequest(requests, { reason });
+      const expected = { error: `project waits for an answer to #${id}`, request: id };
+      for (const res of [await run({ prompt: 'p' }), await post(base, { prompt: 'p' }), await post(base, { prompt: 'p', force: false })]) {
+        assert.equal(res.status, 409);
+        assert.deepEqual(await res.json(), expected);
+      }
+      assert.deepEqual([store.list(), calls, audit()], [[], [], []]);
+      assert.equal(requests.get(id).state, 'open');
+      assert.equal((await post(base, { prompt: 'p' }, undefined, 'api')).status, 202); // another project
+    });
+  }
+});
+
+test('open advisory request does not block submission and stays open (task 006 AC2)', async () => {
+  for (const reason of ['failed', 'timeout']) {
+    await withRun(async ({ base, run, requests }) => {
+      const id = addRequest(requests, { reason });
+      assert.equal((await post(base, { prompt: 'p' })).status, 202);
+      assert.equal((await run({ prompt: 'p', force: true })).status, 202);
+      assert.equal(requests.get(id).state, 'open'); // abandoned only when a job starts
+    });
+  }
+});
+
+test('force: abandons with the actor, audits request.abandon forced, then queues (task 006 AC3)', async () => {
+  for (const [actor, submit] of [['ops', ({ run }) => run({ prompt: 'p', force: true })], ['api', ({ base }) => post(base, { prompt: 'p', force: true })]]) {
+    await withRun(async (ctx) => {
+      const id = addRequest(ctx.requests);
+      assert.equal((await submit(ctx)).status, 202);
+      const r = ctx.requests.get(id);
+      assert.deepEqual([r.state, r.answered_by], ['abandoned', actor]);
+      assert.equal(ctx.calls.length, 1);
+      const [abandon, create] = ctx.audit();
+      assert.deepEqual([abandon.action, abandon.actor, abandon.details], ['request.abandon', actor, { request: id, forced: true }]);
+      assert.equal(create.action, 'job.create');
+    });
+  }
+});
+
+test('force: the abandon and its audit row are one transaction (task 006 AC3)', async () => {
+  await withRun(async ({ run, store, requests }) => {
+    const id = addRequest(requests);
+    assert.equal((await run({ prompt: 'p', force: true })).status, 500);
+    assert.equal(requests.get(id).state, 'open');
+    assert.deepEqual(store.list(), []);
+  }, { insertAudit: () => { throw new Error('disk full'); } });
+});
+
+test('force: a queueing failure is returned and logged; the request stays abandoned (task 006 AC3)', async () => {
+  await withRun(async ({ run, store, errors, requests }) => {
+    const id = addRequest(requests);
+    const res = await run({ prompt: 'p', force: true });
+    assert.equal(res.status, 500);
+    assert.deepEqual(await res.json(), { error: 'internal error' });
+    assert.match(errors[0], /could not queue a job for web/);
+    assert.equal(requests.get(id).state, 'abandoned');
+    assert.deepEqual(store.list().map((j) => j.status), ['failed']);
+  }, { enqueue: () => { throw new Error('queue broken'); } });
+});
+
+test('every job creation is audited job.create without the prompt (task 006 AC4)', async () => {
+  await withRun(async ({ base, run, audit }) => {
+    const a = await (await post(base, { prompt: 'secret words api' })).json();
+    const b = await (await run({ prompt: 'secret words admin' }, { repo: 'api' })).json();
+    const rows = audit();
+    assert.deepEqual(rows.map((e) => [e.action, e.actor, e.repo_id ?? e.repoId, e.details]), [
+      ['job.create', 'api', 'web', { job: a.id }],
+      ['job.create', 'ops', 'api', { job: b.job_id }],
+    ]);
+    assert.ok(!JSON.stringify(rows).includes('secret words'));
+  });
+});
+
+test('force that is not a boolean is a 400 on both routes; nothing is abandoned or queued (task 006 AC2)', async () => {
+  await withRun(async ({ base, run, calls, requests }) => {
+    const id = addRequest(requests);
+    for (const force of ['true', 1]) {
+      for (const res of [await run({ prompt: 'p', force }), await post(base, { prompt: 'p', force })]) {
+        assert.equal(res.status, 400);
+        assert.deepEqual(await res.json(), { error: 'force must be a boolean' });
+      }
+    }
+    assert.deepEqual([requests.get(id).state, calls], ['open', []]);
+  });
+});
+
+test('admin run ignores a branch in the body and uses the default branch (task 006 AC1)', async () => {
+  await withRun(async ({ run, store }) => {
+    const { job_id } = await (await run({ prompt: 'p', branch: 'other' })).json();
+    assert.equal(store.get(job_id).branch, 'dev');
+  });
+});
+
+test('a failed job.create audit write is logged and the job stays queued (task 006 AC4)', async () => {
+  const insertAudit = (e) => { if (e.action === 'job.create') throw new Error('disk full'); };
+  await withRun(async ({ run, store, calls, errors }) => {
+    const res = await run({ prompt: 'p' });
+    assert.equal(res.status, 202);
+    const { job_id } = await res.json();
+    assert.equal(store.get(job_id).status, 'queued');
+    assert.deepEqual(calls, [job_id]);
+    assert.match(errors[0], /could not audit job\.create/);
+  }, { insertAudit });
+});

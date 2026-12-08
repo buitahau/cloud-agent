@@ -5,7 +5,8 @@
 
 import express from 'express';
 import { timingSafeEqual, createHash } from 'node:crypto';
-import { validateRunAgentBody, validateJobListQuery } from './lib/validate.js';
+import { validateJobListQuery } from './lib/validate.js';
+import { submitJob } from './jobs.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 
 /**
@@ -26,6 +27,7 @@ export function formatSse(evt) {
  * @property {import('./jobStore.js').JobStore} store
  * @property {Pick<import('./worker.js').Worker, 'enqueue'>} worker
  * @property {Pick<import('./repoRegistry.js').RepoRegistry, 'get'|'has'|'list'>} repos
+ * @property {import('./requestStore.js').RequestStore} [requests]   open-request guard + job.create audit
  * @property {(makeSse: (findJob: (req: import('express').Request) => any) => import('express').RequestHandler) => import('express').Router} [adminRouter]
  *           builds the /admin router given an SSE-handler factory; omitted = no /admin (dashboard disabled)
  * @property {{ info: Function, warn: Function, error: Function }} [logger=console]
@@ -43,10 +45,10 @@ export function formatSse(evt) {
  *  - /admin/...                           -> admin dashboard + API (own auth; only if deps.adminRouter)
  *  - GET  /repos                          -> 200 [{ id, default_branch }]   (x-api-key)
  *  - /<repo>/run-agent...                 (x-api-key checked first, then the repo: unknown -> 404 { error: 'repo not found' })
- *    - POST /<repo>/run-agent  { prompt, branch? }
+ *    - POST /<repo>/run-agent  { prompt, branch?, force? }   -> submitJob() (src/jobs.js)
  *          repo disabled -> 409 { error: 'repo disabled' }   (GETs on a disabled repo still work)
- *          v = validateRunAgentBody(req.body); !v.ok -> 400 { error }
- *          job = store.create({ prompt, branch: v.branch ?? repo.defaultBranch, repoId, actor: 'api' })
+ *          invalid body -> 400 { error }
+ *          open blocking request #N and force !== true -> 409 { error, request: N }
  *          worker.enqueue(job.id)      // synchronous; MUST NOT await the run (T2: < 1s)
  *          -> 202 { id, status }       // exactly these two keys, status === "queued"
  *    - GET  /<repo>/run-agent?status=&limit=&before=   -> 200 { jobs: JobSummary[], next: string|null }
@@ -103,22 +105,12 @@ export function createApp(deps) {
 
   repoRouter.post('/', (req, res) => {
     const repo = /** @type {any} */ (repos.get(req.params.repo)).config;
-    if (repo.enabled === false) {
-      res.status(409).json({ error: 'repo disabled' });
+    const out = submitJob({ store, worker, requests: deps.requests, logger }, { repo, body: req.body, actor: 'api', ip: req.ip ?? null });
+    if (!out.ok) {
+      res.status(out.status).json(out.body);
       return;
     }
-    if (repo.sourcePath != null && req.body?.branch !== undefined) {
-      res.status(400).json({ error: 'branch is not supported for in-place projects' });
-      return;
-    }
-    const v = validateRunAgentBody(req.body);
-    if (!v.ok) {
-      res.status(400).json({ error: v.error });
-      return;
-    }
-    const job = store.create({ prompt: v.prompt, branch: v.branch ?? repo.defaultBranch, repoId: repo.id, actor: 'api' });
-    worker.enqueue(job.id);
-    res.status(202).json({ id: job.id, status: job.status });
+    res.status(202).json({ id: out.job.id, status: out.job.status });
   });
 
   repoRouter.get('/', (req, res) => {

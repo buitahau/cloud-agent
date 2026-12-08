@@ -381,3 +381,24 @@ test('task 005 AC6: JOBS_FILE unset -> exactly one warning that history is lost 
     }
   }
 });
+
+test('task 006: the running service audits job.create (request store wired into the public and admin run routes)', async () => {
+  const s = startService({ ADMIN_PASSWORD: 'admin-pw-123456' });
+  try {
+    const base = `http://127.0.0.1:${(await s.waitFor(/Listening on :(\d+)/))[1]}`;
+    const admin = {
+      authorization: `Basic ${Buffer.from('admin:admin-pw-123456').toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+    };
+    const body = JSON.stringify({ prompt: 'p' });
+    const a = await fetch(`${base}/one/run-agent`, { method: 'POST', headers: { 'x-api-key': 'k', 'content-type': 'application/json' }, body });
+    assert.equal(a.status, 202);
+    const b = await fetch(`${base}/admin/api/repos/two/run`, { method: 'POST', headers: admin, body });
+    assert.equal(b.status, 202);
+    await s.waitFor(/\[audit\] api \(.+\) job\.create one /);
+    await s.waitFor(/\[audit\] admin \(.+\) job\.create two /);
+    const { entries } = await (await fetch(`${base}/admin/api/audit`, { headers: admin })).json();
+    assert.equal(entries.filter((e) => e.action === 'job.create').length, 2);
+  } finally { s.child.kill('SIGKILL'); s.cleanup(); }
+});

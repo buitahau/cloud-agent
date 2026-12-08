@@ -47,13 +47,13 @@ import { createApp, startServer } from './server.js';
  *     if persistence: store.hydrate(persistence.load()); persistence.compact(...)
  *       console.log(`Jobs file: <file> (<n> jobs loaded, <m> interrupted)`)
  *     else console.warn (job history is lost on restart; input requests, stored in the database, survive)
- *     requests = createRequestStore({ db, insertAudit: repoStore.insertAudit })   (given to worker and admin router)
+ *     requests = createRequestStore({ db, insertAudit: repoStore.insertAudit })   (given to worker, app and admin router)
  *     repos  = createRepoRegistry({ repoStore, jobs: store, workspaceRoot, gitTimeoutMs, secretEnvNames, allowLocal, sshKeysDir })
  *              (one GitSync per stored repo; mutable at runtime through the admin API, which needs the job store to
  *              refuse changes while jobs are active and the validation rules for new/edited repos)
  *     runner = createClaudeRunner({ claudeBin, permissionMode, maxTurns, timeoutMs: jobTimeoutMs, secretEnvNames })   (shared)
  *     worker = createWorker({ store, repos, claudeRunner: runner, maxConcurrent: maxConcurrentJobs })
- *     app    = createApp({ config, store, worker, repos, adminRouter? })   (admin only if ADMIN_PASSWORD is set)
+ *     app    = createApp({ config, store, worker, repos, requests, adminRouter? })   (admin only if ADMIN_PASSWORD is set)
  *     console.log(`Repos: <id>, <id>` or `Repos: (none)`) and `Admin dashboard: /admin/` or `Admin dashboard: disabled ...`
  *  6. server = await startServer(app, config.port)
  *     console.log(`Listening on :${server.address().port}`)
@@ -200,7 +200,7 @@ export async function main() {
       requests,
     })
     : undefined;
-  const app = createApp({ config, store, worker, repos, adminRouter });
+  const app = createApp({ config, store, worker, repos, requests, adminRouter });
   const ids = repos.ids();
   if (ids.length === 0) {
     console.warn(`WARNING: no repos configured (empty database); add one in the admin dashboard, with POST /admin/api/repos${adminRouter ? '' : ' (set ADMIN_PASSWORD to enable them)'}, or import a repos.json with: node src/cli.js import <file> (then restart)`);

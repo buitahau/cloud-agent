@@ -27,6 +27,10 @@ import { isValidRepoId, validateJobListQuery, MAX_LIST_LIMIT } from './lib/valid
 import { csrfGuard } from './lib/csrf.js';
 import { RepoMutationError } from './repoRegistry.js';
 import { abandonRequest } from './requestStore.js';
+import { submitJob } from './jobs.js';
+
+/** Prompt size limit of POST /admin/api/repos/:id/run. */
+const MAX_ADMIN_PROMPT_BYTES = 8 * 1024;
 
 const DEFAULT_PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'dist');
 
@@ -34,11 +38,11 @@ const DEFAULT_PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)
  * @param {Object} deps
  * @param {{ adminUser: string, adminPassword: string, trustProxy?: boolean, maxConcurrentJobs?: number, existingSourceRoots?: string[] }} deps.config
  * @param {import('./jobStore.js').JobStore} deps.store
- * @param {Pick<import('./worker.js').Worker, 'stats'|'queueLength'|'poke'>} deps.worker
+ * @param {Pick<import('./worker.js').Worker, 'stats'|'queueLength'|'poke'|'enqueue'>} deps.worker
  * @param {import('./repoRegistry.js').RepoRegistry} deps.repos
  * @param {boolean} [deps.persistence=false]   whether JOBS_FILE is on (shown on the overview)
- * @param {import('./requestStore.js').RequestStore} [deps.requests]   input requests; omitted = no /api/requests routes
- * @param {{ info: Function }} [deps.logger=console]   [audit] lines
+ * @param {import('./requestStore.js').RequestStore} [deps.requests]   input requests; omitted = no /api/requests routes, no run guard
+ * @param {{ info: Function, error: Function }} [deps.logger=console]   [audit] lines
  * @param {() => number} [deps.now]            ms clock (tests)
  * @param {string} [deps.publicDir]            built SPA directory (default web/dist)
  * @returns {(makeSse: (findJob: (req: import('express').Request) => any) => import('express').RequestHandler) => import('express').Router}
@@ -186,6 +190,20 @@ export function createAdminRouter(deps) {
         repos.remove(req.params.id, ctx(req));
         res.status(204).end();
       } catch (err) { fail(err, res, next); }
+    });
+
+    api.post('/repos/:id/run', (req, res) => {
+      const repo = isValidRepoId(req.params.id) ? repos.get(req.params.id)?.config : null;
+      if (!repo) {
+        res.status(404).json({ error: 'repo not found' });
+        return;
+      }
+      const out = submitJob({ store, worker, requests, logger }, { repo, body: req.body, ignoreBranch: true, ...ctx(req), maxPromptBytes: MAX_ADMIN_PROMPT_BYTES });
+      if (!out.ok) {
+        res.status(out.status).json(out.body);
+        return;
+      }
+      res.status(202).json({ job_id: out.job.id });
     });
 
     // ---- input requests ----

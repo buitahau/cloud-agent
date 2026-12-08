@@ -404,6 +404,7 @@ under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit
 | DELETE | `/admin/api/repos/<id>` | 204, or 409 |
 | GET | `/admin/api/audit?repo=&limit=&before=` | `{entries, next}` |
 | GET | `/admin/api/requests?state=open\|all&repoId=` | `{requests:[…]}`, newest first (default `open`): `id`, `code`, `repo_id`, `job_id`, `reason`, `blocking`, `question`, `options`, `state`, `created_at`, `updated_at`, … |
+| POST | `/admin/api/repos/<id>/run` | `{prompt, force?}` (prompt ≤ 8 kB) → `202 {job_id}` on the default branch, actor = the admin user; 404 / 409 `repo disabled` like the public API; 409 while a request blocks (see [Open requests and new runs](#open-requests-and-new-runs)) |
 | POST | `/admin/api/requests/<id>/abandon` | body `{}` → 200 + the request; 409 if not open, 404 if unknown; audited `request.abandon` |
 
 **Required headers** on every non-GET request: `Content-Type: application/json` and `X-Admin-Request: 1`. A browser
@@ -422,7 +423,8 @@ through the proxy alone (compose binds 127.0.0.1).
 - A URL change is refused while a job runs. A different remote wipes the clone (re-cloned by the next job). Moving to
   another host (or from ssh/local to https) needs `token` in the same PATCH, because the stored token is bound to the
   old host.
-- Every change writes an audit row (`repo.create|repo.update|repo.enable|repo.disable|repo.delete|token.set`) and an
+- Every change writes an audit row (`repo.create|repo.update|repo.enable|repo.disable|repo.delete|token.set`; also `job.create` for every submitted
+  job, without the prompt, and `request.abandon`) and an
   `[audit]` log line; tokens show only as `set …a1b2`.
 
 curl examples (keep the token out of argv and history):
@@ -451,7 +453,7 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 | Method | Path | |
 |---|---|---|
 | `GET` | `/repos` | `[{id, default_branch}]` |
-| `POST` | `/<repo>/run-agent` | body `{prompt, branch?}` → `202 {id, status:"queued"}`; `409 {"error":"repo disabled"}` if the repo is disabled |
+| `POST` | `/<repo>/run-agent` | body `{prompt, branch?, force?}` → `202 {id, status:"queued"}`; `409 {"error":"repo disabled"}` if the repo is disabled; `409 {"error":"project waits for an answer to #12","request":12}` while a request blocks |
 | `GET` | `/<repo>/run-agent?status=&limit=&before=` | `{jobs:[summary…], next}`, newest first; `next` is the `before` cursor of the next page |
 | `GET` | `/<repo>/run-agent/{id}` | the job (404 if it belongs to another repo) |
 | `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE) |
@@ -467,6 +469,20 @@ A finished job also has `attention`: `null`, or `{reason, question, options}` wh
 Each job with `attention` is also stored in the database as an **input request** with a short code (`#12`), and the job's
 `request_id` points to it. Requests survive restarts and job eviction; a project has at most one open request (a newer
 one supersedes it). Admins list and abandon them through the admin API (below).
+
+#### Open requests and new runs
+
+A request with reason `asked` or `max_turns` is **blocking**: the agent's uncommitted work waits in the workspace.
+
+- `POST /<repo>/run-agent` and `POST /admin/api/repos/<id>/run` return
+  `409 {"error":"project waits for an answer to #12","request":12}`. Send `"force": true` to abandon the
+  request (audited `request.abandon` with `forced: true`) and queue the job. A non-boolean `force` is a `400`.
+- A job that was already queued (even one submitted with `force`) is checked again when the worker picks it up: it ends
+  `failed` with the same message, without touching git or starting claude, if a blocking request is open by then, or if
+  it sits ahead of the job that answers a request. Resume jobs are exempt.
+
+A `failed` / `timeout` request is advisory: it does not block, and it is abandoned (actor `system`) when the project's
+next new run starts.
 
 ```bash
 API_KEY=change-me

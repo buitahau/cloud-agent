@@ -9,7 +9,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | Feature | Status | Tasks done | Owner | Spec |
 |---|---|---|---|---|
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
-| agent-resume-needs-input | In progress | 5 / 11 | | [spec](agent-resume-needs-input.md) |
+| agent-resume-needs-input | In progress | 6 / 11 | | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Todo | 0 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Todo | 0 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
@@ -37,7 +37,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 003 | [Per-run claude args, session id and protocol](../tasks/agent-resume-needs-input/003-per-run-claude-args-and-session-id.md) | Done | `feat/per-run-claude-args` | Depends on 001 |
 | 004 | [Detect "needs input" and set `attention`](../tasks/agent-resume-needs-input/004-stuck-detector-attention.md) | Done | `feat/stuck-detector` | Depends on 003 |
 | 005 | [Durable input requests](../tasks/agent-resume-needs-input/005-input-requests-store.md) | Done | `feat/input-requests` | Depends on 004 |
-| 006 | [Admin run endpoint and the open-request guard](../tasks/agent-resume-needs-input/006-admin-run-and-open-request-guard.md) | Todo | | Depends on 005; submit and dequeue guards (backend) |
+| 006 | [Admin run endpoint and the open-request guard](../tasks/agent-resume-needs-input/006-admin-run-and-open-request-guard.md) | Done | `feat/admin-run-and-request-guard` | Depends on 005; submit and dequeue guards (backend) |
 | 007 | [Answer a request and resume without git sync](../tasks/agent-resume-needs-input/007-answer-request-resume-job.md) | Todo | | Depends on 006; ADR |
 | 008 | ["Fresh run with context" fallback](../tasks/agent-resume-needs-input/008-fresh-run-with-context.md) | Todo | | Depends on 007 |
 | 009 | [Block repo edits and deletes while a request is open](../tasks/agent-resume-needs-input/009-registry-guards-open-request.md) | Todo | | Depends on 005, existing-source-folder 006 |
