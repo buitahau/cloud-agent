@@ -33,6 +33,7 @@ Implement `answerRequest()` and the resume path in the worker: answering an open
 - **E2E-1** (AC1, AC2, AC4, AC5): As an admin, I want to answer an open request (from `E2E_NEEDS_INPUT_PROMPT`) with `{option: 2}`, so that a resume job runs whose `claude.session_id` equals the original job's `session_id`, the workspace HEAD is unchanged, its result matches `E2E_RESUME_EXPECT`, and the request is `answered` with my name.
 - **E2E-2** (AC2): As an admin, I want to submit a second answer to the same request, so that I get 409 "already answered or abandoned".
 - **E2E-3** (AC3): As an admin, I want to answer a request of a disabled project, so that I get 409 offering a fresh run instead.
+- **E2E-4** (AC3): As an admin, I want to answer a request on a second service instance (copy of `DB_FILE`, different `WORKSPACE_ROOT`), so that the cwd mismatch returns 409 offering a fresh run, the request stays `open` and no job is created (the CLI itself would resume from any folder, [contract item 2](../../architecture/claude-cli-contract.md#item-2-resume-from-a-different-cwd-fails)).
 
 ## Completion checklist
 - [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`

@@ -1,6 +1,6 @@
 # Feature progress
 
-_Last updated: 2026-12-07_
+_Last updated: 2026-12-08_
 
 Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
@@ -9,7 +9,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | Feature | Status | Tasks done | Owner | Spec |
 |---|---|---|---|---|
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
-| agent-resume-needs-input | Todo | 0 / 11 | | [spec](agent-resume-needs-input.md) |
+| agent-resume-needs-input | In progress | 1 / 11 | | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Todo | 0 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Todo | 0 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
@@ -32,7 +32,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 
 | # | Task | Status | Assignee | Notes |
 |---|---|---|---|---|
-| 001 | [Spike: verify the Claude CLI contract](../tasks/agent-resume-needs-input/001-claude-cli-spike.md) | Todo | | Half-day; uses subscription |
+| 001 | [Spike: verify the Claude CLI contract](../tasks/agent-resume-needs-input/001-claude-cli-spike.md) | Done | `docs/claude-cli-contract` | Half-day; uses subscription |
 | 002 | [Pin the Claude CLI version and self-check its flags](../tasks/agent-resume-needs-input/002-pin-cli-and-flag-self-check.md) | Todo | | Depends on 001 |
 | 003 | [Per-run claude args, session id and protocol](../tasks/agent-resume-needs-input/003-per-run-claude-args-and-session-id.md) | Todo | | Depends on 001 |
 | 004 | [Detect "needs input" and set `attention`](../tasks/agent-resume-needs-input/004-stuck-detector-attention.md) | Todo | | Depends on 003 |

@@ -14,7 +14,8 @@
 //   success          result = "echo: <prompt>", exit 0
 //   cat=<relpath>    result = contents of <cwd>/<relpath> (T5: "[[fake:cat=MARKER.txt]]"), exit 0; missing file -> error
 //   error            is_error:true, subtype "error_during_execution", exit 1
-//   max_turns        is_error:true, subtype "error_max_turns", exit 1
+//   max_turns        is_error:true, subtype "error_max_turns", no result text, errors[], exit 1
+//   needs_input      result ends with "NEEDS_INPUT: <question>" + "OPTIONS: a | b"; needs_input=no_options omits OPTIONS
 //   garbage          non-JSON on stdout, "boom" on stderr, exit 2
 //   stderr           3 lines on stderr ("fake stderr line 1..3"), then success
 //   sleep=<sec>      spawns a grandchild `sleep <sec>` (same process group), writes "<selfPid> <grandchildPid>"
@@ -27,6 +28,13 @@
 // With `--output-format stream-json` every mode prints NDJSON: system/init, assistant (thinking + text + tool_use),
 // user (tool_result), then the result line. With `--output-format json` (auth probe) only the result object.
 // FAKE_CLAUDE_AUTH=invalid makes every -p call return the real 401 shape (is_error:true, exit 1) — T1.
+// Session and structured-output behaviour (see docs/architecture/claude-cli-contract.md, claude 2.1.336):
+//   --session-id <id> / --resume <id> (or -r <id>)   <id> is reported as session_id (init and result), and the result line
+//                    carries fake_session_flags { session_id, resume, append_system_prompt } (value or null).
+//                    Like the real CLI, --resume works from any cwd.
+//   --json-schema <s>  success mode only: structured_output = $FAKE_CLAUDE_STRUCTURED (JSON, default {}),
+//                    result = the same object as a JSON string. The schema is not validated.
+//   Headless claude has no AskUserQuestion tool, so no mode emits it.
 // If $FAKE_CLAUDE_RECORD is set, appends one JSON line per invocation:
 //   { argv, cwd, stdin, env: { CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, CLAUDECODE }, envKeys }
 //   (env: values or null; envKeys: sorted names of every variable in its environment, never values)
@@ -66,13 +74,23 @@ function record(stdin) {
 }
 
 const STREAM = argv.includes('stream-json');
+const flagValue = (name) => {
+  const i = argv.indexOf(name);
+  return i >= 0 && argv[i + 1] !== undefined ? argv[i + 1] : null;
+};
+const SESSION_FLAGS = {
+  session_id: flagValue('--session-id'),
+  resume: flagValue('--resume') ?? flagValue('-r'),
+  append_system_prompt: flagValue('--append-system-prompt'),
+};
+const SESSION_ID = SESSION_FLAGS.resume ?? SESSION_FLAGS.session_id ?? '00000000-0000-4000-8000-000000000000';
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 const line = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 
 /** The intermediate stream-json lines (everything except the final result). */
 function streamLines(prompt) {
   return [
-    { type: 'system', subtype: 'init', session_id: '00000000-0000-4000-8000-000000000000', model: 'fake-model', tools: ['Bash', 'Read'] },
+    { type: 'system', subtype: 'init', session_id: SESSION_ID, model: 'fake-model', tools: ['Bash', 'Read'] },
     { type: 'assistant', message: { content: [
       { type: 'thinking', thinking: 'I should look at the repo first.' },
       { type: 'text', text: `Working on: ${String(prompt).slice(0, 80)}` },
@@ -91,8 +109,10 @@ function emit(obj, code) {
     is_error: false,
     duration_ms: 5,
     num_turns: 1,
-    session_id: '00000000-0000-4000-8000-000000000000',
+    session_id: SESSION_ID,
     total_cost_usd: 0,
+    permission_denials: [],
+    ...(Object.values(SESSION_FLAGS).some((v) => v !== null) ? { fake_session_flags: SESSION_FLAGS } : {}),
     ...obj,
   };
   process.stdout.write(STREAM ? JSON.stringify(full) + '\n' : JSON.stringify(full));
@@ -123,8 +143,15 @@ async function runPrint() {
   const [mode, arg] = directive.split('=');
 
   switch (mode) {
-    case 'success':
-      return emit({ result: `echo: ${prompt}` }, 0);
+    case 'success': {
+      if (!argv.includes('--json-schema')) return emit({ result: `echo: ${prompt}` }, 0);
+      const structured = JSON.parse(process.env.FAKE_CLAUDE_STRUCTURED || '{}');
+      return emit({ result: JSON.stringify(structured), structured_output: structured, num_turns: 2 }, 0);
+    }
+    case 'needs_input': {
+      const options = arg === 'no_options' ? '' : '\nOPTIONS: yes | no';
+      return emit({ result: `I need a decision.\nNEEDS_INPUT: Use Postgres 16?${options}` }, 0);
+    }
     case 'stream': {
       for (const l of streamLines(prompt)) { line(l); await sleepMs(150); }
       emit.skipPrelude = true;
@@ -140,7 +167,10 @@ async function runPrint() {
     case 'error':
       return emit({ subtype: 'error_during_execution', is_error: true, result: 'fake failure: e2e tests failed' }, 1);
     case 'max_turns':
-      return emit({ subtype: 'error_max_turns', is_error: true, num_turns: 50 }, 1);
+      return emit({
+        subtype: 'error_max_turns', is_error: true, num_turns: 50,
+        terminal_reason: 'max_turns', errors: ['Reached maximum number of turns (50)'],
+      }, 1);
     case 'garbage':
       process.stdout.write('this is not json\nstill not json\n');
       process.stderr.write('boom\n');

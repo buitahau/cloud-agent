@@ -1,6 +1,6 @@
 # In-place projects, agent resume and orchestrator chat architecture
 
-- **Last updated:** 2026-12-06 (planned design; nothing implemented yet)
+- **Last updated:** 2026-12-08 (planned design; nothing implemented yet)
 - **Related ADRs:** none yet. Planned: "In-place projects without a table rebuild" ([existing-source-folder](../features/existing-source-folder.md) task 002), "Resume jobs skip git sync" ([agent-resume-needs-input](../features/agent-resume-needs-input.md) task 007), "Stateless tool-less orchestrator" ([orchestrator-chat](../features/orchestrator-chat.md) task 007), "Chat channel platform" ([chat-channel-zalo](../features/chat-channel-zalo.md) task 001)
 
 ## Overview
@@ -84,6 +84,7 @@ See [needs-input-resume-flow](../diagram/needs-input-resume-flow.md). Summary:
 ### Backlog (not planned as tasks yet)
 - v1.1: deploy-project fields (`health_url` polling, admin-typed `status_command`, named actions `deploy`/`rollback`); reminders after N hours, per-project mute, coalescing, "running job silent > M minutes" alert, health-change alerts; daily digest message; hand-started-claude probe (`/proc` scan or a Claude Code hook writing a lock file) if the admin runs claude by hand in project folders.
 - v2: rolling conversation summary; read-only "inspect" job (`--permission-mode plan`); per-project permission mode and `--allowedTools`; one git worktree per paused request; jobs in SQLite; SSE chat streaming; tool-using orchestrator; MCP server exposing read tools to Claude Desktop; four-eyes rule for deploy confirms.
+- Orphaned tool processes (bug in shipped code, found by [CLI contract item 4](claude-cli-contract.md#item-4-resume-after-sigkill-during-a-tool-call)): claude's Bash tool child has its own process group, so the SIGKILL escalation in `src/lib/processRunner.js` (timeout, cancel, shutdown) does not reach it and it can keep changing a workspace or in-place source folder while the next job runs there. Options: a longer SIGTERM grace for claude, or collect its descendants (`/proc` walk or `pgrep -P`) before SIGKILL and kill them too.
 - Rejected for v1: `--bg` / `claude agents` / `claude stop` (machine-readable output unverified); `--permission-prompts none` (not needed while agents use `bypassPermissions`).
 
 ## E2E harness and knobs

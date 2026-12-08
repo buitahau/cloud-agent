@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import {
   createClaudeRunner, buildClaudeArgs, buildClaudeEnv, parseClaudeJson, classifyClaudeRun,
 } from '../src/claudeRunner.js';
@@ -255,4 +256,62 @@ test('a throwing onEvent never breaks the run', async () => {
     prompt: 'x', cwd: os.tmpdir(), onEvent: () => { throw new Error('boom'); },
   });
   assert.equal(out.outcome, 'succeeded');
+});
+
+// ---- fake claude emulates the verified CLI contract (docs/architecture/claude-cli-contract.md) ----
+
+const fake = (args, prompt, env = {}) => {
+  const r = spawnSync(process.execPath, [FAKE_CLAUDE, '-p', ...args], {
+    input: prompt, encoding: 'utf8', env: { ...process.env, ...env },
+  });
+  const lines = r.stdout.trim().split('\n').map((l) => JSON.parse(l));
+  return { code: r.status, lines, result: lines.at(-1) };
+};
+const STREAM_ARGS = ['--output-format', 'stream-json', '--verbose'];
+
+test('fake claude: echoes --session-id and --append-system-prompt and reports that session id', () => {
+  const { result, lines } = fake([...STREAM_ARGS, '--session-id', 'sid-1', '--append-system-prompt', 'proto'], 'hi');
+  assert.deepEqual(result.fake_session_flags, { session_id: 'sid-1', resume: null, append_system_prompt: 'proto' });
+  assert.equal(result.session_id, 'sid-1');
+  assert.equal(lines[0].session_id, 'sid-1');
+  assert.deepEqual(result.permission_denials, []);
+});
+
+test('fake claude: --resume echoes the flag and keeps the same session_id', () => {
+  const { result, lines } = fake([...STREAM_ARGS, '--resume', 'sid-2'], 'hi');
+  assert.deepEqual(result.fake_session_flags, { session_id: null, resume: 'sid-2', append_system_prompt: null });
+  assert.equal(result.session_id, 'sid-2');
+  assert.equal(lines[0].session_id, 'sid-2');
+});
+
+test('fake claude: -r is treated like --resume', () => {
+  const { result } = fake([...STREAM_ARGS, '-r', 'sid-3'], 'hi');
+  assert.equal(result.session_id, 'sid-3');
+  assert.equal(result.fake_session_flags.resume, 'sid-3');
+});
+
+test('fake claude: needs_input emits the NEEDS_INPUT/OPTIONS marker, with and without options', async () => {
+  const runner = createClaudeRunner(baseOpts);
+  const out = await runner.run({ prompt: '[[fake:needs_input]]', cwd: os.tmpdir() });
+  assert.equal(out.outcome, 'succeeded');
+  assert.ok(out.result.endsWith('\nNEEDS_INPUT: Use Postgres 16?\nOPTIONS: yes | no'));
+  const bare = await runner.run({ prompt: '[[fake:needs_input=no_options]]', cwd: os.tmpdir() });
+  assert.ok(bare.result.endsWith('\nNEEDS_INPUT: Use Postgres 16?'));
+});
+
+test('fake claude: max_turns has the verified error_max_turns shape (no result text)', () => {
+  const { code, result } = fake(STREAM_ARGS, '[[fake:max_turns]]');
+  assert.equal(code, 1);
+  assert.equal(result.subtype, 'error_max_turns');
+  assert.equal(result.is_error, true);
+  assert.equal(result.terminal_reason, 'max_turns');
+  assert.equal('result' in result, false);
+});
+
+test('fake claude: --json-schema returns the object in structured_output', () => {
+  const { code, result } = fake(['--output-format', 'json', '--json-schema', '{"type":"object"}'], 'q',
+    { FAKE_CLAUDE_STRUCTURED: '{"answer":"4"}' });
+  assert.equal(code, 0);
+  assert.deepEqual(result.structured_output, { answer: '4' });
+  assert.equal(result.result, '{"answer":"4"}');
 });
