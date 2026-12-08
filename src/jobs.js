@@ -1,12 +1,14 @@
 // src/jobs.js
 // The only places that create a job. submitJob (POST /<repo>/run-agent and POST /admin/api/repos/:id/run): validation,
 // the open-request guard, store.create + worker.enqueue, and the `job.create` audit row. answerRequest
-// (POST /admin/api/requests/:id/answer): the resume job of an input request, audited `job.resume`.
+// (POST /admin/api/requests/:id/answer): the resume job of an input request, audited `job.resume`. freshRunFromRequest
+// (POST /admin/api/requests/:id/fresh-run): a new run that carries the request's context, audited `job.create`.
 // The worker repeats the guard when it picks the job up (src/worker.js), because a request can open in between.
 
 import fs from 'node:fs';
 import { validateRunAgentBody } from './lib/validate.js';
 import { abandonRequest } from './requestStore.js';
+import { clipBytes } from './lib/clip.js';
 import { STATUS } from './jobStore.js';
 
 /** The 409 / job error text while a project has an unanswered request. */
@@ -17,6 +19,9 @@ const refuse = (status, error, extra = {}) => ({ ok: false, status, body: { erro
 /** Answer size limit of answerRequest(). */
 const MAX_ANSWER_BYTES = 8 * 1024;
 const NOT_OPEN = 'already answered or abandoned';
+/** Prompt size limits of freshRunFromRequest(). */
+const MAX_ORIGINAL_PROMPT_BYTES = 4 * 1024;
+const MAX_FRESH_PROMPT_BYTES = 16 * 1024;
 
 /**
  * @param {Object} deps
@@ -99,8 +104,7 @@ export function submitJob(deps, { repo, body, ignoreBranch = false, actor, ip = 
  * @returns {{ ok: true, job: import('./jobStore.js').Job } | { ok: false, status: number, body: { error: string, fallback?: 'fresh-run' } }}
  */
 export function answerRequest(deps, { id, body, actor, ip = null }) {
-  const { store, worker, requests, repos } = deps;
-  const logger = deps.logger ?? console;
+  const { store, requests, repos } = deps;
   const request = id === null ? null : requests.get(id);
   if (!request) return refuse(404, 'request not found');
   if (request.state !== 'open') return refuse(409, NOT_OPEN);
@@ -113,28 +117,87 @@ export function answerRequest(deps, { id, body, actor, ip = null }) {
   if (repo.config.enabled === false) return freshRun('project is disabled');
   if (realpathOrNull(repo.workspaceDir) !== request.cwd) return freshRun('project workspace is not the folder this session ran in');
 
+  return queueAnswerJob(deps, {
+    request,
+    actor,
+    ip,
+    action: 'job.resume',
+    details: { request: request.id },
+    job: {
+      prompt: answer.prompt,
+      branch: store.get(request.job_id)?.branch ?? repo.config.defaultBranch, // informational: a resume never syncs
+      sessionId: request.session_id,
+      resumeOf: request.job_id,
+      requestId: request.id,
+    },
+    claim: (jobId) => requests.markAnswered(request.id, { actor, answerJobId: jobId }),
+  });
+}
+
+/**
+ * Answer an input request with a NEW run (new session, normal git sync) whose prompt carries the original prompt, the
+ * question and the answer, for when the session cannot be resumed. Accepts an open request, or an answered one whose
+ * answer job failed before claude started (docs/adr/0002). Synchronous for the same reason as answerRequest().
+ *
+ * @param {Parameters<typeof answerRequest>[0]} deps
+ * @param {Parameters<typeof answerRequest>[1]} input
+ * @throws {Error} if the answer cannot be stored or queued (logged; the new job is failed)
+ * @returns {{ ok: true, job: import('./jobStore.js').Job } | { ok: false, status: number, body: { error: string, request?: number } }}
+ */
+export function freshRunFromRequest(deps, { id, body, actor, ip = null }) {
+  const { store, requests, repos } = deps;
+  const request = id === null ? null : requests.get(id);
+  if (!request) return refuse(404, 'request not found');
+  const retry = request.state === 'answered' && failedBeforeClaude(store.get(request.answer_job_id));
+  if (request.state !== 'open' && !retry) return refuse(409, NOT_OPEN);
+  const answer = parseAnswer(body, request.options);
+  if (!answer.ok) return refuse(400, answer.error);
+
+  const repo = repos.get(request.repo_id)?.config;
+  if (!repo) return refuse(409, 'project was deleted');
+  if (repo.enabled === false) return refuse(409, 'repo disabled');
+  // The submit-time guard, skipped only for the request being answered.
+  const other = requests.openBlocking(request.repo_id);
+  if (other && other.id !== request.id) return refuse(409, waitsForAnswer(other.id), { request: other.id });
+
+  return queueAnswerJob(deps, {
+    request,
+    actor,
+    ip,
+    action: 'job.create',
+    details: { fresh_run_of: request.id },
+    job: {
+      prompt: freshPrompt(request, answer.prompt),
+      // The branch the asking job ran on; in-place projects have no branch to pick.
+      branch: (repo.sourcePath == null && store.get(request.job_id)?.branch) || repo.defaultBranch,
+      freshRunOf: request.id,
+    },
+    claim: (jobId) => (retry
+      ? requests.reanswer(request.id, { actor, answerJobId: jobId, previousJobId: request.answer_job_id })
+      : requests.markAnswered(request.id, { actor, answerJobId: jobId })),
+  });
+}
+
+/**
+ * Create the job that answers a request, then claim the request and audit in one transaction, then enqueue.
+ * A claim that changes nothing fails the job and returns 409, so it is never left queued.
+ */
+function queueAnswerJob(deps, { request, actor, ip, action, details, job: input, claim }) {
+  const { store, worker, requests } = deps;
+  const logger = deps.logger ?? console;
   let job;
   const failJob = (error) => {
     if (job?.status === STATUS.QUEUED) store.transition(job.id, STATUS.FAILED, { error });
   };
-  const details = { request: request.id };
   try {
-    job = store.create({
-      prompt: answer.prompt,
-      branch: store.get(request.job_id)?.branch ?? repo.config.defaultBranch, // informational: a resume never syncs
-      repoId: request.repo_id,
-      actor,
-      sessionId: request.session_id,
-      resumeOf: request.job_id,
-      requestId: request.id,
-    });
+    job = store.create({ ...input, repoId: request.repo_id, actor });
     details.job = job.id;
-    const answered = requests.tx(() => {
-      if (!requests.markAnswered(request.id, { actor, answerJobId: job.id })) return false;
-      requests.insertAudit({ actor, ip, action: 'job.resume', repoId: request.repo_id, details });
+    const claimed = requests.tx(() => {
+      if (!claim(job.id)) return false;
+      requests.insertAudit({ actor, ip, action, repoId: request.repo_id, details });
       return true;
     });
-    if (!answered) {
+    if (!claimed) {
       failJob('request no longer open');
       return refuse(409, NOT_OPEN);
     }
@@ -144,8 +207,20 @@ export function answerRequest(deps, { id, body, actor, ip = null }) {
     failJob('could not queue the job');
     throw err; // the app's error handler answers 500
   }
-  logger.info(`[audit] ${actor}${ip ? ` (${ip})` : ''} job.resume ${request.repo_id} ${JSON.stringify(details)}`);
+  logger.info(`[audit] ${actor}${ip ? ` (${ip})` : ''} ${action} ${request.repo_id} ${JSON.stringify(details)}`);
   return { ok: true, job };
+}
+
+/** An evicted job (undefined) is unknown, so it does not count. */
+const failedBeforeClaude = (job) => job?.status === STATUS.FAILED && !job.claude?.session_id;
+
+/** Only the question is clipped to fit: the original prompt and the answer have their own, smaller limits. */
+function freshPrompt(request, answer) {
+  const head = `${clipBytes(request.prompt, MAX_ORIGINAL_PROMPT_BYTES)}\n\n---\n\nThe previous run stopped with: `;
+  const tail = `\nAnswer: ${answer}`;
+  const room = MAX_FRESH_PROMPT_BYTES - Buffer.byteLength(head) - Buffer.byteLength(tail);
+  // Only `asked` requests have a question; the others are described by their reason.
+  return head + clipBytes(request.question || request.reason, room) + tail;
 }
 
 /** @returns {{ ok: true, prompt: string } | { ok: false, error: string }} */

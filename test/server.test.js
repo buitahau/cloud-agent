@@ -153,7 +153,7 @@ test('GET /run-agent/:id -> 200 with all spec §5 fields', async () => {
     assert.equal(res.status, 200);
     const job = await res.json();
     assert.deepEqual(Object.keys(job),
-      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'request_id', 'actor', 'attention']);
+      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'request_id', 'actor', 'attention']);
     assert.match(job.session_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.equal(job.resume_of, null);
     assert.equal(job.request_id, null);
@@ -1157,4 +1157,28 @@ test('admin answer: auth + CSRF, 202 {job_id}, 400 on a bad option, 404 unknown,
       assert.equal(store.list().length, 1);
     }, { workspaceRoot: dir });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- fresh run with context (task 008 AC1) ---------------------------------------------------------------------
+
+test('admin fresh-run: auth + CSRF, 202 {job_id}, 400, 404, 409 on a second call (task 008 AC1)', async () => {
+  await withRun(async ({ base, store, calls, requests, audit }) => {
+    const id = addRequest(requests, { cwd: '/gone' });
+    const p = `/admin/api/requests/${id}/fresh-run`;
+    assert.equal((await send(base, 'POST', p, { option: 2 }, W)).status, 401);
+    assert.equal((await send(base, 'POST', p, { option: 2 }, { ...AUTH, 'content-type': 'application/json' })).status, 403);
+    assert.equal((await send(base, 'POST', p, { option: 3 })).status, 400);
+    assert.equal((await send(base, 'POST', '/admin/api/requests/999/fresh-run', { option: 1 })).status, 404);
+    assert.deepEqual([requests.get(id).state, calls], ['open', []]);
+
+    const res = await send(base, 'POST', p, { option: 2 });
+    assert.equal(res.status, 202);
+    const body = await res.json();
+    assert.deepEqual(body, { job_id: calls[0] });
+    assert.equal(store.get(body.job_id).fresh_run_of, id);
+    assert.deepEqual(audit().map((e) => [e.action, e.actor]), [['job.create', 'ops']]);
+
+    assert.equal((await send(base, 'POST', p, { text: 'x' })).status, 409);
+    assert.equal(store.list().length, 1);
+  });
 });

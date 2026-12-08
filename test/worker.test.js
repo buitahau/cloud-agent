@@ -21,6 +21,7 @@ import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
 import { createRequestStore } from '../src/requestStore.js';
+import { freshRunFromRequest } from '../src/jobs.js';
 
 const silent = { info() {}, warn() {}, error() {} };
 const tick = () => new Promise((r) => setImmediate(r));
@@ -938,7 +939,11 @@ function guarded(fn, { maxConcurrent = 1, now, broken = {}, logger = silent } = 
     return job;
   };
   const audit = () => repoStore.listAudit({ limit: 50 }).entries;
-  return Promise.resolve(fn({ store, worker, requests, synced, ran, add, hold, settle, open, answer, audit }))
+  const freshRun = (requestId, text) => freshRunFromRequest(
+    { store, worker, requests, repos: new Map([['p', { config: { defaultBranch: 'main' } }]]), logger },
+    { id: requestId, body: { text }, actor: 'ops' },
+  ).job;
+  return Promise.resolve(fn({ store, worker, requests, synced, ran, add, hold, settle, open, answer, audit, freshRun }))
     .finally(() => closeDb(db));
 }
 const refused = (job, id) => assert.deepEqual([job.status, job.error], ['failed', `project waits for an answer to #${id}`]);
@@ -1046,6 +1051,37 @@ test('guard: a fresh-run job is still refused when another blocking request open
     refused(fresh, second);
     release();
     await worker.onIdle();
+  });
+});
+
+test('fresh run: syncs, starts a new session and is not refused; a job queued ahead of it is (task 008 AC1, AC3)', async () => {
+  await guarded(async ({ worker, add, hold, settle, open, freshRun, synced, ran }) => {
+    const releaseC = hold('C');
+    add('C', 'q');
+    const b = add('B');
+    await settle();
+    const id = open();
+    const fresh = freshRun(id, 'green');
+    await settle();
+    refused(b, id);
+    releaseC();
+    await worker.onIdle();
+    assert.equal(fresh.status, 'succeeded');
+    assert.equal(fresh.claude.session_id, fresh.session_id);
+    assert.deepEqual(synced, ['q', 'p']);
+    assert.equal(ran[1], fresh.prompt);
+  });
+});
+
+test('a fresh run that asks again opens a new request keeping the original prompt', async () => {
+  await guarded(async ({ worker, requests, freshRun }) => {
+    const id = requests.tx(() => requests.insert({
+      repoId: 'p', jobId: 'job_a', sessionId: 's', cwd: '/ws', prompt: 'ask the original', reason: 'asked',
+    }));
+    const fresh = freshRun(id, 'green'); // its prompt starts with "ask", so it asks again
+    await worker.onIdle();
+    assert.notEqual(fresh.request_id, null);
+    assert.equal(requests.get(fresh.request_id).prompt, 'ask the original');
   });
 });
 

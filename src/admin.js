@@ -27,7 +27,7 @@ import { isValidRepoId, validateJobListQuery, MAX_LIST_LIMIT } from './lib/valid
 import { csrfGuard } from './lib/csrf.js';
 import { RepoMutationError } from './repoRegistry.js';
 import { abandonRequest } from './requestStore.js';
-import { submitJob, answerRequest } from './jobs.js';
+import { submitJob, answerRequest, freshRunFromRequest } from './jobs.js';
 
 /** Prompt size limit of POST /admin/api/repos/:id/run. */
 const MAX_ADMIN_PROMPT_BYTES = 8 * 1024;
@@ -221,6 +221,15 @@ export function createAdminRouter(deps) {
 
       api.post('/requests/:id/answer', (req, res) => {
         const out = answerRequest({ store, worker, requests, repos, logger }, { id: requestId(req), body: req.body, ...ctx(req) });
+        if (!out.ok) {
+          res.status(out.status).json(out.body);
+          return;
+        }
+        res.status(202).json({ job_id: out.job.id });
+      });
+
+      api.post('/requests/:id/fresh-run', (req, res) => {
+        const out = freshRunFromRequest({ store, worker, requests, repos, logger }, { id: requestId(req), body: req.body, ...ctx(req) });
         if (!out.ok) {
           res.status(out.status).json(out.body);
           return;

@@ -73,6 +73,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {import('./stuckDetector.js').Attention|null} attention  set with the terminal status if a human is needed
  * @property {string|null}     session_id   claude session id, assigned at creation (null only for jobs persisted before it existed)
  * @property {string|null}     resume_of    id of the job whose session this one resumes; null for a new run
+ * @property {number|null}     fresh_run_of id of the input request this new run answers; null otherwise
  * @property {number|null}     request_id   input request this job opened (set with its terminal status). A resume job
  *           starts with the request it answers, and keeps it unless it opens a new one. null if none
  * @property {string|null}     actor        who created the job ("api" for the public API)
@@ -100,6 +101,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace
  * @property {string|null} session_id
  * @property {string|null} resume_of
+ * @property {number|null} fresh_run_of
  * @property {number|null} request_id
  * @property {string|null} actor
  * @property {import('./stuckDetector.js').Attention|null} attention
@@ -122,7 +124,7 @@ export class IllegalTransitionError extends Error {
 /**
  * @typedef {Object} JobStore
  * @property {(input: { prompt: string, branch: string, repoId?: string, actor?: string|null, sessionId?: string,
- *                      resumeOf?: string|null, requestId?: number|null }) => Job} create
+ *                      resumeOf?: string|null, requestId?: number|null, freshRunOf?: number|null }) => Job} create
  *           New job with status "queued", created_at = now, a fresh session_id (unless sessionId is given, for a
  *           resume), the other nullable fields null, fresh LogBuffer.
  * @property {(id: string) => Job|undefined} get
@@ -174,6 +176,7 @@ export class IllegalTransitionError extends Error {
  * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace
  * @property {string|null} session_id
  * @property {string|null} resume_of
+ * @property {number|null} fresh_run_of
  * @property {number|null} request_id
  * @property {string|null} actor
  */
@@ -268,6 +271,7 @@ export function createJobStore(opts = {}) {
       workspace: job.workspace ? { ...job.workspace } : null,
       session_id: job.session_id,
       resume_of: job.resume_of,
+      fresh_run_of: job.fresh_run_of,
       request_id: job.request_id,
       actor: job.actor,
       attention: copyAttention(job.attention),
@@ -307,7 +311,7 @@ export function createJobStore(opts = {}) {
   };
 
   return {
-    create({ prompt, branch, repoId = 'default', actor = null, sessionId = randomUUID(), resumeOf = null, requestId = null }) {
+    create({ prompt, branch, repoId = 'default', actor = null, sessionId = randomUUID(), resumeOf = null, requestId = null, freshRunOf = null }) {
       const id = genId();
       const createdAt = now().toISOString();
       /** @type {Job} */
@@ -327,6 +331,7 @@ export function createJobStore(opts = {}) {
         workspace: null,
         session_id: sessionId,
         resume_of: resumeOf,
+        fresh_run_of: freshRunOf,
         request_id: requestId,
         actor,
         attention: null,
@@ -421,6 +426,7 @@ export function createJobStore(opts = {}) {
         workspace: job.workspace ? { ...job.workspace } : null,
         session_id: job.session_id,
         resume_of: job.resume_of,
+        fresh_run_of: job.fresh_run_of,
         request_id: job.request_id,
         actor: job.actor,
         attention: copyAttention(job.attention),
@@ -450,6 +456,7 @@ export function createJobStore(opts = {}) {
         workspace: job.workspace ? { ...job.workspace } : null,
         session_id: job.session_id,
         resume_of: job.resume_of,
+        fresh_run_of: job.fresh_run_of,
         request_id: job.request_id,
         actor: job.actor,
       };
@@ -516,6 +523,7 @@ export function createJobStore(opts = {}) {
           workspace: r.workspace ?? null,
           session_id: r.session_id ?? null,
           resume_of: r.resume_of ?? null,
+          fresh_run_of: r.fresh_run_of ?? null,
           request_id: r.request_id ?? null,
           actor: r.actor ?? null,
           attention: r.attention ?? null,
