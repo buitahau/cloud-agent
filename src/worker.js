@@ -5,6 +5,8 @@
 import fs from 'node:fs';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { detectAttention } from './stuckDetector.js';
+import { abandonRequest } from './requestStore.js';
+import { waitsForAnswer } from './jobs.js';
 
 /**
  * @typedef {Object} Worker
@@ -48,13 +50,16 @@ import { detectAttention } from './stuckDetector.js';
  * @property {import('./gitSync.js').GitSync} [gitSync]
  * @property {string} [workspaceDir]
  * @property {number} [maxConcurrent=1]
- * @property {import('./requestStore.js').RequestStore} [requests]   records a job that needs attention as an input request
+ * @property {import('./requestStore.js').RequestStore} [requests]   records a job that needs attention as an input request,
+ *           and guards the workspace while a request waits (see pump())
  * @property {{ info: Function, warn: Function, error: Function }} [logger=console]
  */
 
 /**
  * Factory. pump() walks the FIFO and starts every job whose repo is free while running < maxConcurrent; a job whose
  * repo is busy is skipped (it keeps its place), so per-repo order is FIFO and other repos are not blocked behind it.
+ * With deps.requests, a non-resume job fails instead of starting while its project waits for an answer, and starting
+ * one abandons the project's open advisory request.
  * processJob never throws (see below), but it is wrapped anyway — a bug must never kill the scheduler (T9).
  *
  * @param {WorkerDeps} deps
@@ -104,6 +109,45 @@ export function createWorker(deps) {
     });
   };
 
+  /**
+   * Why a queued job must not run: running it would reset the workspace that an unanswered request (a), or a resume
+   * job queued behind it (b), still needs. A request answered by this very job never refuses it under (b).
+   * @returns {string|null}
+   */
+  function refusal(job) {
+    if (!deps.requests || job.resume_of) return null;
+    try {
+      const open = deps.requests.openBlocking(job.repo_id);
+      if (open) return waitsForAnswer(open.id);
+      // The time filter is only an inclusive prefilter; FIFO order is decided by enqueue_seq.
+      for (const r of deps.requests.pendingResume(job.repo_id, job.created_at)) {
+        if (r.answer_job_id === job.id) continue;
+        const resume = store.get(r.answer_job_id); // missing = evicted, so finished
+        if (!resume || TERMINAL_STATUSES.has(resume.status)) continue;
+        if (resume.enqueue_seq > job.enqueue_seq) return waitsForAnswer(r.id);
+      }
+      return null;
+    } catch (err) {
+      logger.error(`[worker] could not check input requests for job ${job.id}:`, err);
+      // Fail closed: a sync could destroy uncommitted work. The job is failed rather than left queued, because the
+      // pump has no retry timer: with nothing else enqueued or finishing, it would stay queued indefinitely.
+      return 'could not check the project\'s input requests';
+    }
+  }
+
+  /** A new run replaces an advisory (failed/timeout) request. Never stops the job from starting. */
+  function abandonAdvisory(job) {
+    if (!deps.requests || job.resume_of) return;
+    try {
+      const open = deps.requests.openAny(job.repo_id);
+      if (open && !open.blocking) {
+        abandonRequest(deps.requests, open.id, { actor: 'system', details: { auto: 'new run' }, log: logger });
+      }
+    } catch (err) {
+      logger.error(`[worker] could not abandon the advisory request before job ${job.id}:`, err);
+    }
+  }
+
   function pump() {
     for (let i = 0; i < queue.length && !stopped;) {
       const id = queue[i];
@@ -117,8 +161,11 @@ export function createWorker(deps) {
       const repo = repos.get(job.repo_id);
       if (!repo) { queue.splice(i, 1); failQueued(id, `unknown repo "${job.repo_id}"`); continue; }
       if (repo.config?.enabled === false) { queue.splice(i, 1); failQueued(id, 'repo disabled'); continue; }
+      const waiting = refusal(job); // before the skip: a refused job takes no slot and no repo lock
+      if (waiting) { queue.splice(i, 1); failQueued(id, waiting); continue; }
       if (running.size >= maxConcurrent || busyRepos.has(job.repo_id)) { i++; continue; }
       queue.splice(i, 1);
+      abandonAdvisory(job);
       start(id, job.repo_id, repo);
     }
   }

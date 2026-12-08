@@ -75,6 +75,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     resume_of    id of the job whose session this one resumes; null for a new run
  * @property {number|null}     request_id   input request this job opened (set with its terminal status); null if none
  * @property {string|null}     actor        who created the job ("api" for the public API)
+ * @property {number}          [enqueue_seq] internal; creation (= FIFO) order within this process, not persisted
  * @property {LogBuffer}       log          internal; exposed only as logs_tail
  * @property {Array<{status: JobStatus, at: string}>} history  every status entered, in order (admin API only)
  */
@@ -206,6 +207,7 @@ export function createJobStore(opts = {}) {
   const onPersist = opts.onPersist ?? null;
   const onTransition = opts.onTransition ?? null;
   const logger = opts.logger ?? console;
+  let lastSeq = 0;
   /** ids of finished jobs, oldest finish first */
   const finishedOrder = [];
   /** @type {Map<string, { events: JobEvent[], nextSeq: number, subs: Set<(e: JobEvent) => void> }>} */
@@ -327,6 +329,7 @@ export function createJobStore(opts = {}) {
         request_id: requestId,
         actor,
         attention: null,
+        enqueue_seq: ++lastSeq,
         log: new LogBuffer(logCapacity),
         history: [{ status: STATUS.QUEUED, at: createdAt }],
       };

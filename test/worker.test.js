@@ -840,7 +840,8 @@ test('the request exists before the worker starts the next job of the project', 
     worker.enqueue(a.id);
     worker.enqueue(b.id);
     await worker.onIdle();
-    assert.deepEqual(seen, [null, a.id]);
+    assert.deepEqual(seen, [null]); // the next job saw the request and was refused before its sync (task 006 AC5)
+    assert.equal(b.error, `project waits for an answer to #${a.request_id}`);
     assert.equal(b.request_id, null);
   });
 });
@@ -888,4 +889,236 @@ test('a request that cannot be stored is logged and the job still finishes', asy
   assert.equal(job.request_id, null);
   assert.equal(job.attention.reason, 'asked');
   assert.match(errors[0], /could not store its input request/);
+});
+
+// ---- open-request guard (task 006 AC5, AC6) ----
+
+/** Worker over a real request store. Prompts starting with "ask" end NEEDS_INPUT; held prompts wait for release(). */
+function guarded(fn, { maxConcurrent = 1, now, broken = {}, logger = silent } = {}) {
+  const db = openDb(':memory:');
+  migrate(db);
+  const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit, ...(now ? { now } : {}) });
+  const store = createJobStore(now ? { now: () => new Date(now()) } : {});
+  const synced = [];
+  const ran = [];
+  const held = new Map();
+  const runtime = (repoId) => ({
+    workspaceDir: '/ws',
+    gitSync: { sync: async () => { synced.push(repoId); return { commit: 'c' }; } },
+  });
+  const worker = createWorker({
+    store, requests: { ...requests, ...broken }, maxConcurrent, logger,
+    repos: new Map([['p', runtime('p')], ['q', runtime('q')]]),
+    claudeRunner: {
+      run: async ({ prompt, sessionId, resumeSessionId }) => {
+        ran.push(prompt);
+        await held.get(prompt)?.promise;
+        const sid = sessionId ?? resumeSessionId;
+        if (prompt.startsWith('ask')) return askOutcome(sid);
+        const out = okOutcome();
+        return { ...out, meta: { ...out.meta, session_id: sid } };
+      },
+    },
+  });
+  const add = (prompt, repoId = 'p', extra = {}) => {
+    const job = store.create({ prompt, branch: 'main', repoId, ...extra });
+    worker.enqueue(job.id);
+    return job;
+  };
+  const hold = (prompt) => { const d = deferred(); held.set(prompt, d); return () => d.resolve(); };
+  const settle = async () => { for (let i = 0; i < 10; i++) await tick(); };
+  const open = (reason = 'asked', repoId = 'p') => requests.tx(() => requests.insert({
+    repoId, jobId: 'job_a', sessionId: 's', cwd: '/ws', prompt: 'p', reason,
+  }));
+  /** What task 007/008 will do: queue the answering job and mark the request answered by it. */
+  const answer = (requestId, prompt, extra = {}) => {
+    const job = add(prompt, 'p', extra);
+    assert.equal(requests.markAnswered(requestId, { actor: 'ops', answerJobId: job.id }), true);
+    return job;
+  };
+  const audit = () => repoStore.listAudit({ limit: 50 }).entries;
+  return Promise.resolve(fn({ store, worker, requests, synced, ran, add, hold, settle, open, answer, audit }))
+    .finally(() => closeDb(db));
+}
+const refused = (job, id) => assert.deepEqual([job.status, job.error], ['failed', `project waits for an answer to #${id}`]);
+
+test('guard (a): B queued behind A that asks is refused on the next pump: no git, no claude, no request (AC5)', async () => {
+  await guarded(async ({ worker, requests, synced, ran, add }) => {
+    const a = add('ask A');
+    const b = add('B');
+    await worker.onIdle();
+    refused(b, a.request_id);
+    assert.deepEqual([synced, ran], [['p'], ['ask A']]);
+    assert.equal(b.request_id, null);
+    assert.equal(b.started_at, null);
+    assert.equal(requests.list().length, 1);
+  });
+});
+
+test('guard (a): refused even when queued before the request opened, with every slot full, without a lock (AC5)', async () => {
+  await guarded(async ({ worker, add, hold, settle, open, ran }) => {
+    const release = hold('other');
+    add('other', 'q');
+    const b = add('B'); // e.g. submitted with force, before this request existed
+    await settle();
+    assert.equal(b.status, 'queued');
+    const id = open('max_turns');
+    worker.poke();
+    await settle();
+    refused(b, id);
+    assert.deepEqual(worker.stats().running.map((r) => r.repoId), ['q']);
+    release();
+    await worker.onIdle();
+    assert.deepEqual(ran, ['other']);
+  });
+});
+
+for (const reason of ['asked', 'timeout']) {
+  test(`guard (b): a job ahead of the resume job of an answered ${reason} request is refused; the resume runs (AC5)`, async () => {
+    await guarded(async ({ worker, add, hold, settle, open, answer, synced, ran }) => {
+      const release = hold('C');
+      add('C', 'q');
+      const b = add('B');
+      await settle();
+      const id = open(reason);
+      const r = answer(id, 'R', { resumeOf: 'job_a', sessionId: 's' });
+      await settle();
+      refused(b, id);
+      release();
+      await worker.onIdle();
+      assert.equal(r.status, 'succeeded');
+      assert.deepEqual(ran, ['C', 'R']);
+      assert.equal(synced.filter((s) => s === 'p').length, 1); // only R's own sync step (skipping it is task 007)
+    });
+  });
+}
+
+test('guard (b): decided by enqueue order, not timestamps; a job created after the answer is not refused (AC5)', async () => {
+  const at = '2026-01-01T00:00:00.000Z';
+  await guarded(async ({ worker, add, hold, settle, open, answer }) => {
+    const release = hold('C');
+    add('C', 'q');
+    const before = add('before');
+    const id = open();
+    answer(id, 'R', { resumeOf: 'job_a', sessionId: 's' });
+    const later = add('later');
+    await settle();
+    refused(before, id);
+    assert.equal(later.status, 'queued');
+    release();
+    await worker.onIdle();
+    assert.equal(later.status, 'succeeded');
+  }, { now: () => at });
+});
+
+test('guard: the fresh-run job of a request runs; a job ahead of it is refused until it ends (AC5)', async () => {
+  await guarded(async ({ worker, add, hold, settle, open, answer }) => {
+    const releaseC = hold('C');
+    const releaseFresh = hold('fresh');
+    add('C', 'q');
+    const b = add('B');
+    await settle();
+    const id = open();
+    const fresh = answer(id, 'fresh'); // not a resume job: answer_job_id = itself
+    await settle();
+    refused(b, id);
+    releaseC();
+    await settle();
+    assert.equal(fresh.status, 'running');
+    releaseFresh();
+    await worker.onIdle();
+    assert.equal(fresh.status, 'succeeded');
+    const after = add('after');
+    await worker.onIdle();
+    assert.equal(after.status, 'succeeded');
+  });
+});
+
+test('guard: a fresh-run job is still refused when another blocking request opened (AC5)', async () => {
+  await guarded(async ({ worker, add, hold, settle, open, answer }) => {
+    const release = hold('C');
+    add('C', 'q');
+    const first = open();
+    const fresh = answer(first, 'fresh');
+    const second = open();
+    await settle();
+    refused(fresh, second);
+    release();
+    await worker.onIdle();
+  });
+});
+
+test('guard: a resume job runs although a blocking request is open (AC5)', async () => {
+  await guarded(async ({ worker, requests, add, open }) => {
+    const id = open();
+    const r = add('R', 'p', { resumeOf: 'job_a', sessionId: 's' });
+    await worker.onIdle();
+    assert.equal(r.status, 'succeeded');
+    assert.equal(requests.get(id).state, 'open');
+  });
+});
+
+test('advisory request: stays open while the job waits for a slot, abandoned by system when it starts (AC6)', async () => {
+  await guarded(async ({ worker, requests, add, hold, settle, open, audit }) => {
+    const releaseC = hold('C');
+    const releaseB = hold('B');
+    add('C', 'q');
+    const id = open('timeout');
+    const b = add('B');
+    await settle();
+    assert.equal(b.status, 'queued');
+    assert.equal(requests.get(id).state, 'open');
+    assert.deepEqual(audit(), []);
+    releaseC();
+    await settle();
+    assert.equal(b.status, 'running');
+    assert.deepEqual([requests.get(id).state, requests.get(id).answered_by], ['abandoned', 'system']);
+    const [e] = audit();
+    assert.deepEqual([e.action, e.actor, e.details], ['request.abandon', 'system', { request: id, auto: 'new run' }]);
+    releaseB();
+    await worker.onIdle();
+  });
+});
+
+test('advisory request: abandoned before the sync; left open by a resume job (AC6)', async () => {
+  await guarded(async ({ worker, requests, add, open }) => {
+    const id = open('failed');
+    add('R', 'p', { resumeOf: 'job_a', sessionId: 's' });
+    await worker.onIdle();
+    assert.equal(requests.get(id).state, 'open');
+    add('B');
+    assert.equal(requests.get(id).state, 'open');
+    await new Promise((r) => setImmediate(r)); // the pump has run, the sync has not
+    assert.equal(requests.get(id).state, 'abandoned');
+    await worker.onIdle();
+  });
+});
+
+const unreadable = () => { throw new Error('database is locked'); };
+
+for (const method of ['openBlocking', 'pendingResume']) {
+  test(`guard: fails closed when ${method} throws: no sync, no claude, error logged (AC5)`, async () => {
+    const errors = [];
+    await guarded(async ({ worker, add, synced, ran }) => {
+      const job = add('B');
+      await worker.onIdle();
+      assert.deepEqual([job.status, job.error], ['failed', "could not check the project's input requests"]);
+      assert.deepEqual([synced, ran], [[], []]);
+      assert.match(errors[0], /could not check input requests/);
+    }, { broken: { [method]: unreadable }, logger: { ...silent, error: (m) => errors.push(m) } });
+  });
+}
+
+test('advisory request: a failed auto-abandon is logged and the job still syncs and runs (AC6)', async () => {
+  const errors = [];
+  await guarded(async ({ worker, requests, add, open, synced, ran }) => {
+    const id = open('timeout');
+    const job = add('B');
+    await worker.onIdle();
+    assert.equal(job.status, 'succeeded');
+    assert.deepEqual([synced, ran], [['p'], ['B']]);
+    assert.equal(requests.get(id).state, 'open');
+    assert.match(errors[0], /could not abandon the advisory request/);
+  }, { broken: { openAny: unreadable }, logger: { ...silent, error: (m) => errors.push(m) } });
 });

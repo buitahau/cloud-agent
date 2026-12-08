@@ -55,8 +55,9 @@ flowchart LR
 | `src/jobStore.js` | In-memory jobs; the **only** code allowed to change status. Status history, listing/paging, retention, per-job log ring and event ring with subscribers, snapshot/hydrate for persistence, optional `onTransition(job, from, to)` hook (a failing listener is logged and ignored). |
 | `src/stuckDetector.js` | Pure `detectAttention()`: whether a finished claude run needs a human (`asked`, `max_turns`, `timeout`, `failed`). The worker stores the result as `job.attention` in the terminal transition. |
 | `src/requestStore.js` | Durable input requests (SQLite `input_requests`, at most one open per project). The worker inserts one synchronously with the terminal transition of a job that needs attention; the admin API lists and abandons them. |
+| `src/jobs.js` | `submitJob()`, the one way the public API and `POST /admin/api/repos/:id/run` create a job: validation, the open-request guard (409 while an `asked`/`max_turns` request is open; `force` abandons it), create + enqueue, `job.create` audit (no prompt text). |
 | `src/jobPersistence.js` | Optional append-only JSONL of job snapshots (`JOBS_FILE`), compacted atomically. |
-| `src/worker.js` | Scheduler: global FIFO, at most one job per repo, at most `MAX_CONCURRENT_JOBS` overall. |
+| `src/worker.js` | Scheduler: global FIFO, at most one job per repo, at most `MAX_CONCURRENT_JOBS` overall. Repeats the open-request guard on every pump pass (a non-resume job is failed before any git call if a blocking request is open or it is queued ahead of an unfinished answer job), and abandons an advisory request when a new run starts. |
 | `src/gitSync.js` | Bring a repo's workspace to a pristine checkout of `origin/<branch>`; refuse a workspace cloned from another repo; report the short commit. `createNoSync` is the in-place variant: it never writes (only `rev-parse` and `status --porcelain`), re-checks the folder's realpath on every sync and returns `commit: null` for a non-git folder. |
 | `src/claudeRunner.js` | Run `claude -p --output-format stream-json --verbose`, map each NDJSON line to a live event (`toEvents`), classify the outcome. Args are built per call: a new run adds `--session-id <job.session_id> --append-system-prompt <PROTOCOL>`, a resume run (`resume_of` set) adds `--resume <session_id>` only. |
 | `src/protocol.js` | Versioned needs-input protocol (`PROTOCOL`, `PROTOCOL_VERSION`) appended to the system prompt of every new run. |
@@ -79,7 +80,7 @@ In-place jobs carry `workspace: {in_place, dirty_before, dirty_after}` (porcelai
 stateDiagram-v2
     [*] --> queued: POST /<repo>/run-agent
     queued --> pulling: worker picks the job (its repo is free)
-    queued --> failed: shutdown / restart before start / unknown repo
+    queued --> failed: shutdown / restart before start / unknown or disabled repo / project waits for an answer
     pulling --> running: git sync ok
     pulling --> failed: git error / shutdown
     running --> succeeded: claude exit 0, is_error=false
@@ -97,7 +98,7 @@ terminal `result` event. Jobs that were not finished when the process died are l
 ## Request flow
 
 1. **Submit.** `POST /<repo>/run-agent` checks the API key, then that `<repo>` is configured (else 404),
-   validates the body, creates a `queued` job with `repo_id` and the branch (default: the repo's
+   validates the body, refuses with 409 while an input request blocks the project (unless `force`), creates a `queued` job with `repo_id` and the branch (default: the repo's
    `defaultBranch`), a pre-assigned `session_id` and `actor: 'api'`, enqueues its id and returns `202 {id, status}` immediately (it never waits for the run).
 2. **Schedule.** The worker walks its FIFO and starts every job whose repo is not busy, up to
    `MAX_CONCURRENT_JOBS`. A job behind a busy repo keeps its place; other repos' jobs go ahead of it.
