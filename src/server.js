@@ -46,7 +46,7 @@ export function formatSse(evt) {
  *    - POST /<repo>/run-agent  { prompt, branch? }
  *          repo disabled -> 409 { error: 'repo disabled' }   (GETs on a disabled repo still work)
  *          v = validateRunAgentBody(req.body); !v.ok -> 400 { error }
- *          job = store.create({ prompt, branch: v.branch ?? repo.defaultBranch, repoId })
+ *          job = store.create({ prompt, branch: v.branch ?? repo.defaultBranch, repoId, actor: 'api' })
  *          worker.enqueue(job.id)      // synchronous; MUST NOT await the run (T2: < 1s)
  *          -> 202 { id, status }       // exactly these two keys, status === "queued"
  *    - GET  /<repo>/run-agent?status=&limit=&before=   -> 200 { jobs: JobSummary[], next: string|null }
@@ -116,7 +116,7 @@ export function createApp(deps) {
       res.status(400).json({ error: v.error });
       return;
     }
-    const job = store.create({ prompt: v.prompt, branch: v.branch ?? repo.defaultBranch, repoId: repo.id });
+    const job = store.create({ prompt: v.prompt, branch: v.branch ?? repo.defaultBranch, repoId: repo.id, actor: 'api' });
     worker.enqueue(job.id);
     res.status(202).json({ id: job.id, status: job.status });
   });

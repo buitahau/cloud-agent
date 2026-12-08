@@ -9,6 +9,7 @@ import { spawnSync } from 'node:child_process';
 import {
   createClaudeRunner, buildClaudeArgs, buildClaudeEnv, parseClaudeJson, classifyClaudeRun,
 } from '../src/claudeRunner.js';
+import { PROTOCOL, PROTOCOL_VERSION } from '../src/protocol.js';
 import { FAKE_CLAUDE } from '../test-support/gitFixture.js';
 
 /** @returns {import('../src/lib/processRunner.js').RunResult} */
@@ -314,4 +315,42 @@ test('fake claude: --json-schema returns the object in structured_output', () =>
   assert.equal(code, 0);
   assert.deepEqual(result.structured_output, { answer: '4' });
   assert.equal(result.result, '{"answer":"4"}');
+});
+
+// ---- per-run args and the needs-input protocol (task 003) ----
+
+const BASE_ARGS = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--max-turns', '50'];
+
+test('protocol: version and exact text from the feature spec', () => {
+  assert.equal(PROTOCOL_VERSION, 1);
+  assert.equal(PROTOCOL, 'You run unattended. If you cannot continue without a human decision, stop and end your final message with `NEEDS_INPUT: <question>` and optionally a next line `OPTIONS: a | b | c`. Do not guess irreversible or ambiguous decisions.');
+  const spec = fs.readFileSync(new URL('../docs/features/agent-resume-needs-input.md', import.meta.url), 'utf8');
+  assert.ok(spec.includes(`"${PROTOCOL}"`), 'PROTOCOL differs from the feature spec');
+});
+
+test('buildClaudeArgs: new run adds --session-id + protocol; resume adds --resume only; never -c/--continue', () => {
+  const p = { permissionMode: 'bypassPermissions', maxTurns: 50 };
+  const fresh = buildClaudeArgs({ ...p, sessionId: 'sid-1' });
+  assert.deepEqual(fresh, [...BASE_ARGS, '--session-id', 'sid-1', '--append-system-prompt', PROTOCOL]);
+  const resume = buildClaudeArgs({ ...p, resumeSessionId: 'sid-2' });
+  assert.deepEqual(resume, [...BASE_ARGS, '--resume', 'sid-2']);
+  // resume wins if both are given: --session-id and the protocol are never sent with it
+  assert.deepEqual(buildClaudeArgs({ ...p, sessionId: 'sid-1', resumeSessionId: 'sid-2' }), resume);
+  for (const args of [fresh, resume, buildClaudeArgs(p)]) {
+    assert.ok(!args.includes('-c') && !args.includes('--continue'));
+  }
+});
+
+test('run(): args are built per call; the log line abbreviates the protocol', async () => {
+  const calls = [];
+  const lines = [];
+  const runner = createClaudeRunner({ ...baseOpts, run: async (o) => { calls.push(o.args); return R({ stdout: JSON.stringify(resultJson()) }); } });
+  const log = (l) => lines.push(l);
+  await runner.run({ prompt: 'x', cwd: '/', sessionId: 'sid-1', log });
+  await runner.run({ prompt: 'y', cwd: '/', resumeSessionId: 'sid-1', log });
+  assert.deepEqual(calls[0], [...BASE_ARGS, '--session-id', 'sid-1', '--append-system-prompt', PROTOCOL]);
+  assert.deepEqual(calls[1], [...BASE_ARGS, '--resume', 'sid-1']);
+  const commands = lines.filter((l) => l.startsWith('[claude] $ '));
+  assert.ok(commands[0].endsWith('--session-id sid-1 --append-system-prompt <needs-input protocol v1>'), commands[0]);
+  assert.ok(commands[1].endsWith('--resume sid-1'), commands[1]);
 });

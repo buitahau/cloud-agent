@@ -92,3 +92,21 @@ test('round trip through a store: finished job restored, running job becomes fai
     assert.deepEqual(store2.query().jobs.map((j) => j.id), [mid.id, done.id]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('JSONL round trip keeps session_id, resume_of, request_id and actor; old lines hydrate with null', () => {
+  const dir = tmp();
+  try {
+    const file = path.join(dir, 'jobs.jsonl');
+    const p = createJobPersistence({ file, getSnapshots: () => [], logger: silent });
+    const store1 = createJobStore({ onPersist: (s) => p.append(s) });
+    const job = store1.create({ prompt: 'p', branch: 'main', actor: 'api' });
+    fs.appendFileSync(file, `${JSON.stringify({ id: 'job_old', status: 'succeeded', prompt: 'p', branch: 'main', created_at: '2026-11-01T00:00:00.000Z' })}\n`);
+
+    const store2 = createJobStore();
+    store2.hydrate(p.load());
+    const back = store2.get(job.id);
+    assert.deepEqual([back.session_id, back.resume_of, back.request_id, back.actor], [job.session_id, null, null, 'api']);
+    const old = store2.get('job_old');
+    assert.deepEqual([old.session_id, old.resume_of, old.request_id, old.actor], [null, null, null, null]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

@@ -13,6 +13,7 @@ import { createWorker, processJob } from '../src/worker.js';
 import { createJobStore } from '../src/jobStore.js';
 import { createGitSync, GitSyncError } from '../src/gitSync.js';
 import { createClaudeRunner } from '../src/claudeRunner.js';
+import { PROTOCOL } from '../src/protocol.js';
 import { createGitFixture, FAKE_CLAUDE } from '../test-support/gitFixture.js';
 import { createRepoRegistry } from '../src/repoRegistry.js';
 import { createRepoStore } from '../src/repoStore.js';
@@ -69,7 +70,9 @@ test('T3: statuses observed in order queued -> pulling -> running -> succeeded; 
   assert.equal(job.commit, 'abc1234');
   assert.equal(claudeArgs.prompt, 'say hello');
   assert.equal(claudeArgs.cwd, '/ws');
-  claudeD.resolve(okOutcome('hello!'));
+  assert.equal(claudeArgs.sessionId, job.session_id);
+  const out = okOutcome('hello!');
+  claudeD.resolve({ ...out, meta: { ...out.meta, session_id: claudeArgs.sessionId } }); // like the real CLI
   await worker.onIdle();
   assert.equal(job.status, 'succeeded');
   assert.equal(job.result, 'hello!');
@@ -687,4 +690,55 @@ test('git info (task 005): the worker refreshes the registry cache after an in-p
   for (let i = 0; i < 10; i++) await tick();
   assert.deepEqual(refreshed, ['ip']);
   assert.deepEqual(statuses, [['succeeded', true]], 'refresh runs after the job is terminal, forced');
+});
+
+// ---- pre-assigned session id (task 003) -----------------------------------------------------------------
+
+test('session id: fake claude gets the pre-assigned id with the protocol, and reports it back; resume uses --resume', async () => {
+  const fx = createGitFixture();
+  try {
+    const record = path.join(fx.workspaceDir, '..', 'claude-record.jsonl');
+    const warnings = [];
+    const deps = {
+      ...realDeps(fx, { baseEnv: { ...process.env, FAKE_CLAUDE_RECORD: record } }),
+      logger: { ...silent, warn: (m) => warnings.push(m) },
+    };
+    const worker = createWorker(deps);
+    const job = deps.store.create({ prompt: 'p', branch: 'main' });
+    const sessionId = job.session_id;
+    assert.ok(sessionId, 'visible before claude starts');
+    worker.enqueue(job.id);
+    await worker.onIdle();
+    const resumed = deps.store.create({ prompt: 'q', branch: 'main', sessionId, resumeOf: job.id });
+    worker.enqueue(resumed.id);
+    await worker.onIdle();
+
+    const [first, second] = fs.readFileSync(record, 'utf8').trim().split('\n').map((l) => JSON.parse(l).argv);
+    assert.deepEqual(first.slice(-4), ['--session-id', sessionId, '--append-system-prompt', PROTOCOL]);
+    assert.deepEqual(second.slice(-2), ['--resume', sessionId]);
+    assert.ok(!second.includes('--append-system-prompt') && !second.includes('--session-id'));
+    for (const j of [job, resumed]) {
+      assert.equal(j.status, 'succeeded', j.error ?? '');
+      assert.equal(j.claude.session_id, sessionId);
+    }
+    assert.deepEqual(warnings, []);
+  } finally { fx.cleanup(); }
+});
+
+test('session id mismatch between the job and claude is logged; the job keeps its id and outcome', async () => {
+  const store = createJobStore();
+  const warnings = [];
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  const sessionId = job.session_id;
+  await processJob({
+    store,
+    gitSync: { sync: async () => ({ commit: 'c' }) },
+    claudeRunner: { run: async () => okOutcome() }, // reports session_id 's'
+    workspaceDir: '/ws',
+    logger: { ...silent, warn: (m) => warnings.push(m) },
+  }, job.id);
+  assert.equal(job.status, 'succeeded');
+  assert.equal(job.session_id, sessionId);
+  assert.deepEqual(warnings, [`[worker] job ${job.id} session id mismatch: expected ${sessionId}, claude reported s`]);
+  assert.ok(store.readLog(job.id).includes(`[job] session id mismatch: expected ${sessionId}, claude reported s`));
 });

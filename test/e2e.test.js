@@ -544,3 +544,137 @@ describe('in-place runs through the real claude CLI (existing-source-folder 004)
     assert.equal(job.workspace?.in_place, true, JSON.stringify(job.workspace));
   });
 });
+
+// ---- agent-resume-needs-input 003: per-run args and pre-assigned session id (real claude CLI) ----------------------
+// Own service on a temp DB, temp JOBS_FILE, temp WORKSPACE_ROOT and an in-place git fixture under a temp
+// EXISTING_SOURCE_ROOTS. No .env. Runs claude (subscription, small prompt). Named "003 E2E-n" / "gap" like the blocks above.
+
+const UUID_V4_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+/** Finds <sessionId>.jsonl under ~/.claude/projects (claude's session transcript store). */
+function findTranscript(sessionId) {
+  const root = path.join(process.env.HOME || os.homedir(), '.claude', 'projects');
+  if (!fs.existsSync(root)) return null;
+  const want = `${sessionId}.jsonl`;
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop();
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, ent.name);
+      if (ent.isDirectory()) stack.push(p);
+      else if (ent.name === want) return p;
+    }
+  }
+  return null;
+}
+
+describe('agent-resume-needs-input 003: per-run args and pre-assigned session id (real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 600_000 }, () => {
+  const R3_ID = 'e2e-003-git';
+  /** @type {{ svc: any, dir: string, gitDir: string, apiKey: string }|null} */
+  let r3 = null;
+
+  const submit3 = async (prompt) => {
+    const res = await fetch(`${r3.svc.base}/${R3_ID}/run-agent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': r3.apiKey },
+      body: JSON.stringify({ prompt }),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    return JSON.parse(text);
+  };
+  const getJob3 = async (id) => {
+    const res = await fetch(`${r3.svc.base}/${R3_ID}/run-agent/${id}`, { headers: { 'x-api-key': r3.apiKey } });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const waitJob3 = async (id) => {
+    const end = Date.now() + JOB_WAIT_MS;
+    while (Date.now() < end) {
+      const job = await getJob3(id);
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) return job;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    throw new Error(`job ${id} did not finish within ${JOB_WAIT_MS}ms`);
+  };
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-003-'));
+    const projects = path.join(dir, 'projects');
+    fs.mkdirSync(projects);
+    const gitDir = path.join(fs.realpathSync(projects), 'e2e-003-git');
+    fs.mkdirSync(gitDir);
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'e2e', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'e2e', GIT_COMMITTER_EMAIL: 'e2e@example.invalid' };
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: gitDir, env: gitEnv, stdio: 'ignore' });
+    fs.writeFileSync(path.join(gitDir, 'README.md'), 'e2e 003 fixture\n');
+    execFileSync('git', ['add', '-A'], { cwd: gitDir, env: gitEnv, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: gitDir, env: gitEnv, stdio: 'ignore' });
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const svc = await spawnIsolatedService({
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      JOBS_FILE: path.join(dir, 'jobs.jsonl'),
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: fs.realpathSync(projects),
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    });
+    r3 = { svc, dir, gitDir, apiKey };
+    const res = await fetch(`${svc.base}/admin/api/repos`, {
+      method: 'POST',
+      headers: {
+        authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${adminPassword}`).toString('base64')}`,
+        'content-type': 'application/json',
+        'x-admin-request': '1',
+      },
+      body: JSON.stringify({ id: R3_ID, sourcePath: gitDir }),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+  });
+
+  after(async () => {
+    if (!r3) return;
+    await stopIsolatedService(r3.svc);
+    fs.rmSync(r3.dir, { recursive: true, force: true });
+  });
+
+  test('003 E2E-1 / AC2, AC3: a new run has a session_id visible before claude starts; claude reports the same id at the end and no mismatch is logged', T, async () => {
+    const { id, status } = await submit3('Create a file named e2e-003.txt in the current directory containing exactly the text hello-003. Do not commit it.');
+    assert.equal(status, 'queued');
+    // Read the job right after submit: session_id is already set, and claude has not reported anything yet.
+    const early = await getJob3(id);
+    assert.ok(['queued', 'pulling', 'running'].includes(early.status), `expected queued/pulling/running, got ${early.status}`);
+    assert.match(early.session_id ?? '', UUID_V4_RE, `session_id not a UUID before the run: ${JSON.stringify(early.session_id)}`);
+    assert.equal(early.claude, null, 'no claude meta before the claude step finishes');
+
+    const job = await waitJob3(id);
+    assert.equal(job.status, 'succeeded', explain(job));
+    assert.equal(job.session_id, early.session_id, 'session_id changed during the run');
+    assert.equal(job.claude?.session_id, early.session_id, `claude reported ${job.claude?.session_id}, job has ${early.session_id}`);
+    assert.equal(fs.readFileSync(path.join(r3.gitDir, 'e2e-003.txt'), 'utf8').trim(), 'hello-003');
+    assert.ok(!/session id mismatch/.test(r3.svc.log), `mismatch logged:\n${r3.svc.log}`);
+  });
+
+  test('gap (AC4): the public job of a new run carries actor "api", resume_of null and request_id null', T, async () => {
+    const { id } = await submit3('Reply with exactly: OK');
+    const job = await waitJob3(id);
+    assert.equal(job.status, 'succeeded', explain(job));
+    assert.equal(job.actor, 'api');
+    assert.equal(job.resume_of, null);
+    assert.equal(job.request_id, null);
+    assert.match(job.session_id ?? '', UUID_V4_RE);
+  });
+
+  test('gap (AC2/AC3): claude stored the transcript under the pre-assigned session id (--session-id was honored)', T, async () => {
+    const { id } = await submit3('Reply with exactly: OK');
+    const job = await waitJob3(id);
+    assert.equal(job.status, 'succeeded', explain(job));
+    assert.ok(findTranscript(job.session_id), `no ${job.session_id}.jsonl under ~/.claude/projects`);
+  });
+});

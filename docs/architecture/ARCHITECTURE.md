@@ -56,7 +56,8 @@ flowchart LR
 | `src/jobPersistence.js` | Optional append-only JSONL of job snapshots (`JOBS_FILE`), compacted atomically. |
 | `src/worker.js` | Scheduler: global FIFO, at most one job per repo, at most `MAX_CONCURRENT_JOBS` overall. |
 | `src/gitSync.js` | Bring a repo's workspace to a pristine checkout of `origin/<branch>`; refuse a workspace cloned from another repo; report the short commit. `createNoSync` is the in-place variant: it never writes (only `rev-parse` and `status --porcelain`), re-checks the folder's realpath on every sync and returns `commit: null` for a non-git folder. |
-| `src/claudeRunner.js` | Run `claude -p --output-format stream-json --verbose`, map each NDJSON line to a live event (`toEvents`), classify the outcome. |
+| `src/claudeRunner.js` | Run `claude -p --output-format stream-json --verbose`, map each NDJSON line to a live event (`toEvents`), classify the outcome. Args are built per call: a new run adds `--session-id <job.session_id> --append-system-prompt <PROTOCOL>`, a resume run (`resume_of` set) adds `--resume <session_id>` only. |
+| `src/protocol.js` | Versioned needs-input protocol (`PROTOCOL`, `PROTOCOL_VERSION`) appended to the system prompt of every new run. |
 | `src/lib/processRunner.js` | The only place that spawns processes: timeout, abort, process-group kill, output capture. |
 | `src/claudeAuth.js` | Startup check that the machine is logged in to a Claude subscription. |
 | `src/claudeFlags.js` | Startup check, after the auth check, that `claude --help` lists the required flags ([contract](claude-cli-contract.md#required-flags)). |
@@ -95,7 +96,7 @@ terminal `result` event. Jobs that were not finished when the process died are l
 
 1. **Submit.** `POST /<repo>/run-agent` checks the API key, then that `<repo>` is configured (else 404),
    validates the body, creates a `queued` job with `repo_id` and the branch (default: the repo's
-   `defaultBranch`), enqueues its id and returns `202 {id, status}` immediately (it never waits for the run).
+   `defaultBranch`), a pre-assigned `session_id` and `actor: 'api'`, enqueues its id and returns `202 {id, status}` immediately (it never waits for the run).
 2. **Schedule.** The worker walks its FIFO and starts every job whose repo is not busy, up to
    `MAX_CONCURRENT_JOBS`. A job behind a busy repo keeps its place; other repos' jobs go ahead of it.
 3. **Pull.** The job moves to `pulling`. The repo's `gitSync` clones on first use (otherwise checks that the
