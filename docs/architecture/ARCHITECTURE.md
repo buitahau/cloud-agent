@@ -7,6 +7,8 @@ shows every repo's health and jobs.
 
 Sequence diagrams: [diagram/sequence-diagram.md](diagram/sequence-diagram.md).
 
+Verified `claude` CLI behaviour (sessions, resume, flags): [claude-cli-contract.md](claude-cli-contract.md).
+
 ## Components
 
 ```mermaid
