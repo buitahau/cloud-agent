@@ -13,6 +13,7 @@ import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
 import { createRepoStore } from '../src/repoStore.js';
+import { createRequestStore } from '../src/requestStore.js';
 
 const ROOT = '/tmp/cloud-agent-registry-test';
 const REC = { id: 'a', url: 'https://h/o/r.git', kind: 'https', defaultBranch: 'main', sshKeyPath: null, enabled: true, createdAt: 'x', updatedAt: 'x' };
@@ -661,3 +662,81 @@ test('006 AC5: setToken on an in-place project -> 400', () => {
   mutErr(() => f.reg.setToken('app', 'tok', CTX), 400, /in-place projects have no token/);
   mutErr(() => f.reg.update('app', { token: 'tok' }, CTX), 400, /in-place projects have no token/);
 });
+
+// ---- open-request guard (agent-resume-needs-input task 009) -----------------------------------------------------
+function requestFixture() {
+  const roots = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'roots-')));
+  const db = openDb(':memory:');
+  after(() => closeDb(db));
+  migrate(db);
+  const store = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+  const requests = createRequestStore({ db, insertAudit: store.insertAudit });
+  const workspaceRoot = fs.mkdtempSync(path.join(tmp, 'ws-'));
+  const reg = createRepoRegistry({
+    repoStore: store, jobs: createJobStore(), hasOpenRequest: (id) => requests.openAny(id)?.id ?? null, workspaceRoot,
+    gitTimeoutMs: 1000, gitSyncFactory: stubFactory().factory, existingSourceRoots: [roots], log: { info() {}, error() {} },
+  });
+  const dir = (n) => { const d = path.join(roots, n); fs.mkdirSync(d, { recursive: true }); return d; };
+  const ask = (repoId, reason = 'asked') => requests.tx(() => requests.insert({ repoId, jobId: 'job_1', sessionId: 's', cwd: '/x', prompt: 'p', reason }));
+  reg.create({ ...WEB, token: TOK }, CTX);
+  reg.create({ id: 'app', sourcePath: dir('app') }, CTX);
+  fs.mkdirSync(path.join(workspaceRoot, 'web'));
+  const auditCount = () => db.prepare('SELECT COUNT(*) AS n FROM audit_log').get().n;
+  return { reg, requests, dir, ask, workspaceRoot, auditCount };
+}
+const waits = (n) => new RegExp(`^project waits for an answer to #${n}; abandon it first$`);
+const OTHER_URL = 'https://github.com/o/other.git';
+
+for (const reason of ['asked', 'max_turns', 'timeout', 'failed']) {
+  test(`009 AC1/AC2: open ${reason} request -> URL change, path change and delete are 409 and change nothing`, () => {
+    const f = requestFixture();
+    const web = f.ask('web', reason);
+    const app = f.ask('app', reason);
+    const before = f.reg.list();
+    const audits = f.auditCount();
+    mutErr(() => f.reg.update('web', { url: OTHER_URL }, CTX), 409, waits(web));
+    mutErr(() => f.reg.update('web', { url: OTHER_URL, enabled: false }, CTX), 409, waits(web));
+    mutErr(() => f.reg.update('app', { sourcePath: f.dir('moved') }, CTX), 409, waits(app));
+    mutErr(() => f.reg.remove('web', CTX), 409, waits(web));
+    mutErr(() => f.reg.remove('app', CTX), 409, waits(app));
+    assert.deepEqual(f.reg.list(), before);
+    assert.equal(f.auditCount(), audits);
+    assert.ok(fs.existsSync(path.join(f.workspaceRoot, 'web')), 'clone not wiped');
+  });
+}
+
+test('009 AC3: enable/disable, default branch, token and an unchanged URL/path are allowed with an open request', () => {
+  const f = requestFixture();
+  f.ask('web');
+  f.ask('app');
+  for (const id of ['web', 'app']) {
+    assert.equal(f.reg.update(id, { enabled: false }, CTX).enabled, false);
+    assert.equal(f.reg.setEnabled(id, true, CTX).enabled, true);
+    assert.equal(f.reg.update(id, { defaultBranch: 'dev' }, CTX).defaultBranch, 'dev');
+  }
+  f.reg.update('web', { url: WEB.url, token: 'ghp_new' }, CTX);
+  f.reg.setToken('web', 'ghp_newer', CTX);
+  f.reg.update('app', { sourcePath: f.dir('app'), defaultBranch: 'main' }, CTX);
+  assert.ok(fs.existsSync(path.join(f.workspaceRoot, 'web')));
+});
+
+for (const [how, close] of [
+  ['abandoned', (requests, id) => requests.abandon(id, 'ops')],
+  ['answered', (requests, id) => requests.markAnswered(id, { actor: 'ops' })],
+]) {
+  test(`009 AC4: once the request is ${how}, the same PATCH and DELETE succeed`, () => {
+    const f = requestFixture();
+    const web = f.ask('web');
+    const app = f.ask('app');
+    const moved = f.dir('moved');
+    mutErr(() => f.reg.update('web', { url: OTHER_URL }, CTX), 409);
+    mutErr(() => f.reg.update('app', { sourcePath: moved }, CTX), 409);
+    close(f.requests, web);
+    close(f.requests, app);
+    assert.equal(f.reg.update('web', { url: OTHER_URL }, CTX).url, OTHER_URL);
+    assert.equal(f.reg.update('app', { sourcePath: moved }, CTX).sourcePath, moved);
+    f.reg.remove('web', CTX);
+    f.reg.remove('app', CTX);
+    assert.deepEqual(f.reg.ids(), []);
+  });
+}

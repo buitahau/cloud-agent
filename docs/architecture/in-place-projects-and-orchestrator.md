@@ -66,7 +66,7 @@ See [needs-input-resume-flow](../diagram/needs-input-resume-flow.md). Summary:
 |---|---|---|
 | Destructive git or `rmSync` on a real folder | Critical | No-write sync factory, central `wipe()` guard, argv-asserting tests |
 | A migration deletes tokens | Critical | Never rebuild `repos`; each migration test asserts `repo_secrets` survive |
-| `reset --hard` destroys a paused agent's work | High | Resume skips sync; a blocking open request blocks new runs (409 / `force`), already-queued jobs including those queued before an answer (dequeue guard) and repo edits/deletes |
+| `reset --hard` destroys a paused agent's work | High | Resume skips sync; a blocking open request blocks new runs (409 / `force`), already-queued jobs including those queued before an answer (dequeue guard); any open request (blocking or advisory) blocks repo URL/path changes and deletes |
 | Every failure blocks the project | Medium | `failed` rule keyed on the claude-reported session; `failed`/`timeout` requests advisory |
 | CLI drift (`latest`, hidden `--max-turns`, resume semantics) | High | Spike, pinned Dockerfile default, startup flag self-check, CLI contract |
 | Prompt injection via digest or chat | High | LLM has no tools, only proposes; human confirms exact text; digest wrapped as untrusted data |

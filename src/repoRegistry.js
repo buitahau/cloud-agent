@@ -80,16 +80,19 @@ export class RepoMutationError extends Error {
 
 /**
  * @param {{ repoStore: import('./repoStore.js').RepoStore, jobs?: Pick<import('./jobStore.js').JobStore, 'list'>,
+ *           hasOpenRequest?: (id: string) => number|null,
  *           workspaceRoot: string, gitTimeoutMs: number, secretEnvNames?: string[], gitSyncFactory?: typeof createGitSync, noSyncFactory?: typeof createNoSync,
  *           allowLocal?: boolean, sshKeysDir?: string|null, existingSourceRoots?: string[],
  *           readGitInfo?: typeof defaultReadGitInfo, now?: () => number,
  *           log?: { info: (m: string) => void, error: (m: string) => void } }} opts
  *   Read-only callers (tests) may pass a repoStore with only list/getToken/tokenInfo.
+ *   hasOpenRequest returns the id of the project's open input request (blocking or advisory), or null.
  */
 export function createRepoRegistry(opts) {
   const factory = opts.gitSyncFactory ?? createGitSync;
   const repoStore = opts.repoStore;
   const jobs = opts.jobs ?? { list: () => [] };
+  const hasOpenRequest = opts.hasOpenRequest ?? (() => null);
   const log = opts.log ?? { info: (m) => console.log(m), error: (m) => console.error(m) };
   let workspaceReal = opts.workspaceRoot;
   try { workspaceReal = fs.realpathSync(opts.workspaceRoot); } catch { /* not created yet: compare the typed path */ }
@@ -230,6 +233,14 @@ export function createRepoRegistry(opts) {
     }
     return { queued, running, queuedResume };
   };
+  /**
+   * 409 while the project has an open input request: changing the remote/path or deleting would destroy the tree the
+   * session waits in. @param {string} id
+   */
+  const assertNoOpenRequest = (id) => {
+    const n = hasOpenRequest(id);
+    if (n !== null) throw new RepoMutationError(409, `project waits for an answer to #${n}; abandon it first`);
+  };
   /** @param {MutationContext} ctx @param {string} action @param {string} repoId @param {object} details  never secrets */
   const audit = (ctx, action, repoId, details) =>
     repoStore.insertAudit({ actor: ctx.actor, ip: ctx.ip ?? null, action, repoId, details });
@@ -268,7 +279,7 @@ export function createRepoRegistry(opts) {
   };
   const MODE_MSG = 'mode cannot be changed; delete and recreate the project';
 
-  /** PATCH of an in-place project: sourcePath (idle only, re-validated, no overlap), defaultBranch, enabled. @param {RepoEntry} e @param {Record<string, any>} p @param {MutationContext} ctx */
+  /** PATCH of an in-place project: sourcePath (idle and no open request only, re-validated, no overlap), defaultBranch, enabled. @param {RepoEntry} e @param {Record<string, any>} p @param {MutationContext} ctx */
   function updateInPlace(e, p, ctx) {
     const cur = e.config;
     const v = validateRepoInput(
@@ -280,6 +291,7 @@ export function createRepoRegistry(opts) {
     const pathChanged = next.sourcePath !== cur.sourcePath;
     if (pathChanged) {
       assertNoOverlap(next.sourcePath, cur.id);
+      assertNoOpenRequest(cur.id);
       const a = activity(cur.id);
       if (a.queued || a.running) {
         throw new RepoMutationError(409, `project has ${a.queued} queued and ${a.running} running job(s); wait for them to finish before changing the path`);
@@ -379,7 +391,7 @@ export function createRepoRegistry(opts) {
     },
 
     /**
-     * Partial update. A URL change is refused (409) while a job of the repo is pulling/running or a resume job is queued; a different remote
+     * Partial update. A URL change is refused (409) while the repo has an open input request, a job of it is pulling/running or a resume job is queued; a different remote
      * wipes the workspace after the commit. Moving to another https origin (or to https from ssh/local) needs
      * `token` in the same patch because the stored token is bound to the old origin; leaving https drops it.
      * @param {string} id
@@ -427,6 +439,7 @@ export function createRepoRegistry(opts) {
         throw new RepoMutationError(400, 'token is required: the stored token only works for the old host (or there is none)');
       }
       if (urlChanged) {
+        assertNoOpenRequest(id);
         const a = activity(id);
         if (a.running) throw new RepoMutationError(409, 'repo has a running job; wait for it to finish before changing the URL');
         // A queued resume job continues the paused work in the clone and never syncs: a wipe would destroy it.
@@ -485,12 +498,13 @@ export function createRepoRegistry(opts) {
     },
 
     /**
-     * Delete a repo and its token. The clone workspace is deleted for clone projects only; an in-place folder is kept. 409 while it has queued/pulling/running jobs. Job history stays.
+     * Delete a repo and its token. The clone workspace is deleted for clone projects only; an in-place folder is kept. 409 while it has an open input request or queued/pulling/running jobs. Job history stays.
      * @param {string} id @param {MutationContext} ctx
      * @throws {RepoMutationError}
      */
     remove(id, ctx) {
       const e = mustGet(id);
+      assertNoOpenRequest(id);
       const a = activity(id);
       if (a.queued || a.running) {
         throw new RepoMutationError(409, `repo has ${a.queued} queued and ${a.running} running job(s); disable it and wait for them to finish`);
