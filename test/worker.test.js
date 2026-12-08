@@ -742,3 +742,38 @@ test('session id mismatch between the job and claude is logged; the job keeps it
   assert.deepEqual(warnings, [`[worker] job ${job.id} session id mismatch: expected ${sessionId}, claude reported s`]);
   assert.ok(store.readLog(job.id).includes(`[job] session id mismatch: expected ${sessionId}, claude reported s`));
 });
+
+test('attention: a git sync failure ends failed with attention null', async () => {
+  const store = createJobStore();
+  const gitSync = { sync: async () => { throw new GitSyncError('no such branch'); } };
+  const claudeRunner = { run: async () => assert.fail('claude must not run') };
+  const job = store.create({ prompt: 'p', branch: 'nope' });
+  await processJob({ store, gitSync, claudeRunner, workspaceDir: os.tmpdir(), logger: silent }, job.id);
+  assert.equal(job.status, 'failed');
+  assert.equal(job.attention, null);
+});
+
+test('attention: set from the runner output; a job that asked still succeeds', async () => {
+  const gitSync = { sync: async () => ({ commit: 'abc' }) };
+  const claudeRunner = createClaudeRunner({
+    claudeBin: FAKE_CLAUDE, permissionMode: 'dontAsk', maxTurns: 5, timeoutMs: 30_000,
+  });
+  const run = async (prompt, runner = claudeRunner) => {
+    const store = createJobStore();
+    const job = store.create({ prompt, branch: 'main' });
+    await processJob({ store, gitSync, claudeRunner: runner, workspaceDir: os.tmpdir(), logger: silent }, job.id);
+    return job;
+  };
+  const asked = await run('[[fake:needs_input]]');
+  assert.equal(asked.status, 'succeeded');
+  assert.deepEqual(asked.attention, { reason: 'asked', question: 'Use Postgres 16?', options: ['yes', 'no'] });
+  assert.equal((await run('[[fake:max_turns]]')).attention.reason, 'max_turns');
+  assert.equal((await run('[[fake:error]]')).attention.reason, 'failed');
+  assert.equal((await run('hello')).attention, null);
+  const noSpawn = createClaudeRunner({
+    claudeBin: '/nonexistent/claude', permissionMode: 'dontAsk', maxTurns: 5, timeoutMs: 30_000,
+  });
+  const spawnFailed = await run('hello', noSpawn);
+  assert.equal(spawnFailed.status, 'failed');
+  assert.equal(spawnFailed.attention, null);
+});

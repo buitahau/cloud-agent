@@ -37,7 +37,7 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * @property {'succeeded'|'failed'|'timeout'} outcome
  * @property {string|null} result     parsed.result if parsed (even on failure), else null
  * @property {string|null} error      null iff outcome === 'succeeded'
- * @property {import('./jobStore.js').ClaudeMeta|null} meta   null if output unparseable
+ * @property {import('./jobStore.js').ClaudeMeta|null} meta   null if claude reported neither a result nor a session
  */
 
 /**
@@ -72,7 +72,7 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  *  3. parsed = the `result` line seen while streaming (immune to the capture cap) ?? parseClaudeJson(r.stdout)
  *  4. if !parsed && r.stdout.trim(): log last 20 lines of r.stdout prefixed "[claude:stdout] "
  *  5. log summary: "[claude] exit=<code|signal> subtype=<..> turns=<..> cost_usd=<..> duration_ms=<..>"
- *  6. return classifyClaudeRun(r, parsed, timeoutMs)
+ *  6. return classifyClaudeRun(r, parsed, timeoutMs); meta.session_id falls back to the init event's
  *
  * @param {ClaudeRunnerOptions} opts
  * @returns {ClaudeRunner}
@@ -94,6 +94,8 @@ export function createClaudeRunner(opts) {
       const safeLog = (line) => { try { log(line); } catch { /* never throw from logging */ } };
       /** @type {ClaudeJsonResult|null} */
       let streamResult = null;
+      /** session id from the init event: all we know about a run that is killed before its result line */
+      let initSessionId = null;
       const onStdoutLine = (line) => {
         const trimmed = line.trim();
         if (!trimmed.startsWith('{')) return;
@@ -103,6 +105,7 @@ export function createClaudeRunner(opts) {
         let events = [];
         try { events = toEvents(obj); } catch { /* unknown shape: ignore */ }
         for (const [type, data] of events) {
+          if (type === 'init') initSessionId = data.session_id ?? initSessionId;
           try { onEvent(type, data); } catch { /* never throw from event delivery */ }
         }
       };
@@ -132,7 +135,9 @@ export function createClaudeRunner(opts) {
           `[claude] exit=${exit} subtype=${parsed?.subtype ?? '-'} turns=${parsed?.num_turns ?? '-'}`
           + ` cost_usd=${parsed?.total_cost_usd ?? '-'} duration_ms=${parsed?.duration_ms ?? r.durationMs}`,
         );
-        return classifyClaudeRun(r, parsed, timeoutMs);
+        const out = classifyClaudeRun(r, parsed, timeoutMs);
+        if (initSessionId && !out.meta?.session_id) out.meta = { ...(out.meta ?? toMeta({})), session_id: initSessionId };
+        return out;
       } catch (err) {
         // `run` must never reject, but a buggy injected stub might; keep the contract.
         return { outcome: 'failed', result: null, error: `Internal error: ${err?.message ?? err}`, meta: null };

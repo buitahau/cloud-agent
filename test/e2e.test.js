@@ -678,3 +678,136 @@ describe('agent-resume-needs-input 003: per-run args and pre-assigned session id
     assert.ok(findTranscript(job.session_id), `no ${job.session_id}.jsonl under ~/.claude/projects`);
   });
 });
+
+// ---- stuck detector: attention on finished jobs (agent-resume-needs-input 004) -----------------------------------------
+// Own service on a temp DB, temp JOBS_FILE and WORKSPACE_ROOT. Two fixtures inside a temp EXISTING_SOURCE_ROOTS:
+// an in-place git folder (E2E-1, real claude run) and a bare clone fixture (E2E-2, clone mode). The clone fixture
+// needs ALLOW_LOCAL_REPOS=true on this isolated service only; the service still validates it (local path must lie in
+// EXISTING_SOURCE_ROOTS). In-place projects reject `branch`, so E2E-2 cannot use them.
+
+describe('agent-resume-needs-input 004: attention on finished jobs (real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 600_000 }, () => {
+  const IP_ID = 'e2e-004-ask';
+  const CLONE_ID = 'e2e-004-clone';
+  /** @type {{ svc: any, dir: string, gitDir: string, jobsFile: string, apiKey: string }|null} */
+  let s4 = null;
+
+  const submit4 = async (repoId, body) => {
+    const res = await fetch(`${s4.svc.base}/${repoId}/run-agent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': s4.apiKey },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    return JSON.parse(text);
+  };
+  const getJob4 = async (repoId, id) => {
+    const res = await fetch(`${s4.svc.base}/${repoId}/run-agent/${id}`, { headers: { 'x-api-key': s4.apiKey } });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  /** Polls until terminal (2s interval, JOB_WAIT_MS cap); returns { job, seen } with the distinct statuses in order. */
+  const waitJob4 = async (repoId, id) => {
+    const seen = [];
+    const end = Date.now() + JOB_WAIT_MS;
+    while (Date.now() < end) {
+      const job = await getJob4(repoId, id);
+      if (seen[seen.length - 1] !== job.status) seen.push(job.status);
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) return { job, seen };
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    throw new Error(`job ${id} did not finish within ${JOB_WAIT_MS}ms`);
+  };
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-004-ask-'));
+    fs.mkdirSync(path.join(dir, 'projects'));
+    const projects = fs.realpathSync(path.join(dir, 'projects'));
+    const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'e2e', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'e2e', GIT_COMMITTER_EMAIL: 'e2e@example.invalid' };
+    const commitAll = (cwd, msg) => {
+      execFileSync('git', ['add', '-A'], { cwd, env: gitEnv, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', msg], { cwd, env: gitEnv, stdio: 'ignore' });
+    };
+    // In-place git folder on main (a developer's own checkout).
+    const gitDir = path.join(projects, 'e2e-004-ask-git');
+    fs.mkdirSync(gitDir);
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: gitDir, env: gitEnv, stdio: 'ignore' });
+    fs.writeFileSync(path.join(gitDir, 'README.md'), 'e2e 004 attention fixture\n');
+    commitAll(gitDir, 'init');
+    // Clone-mode fixture: a bare repo on main inside the roots (the service clones it into WORKSPACE_ROOT).
+    const seed = path.join(dir, 'seed');
+    fs.mkdirSync(seed);
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: seed, env: gitEnv, stdio: 'ignore' });
+    fs.writeFileSync(path.join(seed, 'README.md'), 'e2e 004 clone fixture\n');
+    commitAll(seed, 'init');
+    const bare = path.join(projects, 'e2e-004-ask-clone.git');
+    execFileSync('git', ['clone', '--bare', '--quiet', seed, bare], { env: gitEnv, stdio: 'ignore' });
+
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const jobsFile = path.join(dir, 'jobs.jsonl');
+    const svc = await spawnIsolatedService({
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      JOBS_FILE: jobsFile,
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: projects,
+      ALLOW_LOCAL_REPOS: 'true',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    });
+    s4 = { svc, dir, gitDir, jobsFile, apiKey };
+    const admin = (body) => fetch(`${svc.base}/admin/api/repos`, {
+      method: 'POST',
+      headers: {
+        authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${adminPassword}`).toString('base64')}`,
+        'content-type': 'application/json',
+        'x-admin-request': '1',
+      },
+      body: JSON.stringify(body),
+    });
+    const r1 = await admin({ id: IP_ID, sourcePath: gitDir });
+    assert.equal(r1.status, 201, await r1.text());
+    const r2 = await admin({ id: CLONE_ID, url: bare });
+    assert.equal(r2.status, 201, await r2.text());
+  });
+
+  after(async () => {
+    if (!s4) return;
+    await stopIsolatedService(s4.svc);
+    fs.rmSync(s4.dir, { recursive: true, force: true });
+  });
+
+  test('004 E2E-1 / AC1, AC4, AC5: a run whose agent ends with NEEDS_INPUT and OPTIONS succeeds with attention {reason: asked}, also persisted to JSONL', T, async () => {
+    const prompt = process.env.E2E_NEEDS_INPUT_PROMPT
+      || 'Do not change any file. End your final message with exactly these two lines:\nNEEDS_INPUT: Which colour should I use?\nOPTIONS: red | blue';
+    const { id } = await submit4(IP_ID, { prompt });
+    const { job } = await waitJob4(IP_ID, id);
+    assert.equal(job.status, 'succeeded', explain(job));
+    assert.ok(job.attention, `attention missing on a succeeded run: ${JSON.stringify(job)}`);
+    assert.equal(job.attention.reason, 'asked', JSON.stringify(job.attention));
+    assert.ok(typeof job.attention.question === 'string' && job.attention.question.length > 0, JSON.stringify(job.attention));
+    assert.ok(Array.isArray(job.attention.options) && job.attention.options.length >= 1 && job.attention.options.length <= 6, JSON.stringify(job.attention));
+    if (!process.env.E2E_NEEDS_INPUT_PROMPT) {
+      assert.equal(job.attention.question, 'Which colour should I use?');
+      assert.deepEqual(job.attention.options, ['red', 'blue']);
+    }
+    // AC5: the attention is persisted with the terminal status (JSONL history, same job id).
+    const records = fs.readFileSync(s4.jobsFile, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+    const persisted = records.filter((r) => r.id === id).at(-1);
+    assert.ok(persisted, `job ${id} not in ${s4.jobsFile}`);
+    assert.deepEqual(persisted.attention, job.attention, 'JSONL attention differs from the job JSON');
+  });
+
+  test('004 E2E-2 / AC1: a run with a branch that does not exist fails in pulling and ends with attention null (no claude run)', T, async () => {
+    const { id } = await submit4(CLONE_ID, { prompt: 'Reply with exactly: OK', branch: 'e2e-no-such-branch' });
+    const { job, seen } = await waitJob4(CLONE_ID, id);
+    assert.equal(job.status, 'failed', explain(job));
+    assert.equal(job.attention, null, `attention should be null: ${JSON.stringify(job.attention)}`);
+    assert.ok(!seen.includes('running'), `claude should not have started: ${seen.join(' -> ')}`);
+    assert.equal(job.claude, null, 'no claude meta when the sync failed');
+  });
+});

@@ -26,7 +26,7 @@ test('toPublic returns exactly the spec keys (+ logs_tail, claude) in order', ()
   const store = createJobStore();
   const pub = store.toPublic(store.create({ prompt: 'p', branch: 'main' }));
   assert.deepEqual(Object.keys(pub),
-    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'request_id', 'actor']);
+    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'request_id', 'actor', 'attention']);
   assert.equal(pub.logs_tail, '');
   assert.equal(pub.claude, null);
   assert.doesNotThrow(() => JSON.stringify(pub));
@@ -320,4 +320,58 @@ test('hydrate: records written before these fields existed get null', () => {
   const job = store.get(record.id);
   assert.deepEqual(runFields(store.toPublic(job)), { session_id: null, resume_of: null, request_id: null, actor: null });
   assert.deepEqual(runFields(store.toSummary(job)), { session_id: null, resume_of: null, request_id: null, actor: null });
+});
+
+test('attention: patched with the terminal status, in public JSON and snapshot, survives hydrate', () => {
+  const saved = [];
+  const store = createJobStore({ onPersist: (s) => saved.push(s) });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  assert.equal(store.toPublic(job).attention, null);
+  store.transition(job.id, 'pulling');
+  store.transition(job.id, 'running');
+  const attention = { reason: 'asked', question: 'q', options: ['a'] };
+  store.transition(job.id, 'succeeded', { attention });
+  assert.deepEqual(store.toPublic(job).attention, attention);
+  assert.deepEqual(saved.at(-1).attention, attention);
+  assert.equal(saved.at(-1).status, 'succeeded');
+
+  const restored = createJobStore();
+  restored.hydrate(JSON.parse(JSON.stringify([saved.at(-1)])));
+  assert.deepEqual(restored.toPublic(restored.get(job.id)).attention, attention);
+  const old = createJobStore();
+  old.hydrate([{ id: 'job_old', status: 'succeeded', created_at: '2026-01-01T00:00:00.000Z' }]);
+  assert.equal(old.get('job_old').attention, null);
+});
+
+test('onTransition(job, from, to) runs after each successful transition only', () => {
+  const calls = [];
+  const store = createJobStore({ onTransition: (job, from, to) => calls.push([job.status, from, to, job.attention?.reason]) });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  assert.equal(calls.length, 0);
+  assert.throws(() => store.transition(job.id, 'running'), IllegalTransitionError);
+  store.update(job.id, { commit: 'c' });
+  assert.equal(calls.length, 0);
+  store.transition(job.id, 'pulling');
+  store.transition(job.id, 'running');
+  store.transition(job.id, 'timeout', { attention: { reason: 'timeout', question: null, options: [] } });
+  assert.deepEqual(calls, [
+    ['pulling', 'queued', 'pulling', undefined],
+    ['running', 'pulling', 'running', undefined],
+    ['timeout', 'running', 'timeout', 'timeout'],
+  ]);
+});
+
+test('a throwing or rejecting onTransition listener is logged and does not break the transition', async () => {
+  const logged = [];
+  const logger = { error: (...args) => logged.push(args) };
+  const saved = [];
+  for (const onTransition of [() => { throw new Error('boom'); }, async () => { throw new Error('boom'); }]) {
+    const store = createJobStore({ onTransition, logger, onPersist: (s) => saved.push(s.status) });
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    assert.equal(store.transition(job.id, 'pulling').status, 'pulling');
+    assert.equal(saved.at(-1), 'pulling');
+  }
+  await new Promise((r) => setImmediate(r));
+  assert.equal(logged.length, 2);
+  assert.match(logged[0][0], /onTransition listener failed/);
 });

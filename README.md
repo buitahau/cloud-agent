@@ -457,6 +457,10 @@ Each job carries `session_id` (the Claude session id, assigned when the job is c
 and `resume_of` / `request_id` (`null` for a new run). Every new run also gets a short system-prompt addition
 (`src/protocol.js`) telling the agent to end with `NEEDS_INPUT: <question>` instead of guessing a decision.
 
+A finished job also has `attention`: `null`, or `{reason, question, options}` when a human is needed. `reason` is `asked`
+(the final text ends with `NEEDS_INPUT:`, optionally followed by an `OPTIONS: a | b` line; the job still `succeeded`),
+`max_turns`, `timeout`, or `failed` (only after claude reported a session, so a git sync error gives `null`).
+
 ```bash
 API_KEY=change-me
 REPO=web
@@ -529,6 +533,11 @@ npm run test:e2e    # = E2E=1 node --test test/e2e.test.js
 E2E knobs (env): `E2E_REPO=<id>` (default: the first repo in the database), `E2E_BRANCHES=main,dev`,
 `E2E_MARKER_CONTENT=<text>` (T5: push `MARKER.txt` with that content to the repo's `defaultBranch` first), `E2E_T7_EXPECT=<regex>`, `E2E_T8_PROMPT=<prompt that triggers a repo skill/command>`
 and `E2E_T8_EXPECT=<regex>` (T8 is skipped unless `E2E_T8_PROMPT` is set), `E2E_JOB_WAIT_SECONDS=1800`.
+
+`E2E_NEEDS_INPUT_PROMPT=<prompt>` is the prompt of the needs-input scenarios; it must make the agent end with a question
+and two options. Default (two lines after the first sentence):
+`Do not change any file. End your final message with exactly these two lines:`, `NEEDS_INPUT: Which colour should I use?`,
+`OPTIONS: red | blue`. Assertions check the structure of `attention`, not the agent's wording.
 
 In-place scenarios start a second service instance (child process on `E2E_SECOND_PORT`, default `3901`) with a copy of
 `DB_FILE`, temp `JOBS_FILE` and `WORKSPACE_ROOT`, and `EXISTING_SOURCE_ROOTS=$E2E_SOURCE_ROOT`. `E2E_SOURCE_ROOT` is the
