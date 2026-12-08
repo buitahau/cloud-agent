@@ -420,6 +420,9 @@ through the proxy alone (compose binds 127.0.0.1).
 **Rules:**
 - Disabling makes `POST /<id>/run-agent` return 409, fails that repo's queued jobs ("repo disabled") and lets a
   running job finish.
+- While a project has an open input request (blocking or advisory), a URL or `sourcePath` change and a delete return
+  `409 {"error":"project waits for an answer to #12; abandon it first"}`; answer or abandon the request first. Other
+  edits (enable/disable, default branch, SSH key, token) still work.
 - Delete needs no queued or running jobs (disable first). It removes the repo, its token and its clone; job history
   stays.
 - A URL change is refused while a job runs or a resume job (an answered request) is queued. A different remote wipes the clone (re-cloned by the next job). Moving to

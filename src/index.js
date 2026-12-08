@@ -48,7 +48,7 @@ import { createApp, startServer } from './server.js';
  *       console.log(`Jobs file: <file> (<n> jobs loaded, <m> interrupted)`)
  *     else console.warn (job history is lost on restart; input requests, stored in the database, survive)
  *     requests = createRequestStore({ db, insertAudit: repoStore.insertAudit })   (given to worker, app and admin router)
- *     repos  = createRepoRegistry({ repoStore, jobs: store, workspaceRoot, gitTimeoutMs, secretEnvNames, allowLocal, sshKeysDir })
+ *     repos  = createRepoRegistry({ repoStore, jobs: store, hasOpenRequest, workspaceRoot, gitTimeoutMs, secretEnvNames, allowLocal, sshKeysDir })
  *              (one GitSync per stored repo; mutable at runtime through the admin API, which needs the job store to
  *              refuse changes while jobs are active and the validation rules for new/edited repos)
  *     runner = createClaudeRunner({ claudeBin, permissionMode, maxTurns, timeoutMs: jobTimeoutMs, secretEnvNames })   (shared)
@@ -171,9 +171,11 @@ export async function main() {
   } else {
     console.warn('WARNING: JOBS_FILE is not set: job history and paused job context are lost on restart; input requests still survive');
   }
+  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
   const repos = createRepoRegistry({
     repoStore,
     jobs: store,
+    hasOpenRequest: (id) => requests.openAny(id)?.id ?? null,
     workspaceRoot: config.workspaceRoot,
     gitTimeoutMs: config.gitTimeoutMs,
     secretEnvNames,
@@ -188,7 +190,6 @@ export async function main() {
     timeoutMs: config.jobTimeoutMs,
     secretEnvNames,
   });
-  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
   const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs });
   const adminRouter = config.adminPassword
     ? createAdminRouter({

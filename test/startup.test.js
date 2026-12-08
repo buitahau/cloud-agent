@@ -10,6 +10,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FAKE_CLAUDE, createGitFixture } from '../test-support/gitFixture.js';
 import { runCli } from '../src/cli.js';
+import { openDb, closeDb } from '../src/db.js';
+import { createRequestStore } from '../src/requestStore.js';
 
 const INDEX = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'index.js');
 const MK = crypto.randomBytes(32).toString('base64');
@@ -401,4 +403,36 @@ test('task 006: the running service audits job.create (request store wired into 
     const { entries } = await (await fetch(`${base}/admin/api/audit`, { headers: admin })).json();
     assert.equal(entries.filter((e) => e.action === 'job.create').length, 2);
   } finally { s.child.kill('SIGKILL'); s.cleanup(); }
+});
+
+test('wiring: DELETE of a project with an open request is 409 until it is abandoned (agent-resume task 009 AC2, AC4)', async () => {
+  const s = startService({ ADMIN_PASSWORD: 'admin-secret-pw' });
+  try {
+    const port = (await s.waitFor(/Listening on :(\d+)/))[1];
+    const db = openDb(path.join(s.cwd, 'data', 'cloud-agent.db'));
+    const requests = createRequestStore({ db });
+    const id = requests.tx(() => requests.insert({ repoId: 'one', jobId: 'job_1', sessionId: 's', cwd: '/x', prompt: 'p', reason: 'asked' }));
+    const api = (method, p, body) => fetch(`http://127.0.0.1:${port}/admin/api${p}`, {
+      method,
+      headers: {
+        authorization: `Basic ${Buffer.from('admin:admin-secret-pw').toString('base64')}`,
+        'content-type': 'application/json',
+        'x-admin-request': '1',
+      },
+      body: JSON.stringify(body),
+    });
+    const refused = await api('DELETE', '/repos/one', {});
+    assert.equal(refused.status, 409);
+    assert.deepEqual(await refused.json(), { error: `project waits for an answer to #${id}; abandon it first` });
+    const patch = await api('PATCH', '/repos/one', { url: path.join(s.cwd, 'moved.git') });
+    assert.equal(patch.status, 409);
+    closeDb(db);
+    assert.equal((await api('POST', `/requests/${id}/abandon`, {})).status, 200);
+    assert.equal((await api('DELETE', '/repos/one', {})).status, 204);
+    s.child.kill('SIGTERM');
+    await s.withTimeout(10_000);
+  } finally {
+    s.child.kill('SIGKILL');
+    s.cleanup();
+  }
 });

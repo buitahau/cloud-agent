@@ -1736,3 +1736,174 @@ describe('agent-resume-needs-input 008: fresh run with context (real claude CLI)
     assertFreshPrompt(fresh.prompt, ask, req, req.options[1]);
   });
 });
+
+describe('agent-resume-needs-input 009: open-request guard on repo edits and deletes (real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 900_000 }, () => {
+  /** @type {{ svc: any, dir: string, projects: string, env: object, apiKey: string, adminPassword: string }|null} */
+  let s9 = null;
+
+  const admin9 = (method, p, body) => fetch(`${s9.svc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${s9.adminPassword}`).toString('base64')}`,
+      ...(method === 'GET' ? {} : { 'content-type': 'application/json' }),
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  const api9 = (repoId, method, p, body) => fetch(`${s9.svc.base}/${repoId}/run-agent${p}`, {
+    method,
+    headers: { 'x-api-key': s9.apiKey, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  const listOpen9 = async (repoId) => {
+    const res = await admin9('GET', `/admin/api/requests?${new URLSearchParams({ state: 'open', repoId })}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text).requests;
+  };
+
+  /** Creates a plain folder under the roots and registers it as an in-place project; asserts 201. Returns the folder. */
+  async function createProject9(id) {
+    const dir = path.join(s9.projects, id);
+    fs.mkdirSync(dir);
+    const res = await admin9('POST', '/admin/api/repos', { id, sourcePath: dir });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+    return dir;
+  }
+
+  /** Creates a sibling folder under the roots (a valid target for a path change). Returns the folder. */
+  function siblingFolder9(id) {
+    const dir = path.join(s9.projects, id);
+    fs.mkdirSync(dir);
+    return dir;
+  }
+
+  /** Runs the needs-input prompt through the public API, asserts the job asked, and returns its open request. */
+  async function askFor9(repoId) {
+    const prompt = process.env.E2E_NEEDS_INPUT_PROMPT || DEFAULT_NEEDS_INPUT;
+    const res = await api9(repoId, 'POST', '', { prompt });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { id } = JSON.parse(text);
+    const end = Date.now() + JOB_WAIT_MS;
+    let job = null;
+    while (Date.now() < end) {
+      const r = await admin9('GET', `/admin/api/jobs/${id}`);
+      assert.equal(r.status, 200);
+      job = await r.json();
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) break;
+      await new Promise((r2) => setTimeout(r2, 2000));
+    }
+    assert.equal(job?.status, 'succeeded', explain(job));
+    assert.equal(job.attention?.reason, 'asked', JSON.stringify(job.attention));
+    const req = (await listOpen9(repoId)).find((r) => r.job_id === id);
+    assert.ok(req, `no open request for job ${id}`);
+    return req;
+  }
+
+  const waitsMsg9 = (reqId) => `project waits for an answer to #${reqId}; abandon it first`;
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-009-'));
+    fs.mkdirSync(path.join(dir, 'projects'));
+    const projects = fs.realpathSync(path.join(dir, 'projects'));
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const env = {
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: projects,
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    };
+    delete env.JOBS_FILE;
+    s9 = { svc: null, dir, projects, env, apiKey, adminPassword };
+    s9.svc = await spawnIsolatedService(env);
+  });
+
+  after(async () => {
+    if (!s9) return;
+    await stopIsolatedService(s9.svc);
+    fs.rmSync(s9.dir, { recursive: true, force: true });
+  });
+
+  test('gap (AC1): while request #N is open, PATCH sourcePath gets 409 "project waits for an answer to #N; abandon it first" and the path is unchanged', T, async () => {
+    const id = 'e2e-009-patch';
+    const dir = await createProject9(id);
+    const moved = siblingFolder9(`${id}-moved`);
+    const req = await askFor9(id);
+
+    const res = await admin9('PATCH', `/admin/api/repos/${id}`, { sourcePath: moved });
+    const text = await res.text();
+    assert.equal(res.status, 409, text);
+    assert.equal(JSON.parse(text).error, waitsMsg9(req.id));
+
+    const detail = await (await admin9('GET', `/admin/api/repos/${id}`)).json();
+    assert.equal(detail.source_path, dir, 'source_path must not change after the 409');
+  });
+
+  test('gap (AC3): while request #N is open, disabling and re-enabling the project is still allowed', T, async () => {
+    const id = 'e2e-009-enable';
+    await createProject9(id);
+    await askFor9(id);
+
+    const off = await admin9('PATCH', `/admin/api/repos/${id}`, { enabled: false });
+    const offText = await off.text();
+    assert.equal(off.status, 200, offText);
+    assert.equal(JSON.parse(offText).enabled, false);
+
+    const on = await admin9('PATCH', `/admin/api/repos/${id}`, { enabled: true });
+    const onText = await on.text();
+    assert.equal(on.status, 200, onText);
+    assert.equal(JSON.parse(onText).enabled, true);
+  });
+
+  test('E2E-1 / AC2, AC4: DELETE of a project that waits for an answer gets 409 naming #N; after abandoning it the DELETE succeeds and the folder stays', T, async () => {
+    const id = 'e2e-009-e1';
+    const dir = await createProject9(id);
+    const req = await askFor9(id);
+
+    const blocked = await admin9('DELETE', `/admin/api/repos/${id}`);
+    const blockedText = await blocked.text();
+    assert.equal(blocked.status, 409, blockedText);
+    assert.equal(JSON.parse(blockedText).error, waitsMsg9(req.id));
+    const stillThere = await admin9('GET', `/admin/api/repos/${id}`);
+    assert.equal(stillThere.status, 200, 'the project must still exist after the 409');
+
+    const ab = await admin9('POST', `/admin/api/requests/${req.id}/abandon`, {});
+    const abText = await ab.text();
+    assert.equal(ab.status, 200, abText);
+    assert.equal(JSON.parse(abText).state, 'abandoned');
+
+    const gone = await admin9('DELETE', `/admin/api/repos/${id}`);
+    const goneText = await gone.text();
+    assert.equal(gone.status, 204, goneText);
+    const after = await admin9('GET', `/admin/api/repos/${id}`);
+    assert.equal(after.status, 404);
+    assert.ok(fs.existsSync(dir), 'the in-place folder must survive the delete');
+  });
+
+  test('AC4: after the request is abandoned, PATCH sourcePath to another folder succeeds', T, async () => {
+    const id = 'e2e-009-e4';
+    await createProject9(id);
+    const moved = siblingFolder9(`${id}-moved`);
+    const req = await askFor9(id);
+
+    const ab = await admin9('POST', `/admin/api/requests/${req.id}/abandon`, {});
+    assert.equal(ab.status, 200, await ab.text());
+
+    const res = await admin9('PATCH', `/admin/api/repos/${id}`, { sourcePath: moved });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    const detail = await (await admin9('GET', `/admin/api/repos/${id}`)).json();
+    assert.equal(detail.source_path, fs.realpathSync(moved));
+  });
+});
