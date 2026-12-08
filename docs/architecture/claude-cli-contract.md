@@ -2,7 +2,7 @@
 
 - **Last updated:** 2026-12-08
 - **CLI version tested:** 2.1.336 (Claude Code), pinned in the Dockerfile (task 002)
-- **Related ADRs:** none yet (resume ADR is written in task 007); plan: [in-place-projects-and-orchestrator](in-place-projects-and-orchestrator.md)
+- **Related ADRs:** [ADR-0002](../adr/0002-resume-jobs-skip-git-sync.md); plan: [in-place-projects-and-orchestrator](in-place-projects-and-orchestrator.md)
 
 ## Overview
 The behaviour of the `claude` CLI that resume, stuck detection and the orchestrator rely on, verified with real `claude -p` runs on a subscription login (`authMethod: claude.ai`). `test-support/fake-claude.js` emulates it. Re-run this checklist before changing the pinned version.

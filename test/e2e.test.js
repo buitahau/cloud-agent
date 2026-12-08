@@ -688,7 +688,7 @@ describe('agent-resume-needs-input 003: per-run args and pre-assigned session id
 describe('agent-resume-needs-input 004: attention on finished jobs (real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 600_000 }, () => {
   const IP_ID = 'e2e-004-ask';
   const CLONE_ID = 'e2e-004-clone';
-  /** @type {{ svc: any, dir: string, gitDir: string, jobsFile: string, apiKey: string }|null} */
+  /** @type {{ svc: any, dir: string, gitDir: string, jobsFile: string, apiKey: string, adminPassword: string }|null} */
   let s4 = null;
 
   const submit4 = async (repoId, body) => {
@@ -759,7 +759,7 @@ describe('agent-resume-needs-input 004: attention on finished jobs (real claude 
       ADMIN_USER: IP_ADMIN_USER,
       ADMIN_PASSWORD: adminPassword,
     });
-    s4 = { svc, dir, gitDir, jobsFile, apiKey };
+    s4 = { svc, dir, gitDir, jobsFile, apiKey, adminPassword };
     const admin = (body) => fetch(`${svc.base}/admin/api/repos`, {
       method: 'POST',
       headers: {
@@ -809,6 +809,24 @@ describe('agent-resume-needs-input 004: attention on finished jobs (real claude 
     assert.equal(job.attention, null, `attention should be null: ${JSON.stringify(job.attention)}`);
     assert.ok(!seen.includes('running'), `claude should not have started: ${seen.join(' -> ')}`);
     assert.equal(job.claude, null, 'no claude meta when the sync failed');
+  });
+
+  test('feature E2E-8 / AC5, AC10: after a run fails at git sync (missing branch) no input request is opened, and the next normal run on the project is accepted (202) and succeeds', T, async () => {
+    const { id: badId } = await submit4(CLONE_ID, { prompt: 'Reply with exactly: OK', branch: 'e2e-no-such-branch' });
+    const { job: bad } = await waitJob4(CLONE_ID, badId);
+    assert.equal(bad.status, 'failed', explain(bad));
+    assert.equal(bad.attention, null, 'a sync failure must not carry attention');
+
+    const res = await fetch(`${s4.svc.base}/admin/api/requests?${new URLSearchParams({ state: 'all', repoId: CLONE_ID })}`, {
+      headers: { authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${s4.adminPassword}`).toString('base64')}` },
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+    const requests = (await res.json()).requests;
+    assert.ok(!requests.some((r) => r.job_id === badId), `the failed sync opened an input request: ${JSON.stringify(requests)}`);
+
+    const { id } = await submit4(CLONE_ID, { prompt: 'Reply with exactly: OK' });
+    const { job } = await waitJob4(CLONE_ID, id);
+    assert.equal(job.status, 'succeeded', explain(job));
   });
 });
 
@@ -986,9 +1004,9 @@ describe('agent-resume-needs-input 005: durable input requests (real claude CLI)
     );
   });
 
-  test('E2E-3 / AC5: an open request is still listed with the same code and question after the service restarts (JOBS_FILE unset)', T, async () => {
+  test('E2E-3 / AC5: an open request is still listed with the same code and question after the service restarts (JOBS_FILE unset), and the admin can still answer it: the resume job finishes on the same session', T, async () => {
     await createProject(C_ID);
-    const { id, req } = await askFor(C_ID);
+    const { id, job, req } = await askFor(C_ID);
     const old = s5.svc;
     await stopIsolatedService(old);
     s5.svc = await spawnIsolatedService(s5.env);
@@ -1001,6 +1019,18 @@ describe('agent-resume-needs-input 005: durable input requests (real claude CLI)
     assert.equal(after.question, req.question);
     assert.deepEqual(after.options, req.options);
     assert.equal(after.state, 'open');
+
+    // Answered after the restart: the answer queues a resume job that runs the same session and finishes.
+    const answer = await admin('POST', `/admin/api/requests/${req.id}/answer`, { text: 'Use blue.' });
+    const answerText = await answer.text();
+    assert.equal(answer.status, 202, answerText);
+    const { job_id: resumeId } = JSON.parse(answerText);
+    const resume = await waitJob5(C_ID, resumeId);
+    assert.equal(resume.status, 'succeeded', explain(resume));
+    assert.equal(resume.resume_of, id, 'resume_of must point at the asking job');
+    assert.equal(resume.session_id, job.session_id, 'the resume job must inherit the session id');
+    if (resume.claude) assert.equal(resume.claude.session_id, job.session_id, 'claude resumed another session');
+    assert.match(resume.result ?? '', RESUME_EXPECT, explain(resume));
   });
 });
 
@@ -1227,6 +1257,29 @@ describe('agent-resume-needs-input 006: admin run and open-request guard (real c
     const all = await listRequests6({ state: 'all', repoId: id });
     assert.equal(all.length, 1, `refused job B must not open a request: ${JSON.stringify(all)}`);
     assert.equal(all[0].job_id, jobA);
+  });
+
+  test('feature E2E-2 / AC10, AC11: a public run is refused (409) while the request is open, and accepted (202) and succeeds once the admin abandons the request', T, async () => {
+    const id = 'e2e-006-f2';
+    await createProject6(id);
+    const { req } = await askForApi(id);
+
+    const blocked = await api6(id, 'POST', '', { prompt: RUN_OK_PROMPT });
+    const blockedText = await blocked.text();
+    assert.equal(blocked.status, 409, blockedText);
+    assert.equal(JSON.parse(blockedText).request, req.id);
+
+    const ab = await admin6('POST', `/admin/api/requests/${req.id}/abandon`, {});
+    const abText = await ab.text();
+    assert.equal(ab.status, 200, abText);
+    assert.equal(JSON.parse(abText).state, 'abandoned');
+
+    const res = await api6(id, 'POST', '', { prompt: RUN_OK_PROMPT });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { id: jobId } = JSON.parse(text);
+    const job = await waitJob6(jobId);
+    assert.equal(job.status, 'succeeded', explain(job));
   });
 });
 

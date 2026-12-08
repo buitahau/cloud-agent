@@ -5,6 +5,9 @@ Overview: [../ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## 1. Submit a job and run it
 
+A new run on a clone project. The open-request guard, input requests and resume jobs (which skip the sync) are in the
+[needs-input and resume flow](../../diagram/needs-input-resume-flow.md).
+
 ```mermaid
 sequenceDiagram
     autonumber
