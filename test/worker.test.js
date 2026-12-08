@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createWorker, processJob } from '../src/worker.js';
 import { createJobStore } from '../src/jobStore.js';
-import { createGitSync, GitSyncError } from '../src/gitSync.js';
+import { createGitSync, createNoSync, GitSyncError } from '../src/gitSync.js';
 import { createClaudeRunner } from '../src/claudeRunner.js';
 import { PROTOCOL } from '../src/protocol.js';
 import { createGitFixture, FAKE_CLAUDE } from '../test-support/gitFixture.js';
@@ -989,7 +989,7 @@ for (const reason of ['asked', 'timeout']) {
       await worker.onIdle();
       assert.equal(r.status, 'succeeded');
       assert.deepEqual(ran, ['C', 'R']);
-      assert.equal(synced.filter((s) => s === 'p').length, 1); // only R's own sync step (skipping it is task 007)
+      assert.equal(synced.filter((s) => s === 'p').length, 0); // B was refused and the resume job never syncs
     });
   });
 }
@@ -1121,4 +1121,89 @@ test('advisory request: a failed auto-abandon is logged and the job still syncs 
     assert.equal(requests.get(id).state, 'open');
     assert.match(errors[0], /could not abandon the advisory request/);
   }, { broken: { openAny: unreadable }, logger: { ...silent, error: (m) => errors.push(m) } });
+});
+
+// ---- resume jobs (task 007 AC4, AC5) ----
+
+const RESUME = { resumeOf: 'job_a', sessionId: 'sess-1' };
+
+test('resume job: pulling -> running with zero git calls, --resume and the answer on stdin (task 007 AC5)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'resume-'));
+  try {
+    const gitCalls = [];
+    const claudeCalls = [];
+    const run = async (o) => { gitCalls.push(o.args); return { code: 0, stdout: '', stderr: '' }; };
+    const claudeRun = async (o) => {
+      claudeCalls.push(o);
+      return { code: 0, stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok', session_id: 'sess-1' }), stderr: '' };
+    };
+    const store = createJobStore();
+    const deps = {
+      store, logger: silent, workspaceDir: dir,
+      gitSync: createGitSync({ repoUrl: '/nowhere.git', workspaceDir: dir, timeoutMs: 1000, run }),
+      claudeRunner: createClaudeRunner({ claudeBin: 'claude', permissionMode: 'dontAsk', maxTurns: 5, timeoutMs: 1000, run: claudeRun }),
+    };
+    const job = store.create({ prompt: 'blue', branch: 'main', ...RESUME });
+    await processJob(deps, job.id);
+    assert.equal(job.status, 'succeeded');
+    assert.deepEqual(gitCalls, []);
+    assert.deepEqual(job.history.map((h) => h.status), ['queued', 'pulling', 'running', 'succeeded']);
+    assert.ok(store.readLog(job.id).includes('resume: workspace left as-is'));
+    const [call] = claudeCalls;
+    assert.deepEqual(call.args.slice(-2), ['--resume', 'sess-1']);
+    assert.ok(!call.args.includes('--append-system-prompt'));
+    assert.deepEqual([call.stdin, call.cwd, job.commit], ['blue', dir, null]);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('resume job of an in-place project: only the folder check, no git; a changed folder fails it (task 007 AC5)', async () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'resume-ip-')));
+  try {
+    const folder = path.join(root, 'project');
+    fs.mkdirSync(path.join(folder, '.git'), { recursive: true });
+    const gitCalls = [];
+    const cwds = [];
+    const store = createJobStore();
+    const deps = {
+      store, logger: silent, workspaceDir: folder,
+      gitSync: createNoSync({ workspaceDir: folder, existingRoots: [root], run: async (o) => { gitCalls.push(o.args); return { code: 0, stdout: '', stderr: '' }; } }),
+      claudeRunner: { run: async ({ cwd }) => { cwds.push(cwd); return okOutcome(); } },
+    };
+    const job = store.create({ prompt: 'yes', branch: 'main', ...RESUME });
+    await processJob(deps, job.id);
+    assert.equal(job.status, 'succeeded');
+    assert.deepEqual([gitCalls, cwds], [[], [folder]]);
+    assert.deepEqual(job.workspace, { in_place: true, dirty_before: null, dirty_after: null });
+
+    fs.rmSync(folder, { recursive: true });
+    const gone = store.create({ prompt: 'yes', branch: 'main', ...RESUME });
+    await processJob(deps, gone.id);
+    assert.deepEqual([gone.status, gone.error], ['failed', 'git validate failed: project folder is missing or not accessible']);
+    assert.deepEqual([gitCalls, cwds.length], [[], 1]);
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('resume job waits behind a running job of the same project (task 007 AC4)', async () => {
+  await guarded(async ({ worker, add, hold, settle, ran, synced }) => {
+    const release = hold('running');
+    add('running');
+    const r = add('R', 'p', RESUME);
+    await settle();
+    assert.equal(r.status, 'queued');
+    release();
+    await worker.onIdle();
+    assert.equal(r.status, 'succeeded');
+    assert.deepEqual([ran, synced], [['running', 'R'], ['p']]);
+  }, { maxConcurrent: 2 });
+});
+
+test('a resume job that asks again opens a new request keeping the original prompt', async () => {
+  await guarded(async ({ worker, requests, add, open }) => {
+    const first = open();
+    requests.markAnswered(first, { actor: 'ops' });
+    const r = add('ask again', 'p', { ...RESUME, requestId: first });
+    await worker.onIdle();
+    const [next] = requests.listOpen();
+    assert.deepEqual([next.job_id, next.prompt, r.request_id], [r.id, 'p', next.id]);
+  });
 });

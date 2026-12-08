@@ -952,7 +952,7 @@ test('admin requests: after a restart (new database handle, empty job store) the
 
 // ---- admin run + open-request guard (task 006 AC1-AC4) --------------------------------------------------------
 
-async function withRun(fn, { enqueue, insertAudit } = {}) {
+async function withRun(fn, { enqueue, insertAudit, workspaceRoot = '/tmp/cloud-agent-test-nonexistent' } = {}) {
   const db = openDb(':memory:');
   migrate(db);
   const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
@@ -967,7 +967,7 @@ async function withRun(fn, { enqueue, insertAudit } = {}) {
   };
   const list = [...REPOS, { ...REPOS[0], id: 'off', enabled: false }];
   const registry = createRepoRegistry({
-    repoStore: { list: () => list, getToken: () => null, tokenInfo: () => null }, workspaceRoot: '/tmp/cloud-agent-test-nonexistent', gitTimeoutMs: 1000,
+    repoStore: { list: () => list, getToken: () => null, tokenInfo: () => null }, workspaceRoot, gitTimeoutMs: 1000,
   });
   const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, requests, logger, publicDir: ADMIN_FIXTURE });
   const app = createApp({ config: { apiKey: KEY }, store, worker, repos: registry, requests, logger, adminRouter });
@@ -1127,4 +1127,34 @@ test('a failed job.create audit write is logged and the job stays queued (task 0
     assert.deepEqual(calls, [job_id]);
     assert.match(errors[0], /could not audit job\.create/);
   }, { insertAudit });
+});
+
+// ---- answer a request (task 007 AC1) ---------------------------------------------------------------------------
+
+test('admin answer: auth + CSRF, 202 {job_id}, 400 on a bad option, 404 unknown, 409 on a second answer (task 007 AC1)', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'answer-')));
+  try {
+    fs.mkdirSync(path.join(dir, 'web'));
+    await withRun(async ({ base, store, calls, requests, audit }) => {
+      const id = addRequest(requests, { cwd: path.join(dir, 'web') });
+      const p = `/admin/api/requests/${id}/answer`;
+      assert.equal((await send(base, 'POST', p, { option: 2 }, W)).status, 401);
+      assert.equal((await send(base, 'POST', p, { option: 2 }, { ...AUTH, 'content-type': 'application/json' })).status, 403);
+      assert.equal((await send(base, 'POST', p, { option: 3 })).status, 400);
+      assert.equal((await send(base, 'POST', '/admin/api/requests/999/answer', { option: 1 })).status, 404);
+      assert.deepEqual([requests.get(id).state, calls], ['open', []]);
+
+      const res = await send(base, 'POST', p, { option: 2 });
+      assert.equal(res.status, 202);
+      const body = await res.json();
+      assert.deepEqual(body, { job_id: calls[0] });
+      assert.deepEqual([store.get(body.job_id).prompt, store.get(body.job_id).actor], ['b', 'ops']);
+      assert.deepEqual(audit().map((e) => [e.action, e.actor]), [['job.resume', 'ops']]);
+
+      const again = await send(base, 'POST', p, { text: 'x' });
+      assert.equal(again.status, 409);
+      assert.deepEqual(await again.json(), { error: 'already answered or abandoned' });
+      assert.equal(store.list().length, 1);
+    }, { workspaceRoot: dir });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

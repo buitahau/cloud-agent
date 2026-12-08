@@ -405,6 +405,7 @@ under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit
 | GET | `/admin/api/audit?repo=&limit=&before=` | `{entries, next}` |
 | GET | `/admin/api/requests?state=open\|all&repoId=` | `{requests:[…]}`, newest first (default `open`): `id`, `code`, `repo_id`, `job_id`, `reason`, `blocking`, `question`, `options`, `state`, `created_at`, `updated_at`, … |
 | POST | `/admin/api/repos/<id>/run` | `{prompt, force?}` (prompt ≤ 8 kB) → `202 {job_id}` on the default branch, actor = the admin user; 404 / 409 `repo disabled` like the public API; 409 while a request blocks (see [Open requests and new runs](#open-requests-and-new-runs)) |
+| POST | `/admin/api/requests/<id>/answer` | `{text}` (non-empty, ≤ 8 kB) or `{option: n}` (1-based) → `202 {job_id}`; 400 bad input, 404 unknown, 409 if not open, 409 `{error, fallback:"fresh-run"}` if the project is disabled/deleted or its workspace changed (see [Answering a request](#answering-a-request)); audited `job.resume` |
 | POST | `/admin/api/requests/<id>/abandon` | body `{}` → 200 + the request; 409 if not open, 404 if unknown; audited `request.abandon` |
 
 **Required headers** on every non-GET request: `Content-Type: application/json` and `X-Admin-Request: 1`. A browser
@@ -420,11 +421,11 @@ through the proxy alone (compose binds 127.0.0.1).
   running job finish.
 - Delete needs no queued or running jobs (disable first). It removes the repo, its token and its clone; job history
   stays.
-- A URL change is refused while a job runs. A different remote wipes the clone (re-cloned by the next job). Moving to
+- A URL change is refused while a job runs or a resume job (an answered request) is queued. A different remote wipes the clone (re-cloned by the next job). Moving to
   another host (or from ssh/local to https) needs `token` in the same PATCH, because the stored token is bound to the
   old host.
 - Every change writes an audit row (`repo.create|repo.update|repo.enable|repo.disable|repo.delete|token.set`; also `job.create` for every submitted
-  job, without the prompt, and `request.abandon`) and an
+  job, without the prompt, `job.resume` for every answer, without its text, and `request.abandon`) and an
   `[audit]` log line; tokens show only as `set …a1b2`.
 
 curl examples (keep the token out of argv and history):
@@ -468,7 +469,13 @@ A finished job also has `attention`: `null`, or `{reason, question, options}` wh
 
 Each job with `attention` is also stored in the database as an **input request** with a short code (`#12`), and the job's
 `request_id` points to it. Requests survive restarts and job eviction; a project has at most one open request (a newer
-one supersedes it). Admins list and abandon them through the admin API (below).
+one supersedes it). Admins list, answer and abandon them through the admin API (below).
+
+#### Answering a request
+
+An answer queues a **resume job** (`resume_of` = the asking job, `request_id` = the answered request, same `session_id`)
+in the normal queue. It does **not** sync git: the workspace is left as the agent left it (in-place projects only get
+the folder check), and claude runs with `--resume <session_id>`, receiving the answer as its prompt.
 
 #### Open requests and new runs
 
@@ -561,6 +568,9 @@ and `E2E_T8_EXPECT=<regex>` (T8 is skipped unless `E2E_T8_PROMPT` is set), `E2E_
 and two options. Default (two lines after the first sentence):
 `Do not change any file. End your final message with exactly these two lines:`, `NEEDS_INPUT: Which colour should I use?`,
 `OPTIONS: red | blue`. Assertions check the structure of `attention`, not the agent's wording.
+
+`E2E_RESUME_EXPECT=<regex>` (default `blue`, matching option 2 of the default prompt) is matched against the result of
+the resume job after answering with `{option: 2}`; the scenarios also check that its session id equals the asking job's.
 
 In-place scenarios start a second service instance (child process on `E2E_SECOND_PORT`, default `3901`) with a copy of
 `DB_FILE`, temp `JOBS_FILE` and `WORKSPACE_ROOT`, and `EXISTING_SOURCE_ROOTS=$E2E_SOURCE_ROOT`. `E2E_SOURCE_ROOT` is the

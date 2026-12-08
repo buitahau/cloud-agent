@@ -1,7 +1,7 @@
 # 007. Answer a request and resume the session without git sync
 
 - **Feature:** [agent-resume-needs-input](../../features/agent-resume-needs-input.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 006
 - **Branch / PR:** `feat/answer-and-resume` (PR not opened yet)
@@ -10,12 +10,12 @@
 Implement `answerRequest()` and the resume path in the worker: answering an open request queues a resume job that skips git sync and runs `claude -p --resume <session>` in the same folder with the answer as prompt.
 
 ## Acceptance criteria
-- [ ] AC1: `POST /admin/api/requests/:id/answer {text: string}` or `{option: n}` (1-based index into `options`) returns 202 `{job_id}`; `text` ≤ 8 kB, non-empty; an out-of-range option → 400.
-- [ ] AC2: In one transaction: `UPDATE input_requests SET state='answered', answered_by, answer_job_id ... WHERE id=? AND state='open'`; audit `job.resume` with actor and request id. If the request is not `open` when the call starts, return 409 "already answered or abandoned" and create no job. If the transaction still updates 0 rows, return 409 and move the created job to `failed` "request no longer open" (no `job.resume` audit row, because it was part of the rolled-back transaction). No job is ever left `queued` or `running` for a rejected answer.
-- [ ] AC3: If the project is disabled or deleted, or the request `cwd` differs from the project's current workspace realpath, the answer returns 409 `{"error": "...", "fallback": "fresh-run"}` and the request stays `open`.
-- [ ] AC4: The resume job has `resume_of = <stuck job id>`, `request_id`, the inherited `session_id`, and goes through the normal FIFO (waits while another job of the project runs).
-- [ ] AC5: `processJob` for a resume job transitions `pulling` → `running` without calling `gitSync.sync` (logs "resume: workspace left as-is"); in-place projects re-run only the realpath check; claude gets `--resume <session_id>` and the answer on stdin.
-- [ ] AC6: The ADR "Resume jobs skip git sync and reuse service-created sessions only" is written (next free number).
+- [x] AC1: `POST /admin/api/requests/:id/answer {text: string}` or `{option: n}` (1-based index into `options`) returns 202 `{job_id}`; `text` ≤ 8 kB, non-empty; an out-of-range option → 400.
+- [x] AC2: In one transaction: `UPDATE input_requests SET state='answered', answered_by, answer_job_id ... WHERE id=? AND state='open'`; audit `job.resume` with actor and request id. If the request is not `open` when the call starts, return 409 "already answered or abandoned" and create no job. If the transaction still updates 0 rows, return 409 and move the created job to `failed` "request no longer open" (no `job.resume` audit row, because it was part of the rolled-back transaction). No job is ever left `queued` or `running` for a rejected answer.
+- [x] AC3: If the project is disabled or deleted, or the request `cwd` differs from the project's current workspace realpath, the answer returns 409 `{"error": "...", "fallback": "fresh-run"}` and the request stays `open`.
+- [x] AC4: The resume job has `resume_of = <stuck job id>`, `request_id`, the inherited `session_id`, and goes through the normal FIFO (waits while another job of the project runs).
+- [x] AC5: `processJob` for a resume job transitions `pulling` → `running` without calling `gitSync.sync` (logs "resume: workspace left as-is"); in-place projects re-run only the realpath check; claude gets `--resume <session_id>` and the answer on stdin.
+- [x] AC6: The ADR "Resume jobs skip git sync and reuse service-created sessions only" is written (next free number).
 
 ## Implementation notes
 - `src/jobs.js` `answerRequest(code, input, actor)`; `src/worker.js` resume branch; `src/admin.js` route with `csrfGuard`.
@@ -36,10 +36,10 @@ Implement `answerRequest()` and the resume path in the worker: answering an open
 - **E2E-4** (AC3): As an admin, I want to answer a request on a second service instance (copy of `DB_FILE`, different `WORKSPACE_ROOT`), so that the cwd mismatch returns 409 offering a fresh run, the request stays `open` and no job is created (the CLI itself would resume from any folder, [contract item 2](../../architecture/claude-cli-contract.md#item-2-resume-from-a-different-cwd-fails)).
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [tester] Every E2E scenario automated in `test/e2e.test.js` and passing against the real service (`npm run test:e2e`)
-- [ ] [developer] ADR written and linked from the feature spec (AC6)
-- [ ] [developer] README "Tests" section documents the E2E knob(s) `E2E_RESUME_EXPECT`
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria` — AC1–AC6 implemented · `npm test` · 2026-12-08
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — 414/414 passed · `npm test` · 2026-12-08
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — type-check and build passed · `npm run test:web`, `npm run build` · 2026-12-08
+- [x] [tester] Every E2E scenario automated in `test/e2e.test.js` and passing against the real service — 6/6 passed (E2E-1..4 + 2 gap tests) · `E2E=1 node --test --test-name-pattern="007" test/e2e.test.js` · 2026-12-08
+- [x] [developer] ADR written and linked from the feature spec (AC6) — [ADR-0002](../../adr/0002-resume-jobs-skip-git-sync.md), linked from the feature spec · 2026-12-08
+- [x] [developer] README "Tests" section documents the E2E knob(s) `E2E_RESUME_EXPECT` — `E2E_RESUME_EXPECT` added under "Tests" · `README.md` · 2026-12-08
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

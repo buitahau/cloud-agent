@@ -217,16 +217,18 @@ export function createRepoRegistry(opts) {
     if (!v.ok) throw new RepoMutationError(400, v.error);
     return v.token;
   };
-  /** Non-terminal jobs of a repo: queued vs pulling/running. @param {string} id */
+  /** Non-terminal jobs of a repo: queued vs pulling/running; queuedResume counts the queued resume jobs. @param {string} id */
   const activity = (id) => {
     let queued = 0;
     let running = 0;
+    let queuedResume = 0;
     for (const j of jobs.list()) {
       if (j.repo_id !== id || TERMINAL_STATUSES.has(j.status)) continue;
-      if (j.status === STATUS.QUEUED) queued++;
-      else running++;
+      if (j.status !== STATUS.QUEUED) { running++; continue; }
+      queued++;
+      if (j.resume_of) queuedResume++;
     }
-    return { queued, running };
+    return { queued, running, queuedResume };
   };
   /** @param {MutationContext} ctx @param {string} action @param {string} repoId @param {object} details  never secrets */
   const audit = (ctx, action, repoId, details) =>
@@ -377,7 +379,7 @@ export function createRepoRegistry(opts) {
     },
 
     /**
-     * Partial update. A URL change is refused (409) while a job of the repo is pulling/running; a different remote
+     * Partial update. A URL change is refused (409) while a job of the repo is pulling/running or a resume job is queued; a different remote
      * wipes the workspace after the commit. Moving to another https origin (or to https from ssh/local) needs
      * `token` in the same patch because the stored token is bound to the old origin; leaving https drops it.
      * @param {string} id
@@ -424,8 +426,11 @@ export function createRepoRegistry(opts) {
       if (urlChanged && next.kind === 'https' && (!hadToken || dropToken) && token === null) {
         throw new RepoMutationError(400, 'token is required: the stored token only works for the old host (or there is none)');
       }
-      if (urlChanged && activity(id).running > 0) {
-        throw new RepoMutationError(409, 'repo has a running job; wait for it to finish before changing the URL');
+      if (urlChanged) {
+        const a = activity(id);
+        if (a.running) throw new RepoMutationError(409, 'repo has a running job; wait for it to finish before changing the URL');
+        // A queued resume job continues the paused work in the clone and never syncs: a wipe would destroy it.
+        if (a.queuedResume) throw new RepoMutationError(409, 'repo has a queued resume job; wait for it to finish before changing the URL');
       }
       const enabled = 'enabled' in p ? p.enabled : cur.enabled;
       /** @type {Record<string, unknown>} */

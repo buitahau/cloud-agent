@@ -73,7 +73,8 @@ export const TRANSITIONS = Object.freeze({
  * @property {import('./stuckDetector.js').Attention|null} attention  set with the terminal status if a human is needed
  * @property {string|null}     session_id   claude session id, assigned at creation (null only for jobs persisted before it existed)
  * @property {string|null}     resume_of    id of the job whose session this one resumes; null for a new run
- * @property {number|null}     request_id   input request this job opened (set with its terminal status); null if none
+ * @property {number|null}     request_id   input request this job opened (set with its terminal status). A resume job
+ *           starts with the request it answers, and keeps it unless it opens a new one. null if none
  * @property {string|null}     actor        who created the job ("api" for the public API)
  * @property {number}          [enqueue_seq] internal; creation (= FIFO) order within this process, not persisted
  * @property {LogBuffer}       log          internal; exposed only as logs_tail

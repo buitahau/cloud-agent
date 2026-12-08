@@ -27,7 +27,7 @@ import { isValidRepoId, validateJobListQuery, MAX_LIST_LIMIT } from './lib/valid
 import { csrfGuard } from './lib/csrf.js';
 import { RepoMutationError } from './repoRegistry.js';
 import { abandonRequest } from './requestStore.js';
-import { submitJob } from './jobs.js';
+import { submitJob, answerRequest } from './jobs.js';
 
 /** Prompt size limit of POST /admin/api/repos/:id/run. */
 const MAX_ADMIN_PROMPT_BYTES = 8 * 1024;
@@ -217,8 +217,19 @@ export function createAdminRouter(deps) {
         res.json({ requests: requests.list({ state: q.state, repoId: q.repoId }) });
       });
 
+      const requestId = (req) => (/^[1-9]\d{0,15}$/.test(req.params.id) ? Number(req.params.id) : null);
+
+      api.post('/requests/:id/answer', (req, res) => {
+        const out = answerRequest({ store, worker, requests, repos, logger }, { id: requestId(req), body: req.body, ...ctx(req) });
+        if (!out.ok) {
+          res.status(out.status).json(out.body);
+          return;
+        }
+        res.status(202).json({ job_id: out.job.id });
+      });
+
       api.post('/requests/:id/abandon', (req, res) => {
-        const id = /^[1-9]\d{0,15}$/.test(req.params.id) ? Number(req.params.id) : null;
+        const id = requestId(req);
         if (id === null || !requests.get(id)) {
           res.status(404).json({ error: 'request not found' });
           return;

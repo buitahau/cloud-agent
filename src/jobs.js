@@ -1,8 +1,10 @@
 // src/jobs.js
-// The one way to create a job, shared by POST /<repo>/run-agent and POST /admin/api/repos/:id/run: validation, the
-// open-request guard, store.create + worker.enqueue, and the `job.create` audit row.
+// The only places that create a job. submitJob (POST /<repo>/run-agent and POST /admin/api/repos/:id/run): validation,
+// the open-request guard, store.create + worker.enqueue, and the `job.create` audit row. answerRequest
+// (POST /admin/api/requests/:id/answer): the resume job of an input request, audited `job.resume`.
 // The worker repeats the guard when it picks the job up (src/worker.js), because a request can open in between.
 
+import fs from 'node:fs';
 import { validateRunAgentBody } from './lib/validate.js';
 import { abandonRequest } from './requestStore.js';
 import { STATUS } from './jobStore.js';
@@ -11,6 +13,10 @@ import { STATUS } from './jobStore.js';
 export const waitsForAnswer = (requestId) => `project waits for an answer to #${requestId}`;
 
 const refuse = (status, error, extra = {}) => ({ ok: false, status, body: { error, ...extra } });
+
+/** Answer size limit of answerRequest(). */
+const MAX_ANSWER_BYTES = 8 * 1024;
+const NOT_OPEN = 'already answered or abandoned';
 
 /**
  * @param {Object} deps
@@ -71,4 +77,93 @@ export function submitJob(deps, { repo, body, ignoreBranch = false, actor, ip = 
     }
   }
   return { ok: true, job };
+}
+
+/**
+ * Answer an open input request: queue a job that resumes its session in the same folder, with the answer as prompt
+ * (docs/adr/0002). Fully synchronous on purpose: the dequeue guard (worker.js) relies on the resume job being created
+ * after every job already queued, and on no pump pass seeing the request `answered` before that job exists.
+ *
+ * @param {Object} deps
+ * @param {import('./jobStore.js').JobStore} deps.store
+ * @param {Pick<import('./worker.js').Worker, 'enqueue'>} deps.worker
+ * @param {import('./requestStore.js').RequestStore} deps.requests
+ * @param {Pick<import('./repoRegistry.js').RepoRegistry, 'get'>} deps.repos
+ * @param {{ info: Function, error: Function }} [deps.logger=console]
+ * @param {Object} input
+ * @param {number|null} input.id     request id
+ * @param {unknown} input.body       { text: string } or { option: n } (1-based index into the request's options)
+ * @param {string} input.actor
+ * @param {string|null} [input.ip]
+ * @throws {Error} if the answer cannot be stored or queued (logged; the resume job is failed)
+ * @returns {{ ok: true, job: import('./jobStore.js').Job } | { ok: false, status: number, body: { error: string, fallback?: 'fresh-run' } }}
+ */
+export function answerRequest(deps, { id, body, actor, ip = null }) {
+  const { store, worker, requests, repos } = deps;
+  const logger = deps.logger ?? console;
+  const request = id === null ? null : requests.get(id);
+  if (!request) return refuse(404, 'request not found');
+  if (request.state !== 'open') return refuse(409, NOT_OPEN);
+  const answer = parseAnswer(body, request.options);
+  if (!answer.ok) return refuse(400, answer.error);
+
+  const repo = repos.get(request.repo_id);
+  const freshRun = (error) => refuse(409, error, { fallback: 'fresh-run' });
+  if (!repo) return freshRun('project was deleted');
+  if (repo.config.enabled === false) return freshRun('project is disabled');
+  if (realpathOrNull(repo.workspaceDir) !== request.cwd) return freshRun('project workspace is not the folder this session ran in');
+
+  let job;
+  const failJob = (error) => {
+    if (job?.status === STATUS.QUEUED) store.transition(job.id, STATUS.FAILED, { error });
+  };
+  const details = { request: request.id };
+  try {
+    job = store.create({
+      prompt: answer.prompt,
+      branch: store.get(request.job_id)?.branch ?? repo.config.defaultBranch, // informational: a resume never syncs
+      repoId: request.repo_id,
+      actor,
+      sessionId: request.session_id,
+      resumeOf: request.job_id,
+      requestId: request.id,
+    });
+    details.job = job.id;
+    const answered = requests.tx(() => {
+      if (!requests.markAnswered(request.id, { actor, answerJobId: job.id })) return false;
+      requests.insertAudit({ actor, ip, action: 'job.resume', repoId: request.repo_id, details });
+      return true;
+    });
+    if (!answered) {
+      failJob('request no longer open');
+      return refuse(409, NOT_OPEN);
+    }
+    worker.enqueue(job.id);
+  } catch (err) {
+    logger.error(`[jobs] could not queue the answer to #${request.id}:`, err);
+    failJob('could not queue the job');
+    throw err; // the app's error handler answers 500
+  }
+  logger.info(`[audit] ${actor}${ip ? ` (${ip})` : ''} job.resume ${request.repo_id} ${JSON.stringify(details)}`);
+  return { ok: true, job };
+}
+
+/** @returns {{ ok: true, prompt: string } | { ok: false, error: string }} */
+function parseAnswer(body, options) {
+  const { text, option } = /** @type {Record<string, unknown>} */ (body ?? {});
+  const has = (v) => v !== undefined && v !== null; // form clients send unset fields as null
+  if (has(text) === has(option)) return { ok: false, error: 'send either "text" or "option"' };
+  if (has(option)) {
+    if (!Number.isInteger(option) || option < 1 || option > options.length) {
+      return { ok: false, error: options.length ? `option must be an integer between 1 and ${options.length}` : 'this request has no options' };
+    }
+    return { ok: true, prompt: options[option - 1] };
+  }
+  if (typeof text !== 'string' || text.trim() === '') return { ok: false, error: 'text must be a non-empty string' };
+  if (Buffer.byteLength(text) > MAX_ANSWER_BYTES) return { ok: false, error: `text exceeds ${MAX_ANSWER_BYTES} bytes` };
+  return { ok: true, prompt: text };
+}
+
+function realpathOrNull(dir) {
+  try { return fs.realpathSync(dir); } catch { return null; }
 }

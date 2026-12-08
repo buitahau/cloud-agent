@@ -240,6 +240,8 @@ export function createWorker(deps) {
  *     catch (e) { store.transition(id, 'failed', { error: e.message }); return }
  *     store.update(id, { commit })
  *     (if aborted during pulling -> 'failed' with error 'Service shutting down')
+ *  A resume job (job.resume_of) skips step 2: no git at all, it only logs "resume: workspace left as-is" and, for an
+ *  in-place project, runs gitSync.checkFolder() (a failure ends the job 'failed'). Its commit stays null.
  *  3. store.transition(id, 'running')
  *  4. out = await claudeRunner.run({ sessionId: job.session_id (resumeSessionId instead when job.resume_of is set),
  *                                   prompt: job.prompt, cwd: (sync's cwd, i.e. the realpath, for in-place) ?? workspaceDir, log: line => store.appendLog(id, line),
@@ -282,8 +284,17 @@ export async function processJob(deps, id, signal) {
     let commit;
     let cwd = workspaceDir;
     let dirtyBefore = null;
+    const resume = Boolean(job.resume_of);
+    const inPlace = gitSync.inPlace === true;
     try {
-      ({ commit, cwd = workspaceDir, dirty: dirtyBefore = null } = await gitSync.sync(job.branch, log, signal));
+      if (resume) {
+        // The session continues on the tree it left: syncing would destroy its uncommitted work (docs/adr/0002).
+        log('resume: workspace left as-is');
+        commit = null;
+        if (inPlace) cwd = gitSync.checkFolder();
+      } else {
+        ({ commit, cwd = workspaceDir, dirty: dirtyBefore = null } = await gitSync.sync(job.branch, log, signal));
+      }
     } catch (err) {
       const error = signal?.aborted ? 'Service shutting down' : (err?.name === 'GitSyncError'
         ? err.message
@@ -292,7 +303,6 @@ export async function processJob(deps, id, signal) {
       store.transition(id, STATUS.FAILED, { error });
       return;
     }
-    const inPlace = gitSync.inPlace === true;
     store.update(id, inPlace ? { commit, workspace: { in_place: true, dirty_before: dirtyBefore, dirty_after: null } } : { commit });
     if (signal?.aborted) {
       store.transition(id, STATUS.FAILED, { error: 'Service shutting down' });
@@ -303,12 +313,12 @@ export async function processJob(deps, id, signal) {
     const usedCwd = realpath(cwd); // resolved before the run: the agent could move or replace the folder
     let out;
     try {
-      const session = job.resume_of ? { resumeSessionId: job.session_id } : { sessionId: job.session_id };
+      const session = resume ? { resumeSessionId: job.session_id } : { sessionId: job.session_id };
       out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent, signal, ...session });
     } finally {
       if (inPlace) {
         let dirtyAfter = null;
-        try { dirtyAfter = await gitSync.dirtyCount(); } catch { /* unknown */ }
+        try { if (!resume) dirtyAfter = await gitSync.dirtyCount(); } catch { /* unknown */ }
         store.update(id, { workspace: { in_place: true, dirty_before: dirtyBefore, dirty_after: dirtyAfter } });
       }
     }
@@ -345,8 +355,13 @@ function realpath(dir) {
 /** @returns {number|null} the new request's id; null (logged) if it could not be stored, so the job still finishes */
 function recordRequest(requests, job, cwd, attention, logger) {
   try {
+    // A resume job's prompt is only the answer: a follow-up question keeps the original task's prompt.
+    let { prompt } = job;
+    if (job.resume_of) {
+      try { prompt = requests.get(job.request_id)?.prompt || prompt; } catch { /* best-effort: keep job.prompt */ }
+    }
     return requests.tx(() => requests.insert({
-      repoId: job.repo_id, jobId: job.id, sessionId: job.session_id, cwd, prompt: job.prompt, ...attention,
+      repoId: job.repo_id, jobId: job.id, sessionId: job.session_id, cwd, prompt, ...attention,
     }));
   } catch (err) {
     logger.error(`[worker] job ${job.id} could not store its input request:`, err);
