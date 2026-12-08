@@ -3,9 +3,12 @@
 `cloud-agent` is a small Node/Express service. A caller submits a prompt for one of the configured repos;
 the service pulls the latest commit of that repo into the repo's own workspace, runs `claude -p` headless
 inside it, and exposes the job's status, result and live progress over HTTP. An admin dashboard
-shows every repo's health and jobs, manages repos and starts runs.
+shows every repo's health and jobs, manages repos and starts runs. A run that cannot go on without a human
+decision leaves a durable **input request**; an admin answers it and the same Claude session resumes (see
+[Needs input and resume](#needs-input-and-resume)).
 
-Sequence diagrams: [diagram/sequence-diagram.md](diagram/sequence-diagram.md).
+Sequence diagrams: [diagram/sequence-diagram.md](diagram/sequence-diagram.md) and
+[needs-input and resume flow](../diagram/needs-input-resume-flow.md).
 
 Verified `claude` CLI behaviour (sessions, resume, flags): [claude-cli-contract.md](claude-cli-contract.md).
 
@@ -28,8 +31,15 @@ flowchart LR
         Proc["lib/processRunner.js<br/>spawn, timeout, kill group"]
     end
 
-    Server -->|create / get / query / subscribe| Store
-    Server -->|enqueue id| Worker
+    Server -->|get / query / subscribe| Store
+    Server -->|submitJob| Jobs["jobs.js<br/>submit, answer, fresh run,<br/>open-request guard"]
+    AdminR -->|"submitJob / answer / fresh run"| Jobs
+    Jobs -->|create| Store
+    Jobs -->|enqueue id| Worker
+    Jobs --> Requests[("requestStore.js<br/>input requests (SQLite)")]
+    AdminR -->|list / abandon| Requests
+    Worker -->|insert / guard| Requests
+    Worker --> Stuck["stuckDetector.js<br/>needs a human?"]
     AdminR -->|list / query / readLog| Store
     AdminR -->|status| Registry
     Store -->|onPersist snapshot| Persist
@@ -72,7 +82,7 @@ flowchart LR
 | Clone (`createGitSync`) | `source_path` is null | clone/fetch, `checkout -f -B`, `reset --hard`, `clean -fdx` of `origin/<branch>` | `WORKSPACE_ROOT/<id>` |
 | In place (`createNoSync`) | `source_path` set | none: read-only `rev-parse` + `status --porcelain`; folder realpath must equal the stored path, be inside `EXISTING_SOURCE_ROOTS` and be a directory, else the job fails in `pulling` | the realpath |
 
-In-place jobs carry `workspace: {in_place, dirty_before, dirty_after}` (porcelain line counts, read before claude starts and again after it ends, whatever the outcome). `branch` overrides are rejected at the API. Repo status for in-place projects adds `git: {branch, head, dirty}|null` from a per-project cache in `repoRegistry` (30 s TTL, stale-while-revalidate with a single-flight background refresh; `gitInfo(id)` exposes the cached value to other consumers; the worker force-refreshes it after each in-place job; removing a project or changing its path drops the entry). The wipe guard lives in the single `wipe` helper of `repoRegistry`: it deletes only when the realpath is strictly inside the realpath of `WORKSPACE_ROOT` (otherwise it logs a refusal), so removing an in-place project keeps its folder (audit `workspace: 'kept (external)'`). The mode is immutable after create (400), `sourcePath` can change only while no job is queued or running and no input request is open (409), and `setToken` returns 400 for in-place projects.
+In-place jobs carry `workspace: {in_place, dirty_before, dirty_after}` (porcelain line counts, read before claude starts and again after it ends, whatever the outcome; both are null for resume jobs). `branch` overrides are rejected at the API. Repo status for in-place projects adds `git: {branch, head, dirty}|null` from a per-project cache in `repoRegistry` (30 s TTL, stale-while-revalidate with a single-flight background refresh; `gitInfo(id)` exposes the cached value to other consumers; the worker force-refreshes it after each in-place job; removing a project or changing its path drops the entry). The wipe guard lives in the single `wipe` helper of `repoRegistry`: it deletes only when the realpath is strictly inside the realpath of `WORKSPACE_ROOT` (otherwise it logs a refusal), so removing an in-place project keeps its folder (audit `workspace: 'kept (external)'`). The mode is immutable after create (400), `sourcePath` can change only while no job is queued or running and no input request is open (409), and `setToken` returns 400 for in-place projects.
 
 ## Job lifecycle
 
@@ -81,7 +91,7 @@ stateDiagram-v2
     [*] --> queued: POST /<repo>/run-agent
     queued --> pulling: worker picks the job (its repo is free)
     queued --> failed: shutdown / restart before start / unknown or disabled repo / project waits for an answer
-    pulling --> running: git sync ok
+    pulling --> running: git sync ok / resume (no sync)
     pulling --> failed: git error / shutdown
     running --> succeeded: claude exit 0, is_error=false
     running --> failed: claude error / unparseable / aborted
@@ -104,16 +114,33 @@ terminal `result` event. Jobs that were not finished when the process died are l
    `MAX_CONCURRENT_JOBS`. A job behind a busy repo keeps its place; other repos' jobs go ahead of it.
 3. **Pull.** The job moves to `pulling`. The repo's `gitSync` clones on first use (otherwise checks that the
    workspace's `origin` is this repo), then fetches `origin/<branch>` and does checkout / reset / clean so
-   every run starts from a pristine tree.
+   every new run on a clone project starts from a pristine tree. Resume jobs skip the sync (`commit` stays null).
 4. **Run.** The job moves to `running`. `claudeRunner` spawns `claude -p` with the prompt on stdin and
-   `cwd = workspaces/<repo>`, so the repo's own `.claude/` agents, skills and commands apply.
+   `cwd = workspaces/<repo>` (the source folder for an in-place project), so the repo's own `.claude/` agents,
+   skills and commands apply.
 5. **Stream.** Each stdout line of the stream-json output becomes a live event
    (`init`, `thinking`, `assistant_text`, `tool_use`, `tool_result`) appended to the job's event ring;
    git/stderr lines become `log` events.
-6. **Finish.** The final `result` line decides the outcome (`succeeded` / `failed` / `timeout`). The
+6. **Finish.** The final `result` line decides the outcome (`succeeded` / `failed` / `timeout`). If the run needs
+   a human, `attention` is set and an input request is stored first. The
    store emits the terminal `result` event and SSE streams close.
 7. **Observe.** Clients either poll `GET /<repo>/run-agent/:id` (status, result, `logs_tail`) or subscribe to
    `GET /<repo>/run-agent/:id/events` for live progress. Admins use the dashboard.
+
+## Needs input and resume
+
+- **Detection:** every new run gets the protocol of `src/protocol.js`. `detectAttention()` takes the first match of:
+  `NEEDS_INPUT:` marker (`asked`), `max_turns`, `timeout`, `failed` after claude reported a session.
+- **Requests:** one open request per project in SQLite (`input_requests`), so it survives restarts and job eviction.
+  `open` becomes `answered`, `abandoned` or `superseded`. `asked` / `max_turns` are **blocking**; `failed` /
+  `timeout` are **advisory** and are abandoned by `system` when the next new run starts.
+- **Guards:** a blocking request refuses new runs (409, or `force`) at submit and again at dequeue; a job queued
+  ahead of an unfinished answer job is also refused. Any open request refuses a repo URL/path change and a delete.
+- **Resume:** the answer is a normal queued job that skips git sync and runs `claude --resume <session_id>` in the
+  folder the session ran in ([ADR-0002](../adr/0002-resume-jobs-skip-git-sync.md)). A fresh run with context is the
+  fallback: a new session after a normal sync.
+- **Persistence:** requests are in `DB_FILE`; job history needs `JOBS_FILE`; Claude sessions live in the Claude config
+  directory (`$HOME/.claude`, the `claude-home` volume in Docker). Resume needs the session file.
 
 ## Live progress (SSE)
 
@@ -162,14 +189,14 @@ flowchart LR
 | Decision | Reason |
 |---|---|
 | One clone per repo, one job per repo at a time | Two jobs in the same folder would interfere. Different repos are independent, so they may run in parallel (`MAX_CONCURRENT_JOBS`, default 1). Parallel jobs on the same repo would need a worktree per job (future work). |
-| Repos come from a file, not an API | Repo URLs stay operator input (git URLs like `ext::` can run commands), secrets never travel over HTTP, and no repo can disappear while a job runs on it. |
-| A credential per repo, no shared fallback | A shared token would be sent to every repo's host. Tokens are referenced by env-var name and scoped to the repo's own origin; `GIT_ALLOW_PROTOCOL=https:ssh:file`. |
+| Repos live in SQLite, managed by the admin API | Only the admin can add a repo, URLs are validated (git URLs like `ext::` can run commands), tokens are write-only, and a repo can't be deleted while it has jobs or an open input request. |
+| A credential per repo, no shared fallback | A shared token would be sent to every repo's host. Tokens are stored encrypted (AES-256-GCM) and scoped to the repo's own origin; `GIT_ALLOW_PROTOCOL=https:ssh:file`. |
 | Repo in the URL path | Every request says which repo it targets; a job is only visible under its own repo. |
 | Basic auth for the dashboard | Separate secret from `API_KEY`; the browser prompts and resends it (also for `EventSource`), so no login page or sessions. |
 | `claude` runs in its own process group | A timeout or shutdown kills the whole tree (bash tools, test runners, subagents). |
 | Subscription login, not API key | `ANTHROPIC_API_KEY` / OAuth env vars are stripped from the child env so the machine login is always used. |
 | Prompt on stdin | Avoids argv limits and prompts starting with `-` being parsed as flags. |
-| JSONL job file, no database | No dependency, works on Node 18; filtering happens in memory (fine for thousands of jobs). Live events are not persisted. |
+| JSONL job file; SQLite for repos and input requests | Job history is append-only and filtered in memory (fine for thousands of jobs); what must be transactional and durable is in `node:sqlite`. Live events are not persisted. |
 | Result taken from the stream | The `result` line is captured while streaming, so the 10 MB capture cap can't lose it. |
 
 ## Configuration

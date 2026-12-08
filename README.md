@@ -3,6 +3,8 @@
 PoC HTTP service: `POST /<repo>/run-agent` with a prompt → the service pulls the latest commit of the
 chosen branch of that repo and runs `claude -p` (headless, on a Claude subscription) inside it,
 so the repo's own `.claude/` agents, skills and commands apply. Poll `GET /<repo>/run-agent/{id}` for the result.
+A run that needs a human decision records an input request that an admin answers to resume the same session
+(see [Answering a request](#answering-a-request)).
 Several repos can be configured; an admin dashboard at `/admin/` shows each repo's status and jobs, and its JSON API
 adds, edits and removes repos.
 
@@ -85,7 +87,7 @@ ignores them. Any other variable holding a stored repo token gets a warning and 
   writable by the service user (uid 1000 in the image). Jobs never run `fetch`, `checkout`, `reset` or `clean` there:
   the sync only reads the branch, short HEAD and `git status --porcelain`; `branch` on `POST /<repo>/run-agent` is
   rejected with 400. Each job records `workspace: {in_place, dirty_before, dirty_after}` (uncommitted file counts,
-  `null` when unknown). If git refuses the folder ("dubious ownership"), the job still runs with `commit: null`; fix
+  `null` when unknown, and for resume jobs). If git refuses the folder ("dubious ownership"), the job still runs with `commit: null`; fix
   it with `git config --global --add safe.directory <folder>` as the service user.
 - Stored repos are re-checked at every startup: an invalid one (e.g. a local repo without `ALLOW_LOCAL_REPOS`) stops
   the service; a missing ssh key file or a missing https token only warns (that repo's jobs fail).
@@ -192,7 +194,7 @@ attached when the container starts:
 |---|---|---|---|
 | `docker-compose.yml` | deploy dir (`/opt/cloud-agent`) | — | CI, on every deploy |
 | `.env` (secrets, incl. `MASTER_KEY`) | deploy dir | env vars | **you**, once |
-| Claude login | volume `claude-home` | `/home/node` | **you**, once (`/login`) |
+| Claude login and sessions (needed to resume) | volume `claude-home` | `/home/node` | **you**, once (`/login`) |
 | repo clones | volume `workspaces` | `/app/workspaces` | the app |
 | job history (`jobs.jsonl`) | volume `data` | `/app/data/jobs.jsonl` | the app |
 | repos + encrypted tokens (`cloud-agent.db`) | volume `data` | `/app/data/cloud-agent.db` | the app |
@@ -350,13 +352,14 @@ Run these in `/opt/cloud-agent` on the VPS:
 | Roll back | `IMAGE=ghcr.io/<owner>/cloud-agent:<old-sha> docker compose up -d` (the next CI deploy replaces it) |
 | Claude login expired | repeat the `docker compose run --rm cloud-agent claude` → `/login` step, then restart |
 | Look at job history | `docker compose exec cloud-agent tail -n 5 /app/data/jobs.jsonl` |
-| Reset a broken clone | `docker compose exec cloud-agent rm -rf /app/workspaces/<id>` (re-cloned by the next job) |
+| Reset a broken clone | `docker compose exec cloud-agent rm -rf /app/workspaces/<id>` (re-cloned by the next job). First answer or abandon an open input request: its uncommitted work is in this folder |
 
 `docker compose down` keeps the volumes. `docker compose down -v` **deletes** them, including the Claude login, the
 job history and the clones.
 
 Notes:
-- A deploy or restart stops the service, so jobs that are running at that moment are marked failed.
+- A deploy or restart stops the service, so jobs that are running at that moment are marked failed. Input requests
+  survive; an answer whose job had not reached claude can be redone with `fresh-run` (admin API).
 - Claude jobs run *inside the container*. Add any toolchain the target repos need (browsers for e2e tests, python,
   ...) to the `Dockerfile`.
 - To test the image locally: `docker compose build && docker compose up` (uses the `.env` in the repo root).
@@ -582,6 +585,18 @@ npm run test:e2e    # = E2E=1 node --test test/e2e.test.js
                     # Starts the real service with the project's .env and the REAL claude CLI (uses subscription)
                     # against a copy of your DB_FILE (decrypted with MASTER_KEY from .env); add the target repo first.
 ```
+
+The dashboard has browser suites that `npm run test:e2e` does not run. Each starts its own service on temporary
+folders (not your `.env` or database) and drives headless Chrome (`CHROME_BIN`, default `/usr/bin/google-chrome`).
+They need `npm run build` and a real claude login:
+
+```bash
+E2E=1 node --test test/e2e-attention-reply.test.js      # job page: question, reply, abandon, resume links
+E2E=1 node --test test/e2e-repo-run-modal.test.js       # repo page: Run modal and Force
+E2E=1 node --test test/e2e-in-place-dashboard.test.js   # in-place projects
+```
+
+Their extra knobs (ports, prompts, `E2E_ARTIFACTS` for screenshots) are listed at the top of each file.
 
 E2E knobs (env): `E2E_REPO=<id>` (default: the first repo in the database), `E2E_BRANCHES=main,dev`,
 `E2E_MARKER_CONTENT=<text>` (T5: push `MARKER.txt` with that content to the repo's `defaultBranch` first), `E2E_T7_EXPECT=<regex>`, `E2E_T8_PROMPT=<prompt that triggers a repo skill/command>`

@@ -4,6 +4,10 @@ Used by [agent-resume-needs-input](../features/agent-resume-needs-input.md) and 
 
 ## Sequence
 
+Shipped by agent-resume-needs-input: everything except the **Notifier** and the chat user / chat core, which belong to
+orchestrator-chat (not built yet; the job store only offers the `onTransition` hook). Today the admin sees requests in
+the dashboard and the admin API.
+
 ```mermaid
 sequenceDiagram
     participant U as Admin / chat user

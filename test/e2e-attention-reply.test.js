@@ -15,6 +15,7 @@
 //   E2E_TIMEOUT_SECONDS=20                   JOB_TIMEOUT_SECONDS of instance B (E2E-4)
 //   E2E_TIMEOUT_PROMPT=...                   prompt that edits the tree then sleeps past the timeout (E2E-4)
 //   E2E_JOB_WAIT_SECONDS=300                 max wait for each job to finish
+//   E2E_RESUME_EXPECT=blue                   regex the resume job's result must match after the option-2 click (E2E-1)
 //   E2E_ARTIFACTS=<dir>                      where failure screenshots are written (default: a temp dir, kept)
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,6 +37,7 @@ const ASKED_PROMPT = process.env.E2E_NEEDS_INPUT_PROMPT
 const TIMEOUT_PROMPT = process.env.E2E_TIMEOUT_PROMPT
   || 'Create the file e2e-timeout.txt with the text x, then run the shell command "sleep 600".';
 const JOB_WAIT_MS = Number(process.env.E2E_JOB_WAIT_SECONDS || 300) * 1000;
+const RESUME_EXPECT = new RegExp(process.env.E2E_RESUME_EXPECT || 'blue', 'i');
 const API_KEY = 'e2e-api-key-0123';
 const ADMIN_USER = 'admin';
 const ADMIN_PASS = 'e2e-admin-password-0123';
@@ -305,6 +307,7 @@ describe('job page attention panel in headless Chrome (agent-resume-needs-input 
     projects.e2 = makeProject('proj-e2');
     projects.e3 = makeProject('proj-e3');
     projects.e4 = makeProject('proj-e4');
+    projects.e5 = makeProject('proj-e5');
     base = await startService({ port: PORT, name: 'instance-asked' });
     timeoutBase = await startService({ port: TIMEOUT_PORT, name: 'instance-timeout', jobTimeoutSeconds: TIMEOUT_SECONDS });
     await launchChrome();
@@ -319,7 +322,7 @@ describe('job page attention panel in headless Chrome (agent-resume-needs-input 
     console.log(`E2E artifacts: ${artifacts}`);
   });
 
-  test('E2E-1 / AC1, AC2, AC5: admin opens an asked job, picks an option, confirms, and lands on the resume job showing "Resumed from"',
+  test('E2E-1 / AC1, AC2, AC5: admin opens an asked job, picks option 2, confirms, and lands on the resume job showing "Resumed from"; the resume keeps the session and its result matches E2E_RESUME_EXPECT',
     { timeout: JOB_WAIT_MS * 2 + 120000 }, withShot('E2E-1', async () => {
       const id = 'att-e1';
       await createInPlace(base, id, projects.e1);
@@ -327,7 +330,8 @@ describe('job page attention panel in headless Chrome (agent-resume-needs-input 
       const req = job.input_request;
       assert.equal(req.state, 'open', JSON.stringify(req));
       assert.equal(req.reason, 'asked', JSON.stringify(req));
-      assert.ok(req.options.length >= 1, 'the asked job needs options for this scenario');
+      assert.ok(req.options.length >= 2, 'the asked job needs two options: option 2 is picked in this scenario');
+      const picked = req.options[1];
 
       await page.goto(`${base}/admin/jobs/${jobId}`);
       await until(() => exists(page, PANEL), { what: 'attention panel' });
@@ -341,9 +345,9 @@ describe('job page attention panel in headless Chrome (agent-resume-needs-input 
       assert.deepEqual([...actions].sort(), ['Abandon', 'Fresh run with context', 'Send'], `actions: ${actions}`);
 
       // AC2: the confirmation shows the exact project and text before anything is sent.
-      await clickIn(page, OPTIONS_GROUP, req.options[0]);
+      await clickIn(page, OPTIONS_GROUP, picked);
       await until(() => exists(page, '[data-testid="send-confirm"]'), { what: 'send confirmation' });
-      assert.equal(await textOf(page, '[data-testid="send-confirm-text"]'), req.options[0]);
+      assert.equal(await textOf(page, '[data-testid="send-confirm-text"]'), picked);
       assert.ok((await bodyText(page)).includes(req.repo_id), 'confirmation must name the project');
       await clickIn(page, MODAL, 'Send');
 
@@ -357,6 +361,18 @@ describe('job page attention panel in headless Chrome (agent-resume-needs-input 
       await until(() => exists(page, '[data-testid="answer-job-link"]'), { what: 'answer link in the panel' });
       await until(() => exists(page, '[data-testid="resumed-by"]'), { what: '"Resumed by" link on the original job' });
       assert.match(await textOf(page, '[data-testid="resumed-by"]'), /^Resumed by #/);
+
+      // Resume job: same session as the asking job, finished, result matches the expectation (checked by pattern, not wording).
+      const resumeJob = await until(async () => {
+        const j = (await api(base, 'GET', `/admin/api/jobs/${resumeId}`)).body;
+        return ['succeeded', 'failed', 'timeout'].includes(j.status) ? j : null;
+      }, { timeout: JOB_WAIT_MS, what: `resume job ${resumeId} to finish` });
+      assert.equal(resumeJob.status, 'succeeded', `status=${resumeJob.status} error=${resumeJob.error}`);
+      assert.equal(resumeJob.resume_of, jobId, 'resume_of must point at the asking job');
+      assert.equal(resumeJob.session_id, job.session_id, 'the resume job must inherit the session id');
+      if (resumeJob.claude) assert.equal(resumeJob.claude.session_id, job.session_id, 'claude resumed another session');
+      assert.match(resumeJob.result ?? '', RESUME_EXPECT, `result: ${resumeJob.result}`);
+      assert.equal(resumeJob.prompt, picked, 'option 2 must be the resume prompt');
 
       await page.goto(`${base}/admin/jobs/${resumeId}`);
       const from = await until(() => textOf(page, '[data-testid="resumed-from"]'), { what: '"Resumed from" link on the resume job' });
@@ -437,6 +453,48 @@ describe('job page attention panel in headless Chrome (agent-resume-needs-input 
       // No reply text yet: the fresh-run and reply buttons stay disabled, so nothing can be sent by accident.
       const disabled = await page.eval(`(() => { const b = document.querySelector('[data-testid="fresh-run"]'); return b ? b.disabled : null; })()`);
       assert.equal(disabled, true, 'Fresh run with context must be disabled while the reply is empty');
+    }));
+
+  test('E2E-5 / AC13: on a timed-out job the admin types a reply, picks "Fresh run with context" and confirms; the new job is not a resume, carries the original prompt, the reason and the reply',
+    { timeout: JOB_WAIT_MS * 2 + 120000 }, withShot('E2E-5', async () => {
+      const id = 'att-e5';
+      const reply = 'Use blue.';
+      await createInPlace(timeoutBase, id, projects.e5);
+      const { id: jobId, job } = await askJob(timeoutBase, id, TIMEOUT_PROMPT);
+      assert.equal(job.status, 'timeout', `expected the job to time out, got ${job.status}: ${job.error ?? ''}`);
+      const req = job.input_request;
+      assert.equal(req.reason, 'timeout', JSON.stringify(req));
+
+      await page.goto(`${timeoutBase}/admin/jobs/${jobId}`);
+      await until(() => exists(page, PANEL), { what: 'attention panel' });
+      await typeIn(page, '#attention-reply', reply);
+      await clickIn(page, PANEL, 'Fresh run with context');
+      await until(() => exists(page, MODAL), { what: 'fresh-run confirmation' });
+      // A fresh run's confirmation shows the composed prompt that will be sent: original prompt, reason, then the reply.
+      const sent = await textOf(page, '[data-testid="send-confirm-text"]');
+      assert.ok(sent.endsWith(`Answer: ${reply}`) && sent.includes('The previous run stopped with: timeout'), `confirmation text: ${JSON.stringify(sent)}`);
+      await clickIn(page, MODAL, 'Start fresh run');
+
+      // The request is answered by the fresh run; the panel links to it.
+      const answered = await until(async () => {
+        const r = (await api(timeoutBase, 'GET', `/admin/api/jobs/${jobId}`)).body.input_request;
+        return r?.state === 'answered' && r.answer_job_id ? r : null;
+      }, { what: 'the timed-out request to be answered by a fresh run' });
+      assert.equal(answered.answered_by, ADMIN_USER);
+      await until(() => exists(page, '[data-testid="answer-job-link"]'), { what: 'link to the fresh run' });
+      assert.match(await textOf(page, '[data-testid="answer-job-link"]'), /Open the fresh run #/);
+
+      // The fresh run: new session, not a resume, prompt = original prompt, then the reason, then the reply.
+      const fresh = await until(async () => {
+        const j = (await api(timeoutBase, 'GET', `/admin/api/jobs/${answered.answer_job_id}`)).body;
+        return ['succeeded', 'failed', 'timeout'].includes(j.status) ? j : null;
+      }, { timeout: JOB_WAIT_MS, what: 'the fresh run to finish' });
+      assert.equal(fresh.fresh_run_of, req.id, 'fresh_run_of must point at the timed-out request');
+      assert.equal(fresh.resume_of, null, 'a fresh run is not a resume');
+      assert.notEqual(fresh.session_id, job.session_id, 'a fresh run starts a new session');
+      assert.ok(fresh.prompt.startsWith(job.prompt), `the original prompt must lead the fresh prompt: ${JSON.stringify(fresh.prompt)}`);
+      assert.ok(fresh.prompt.includes('The previous run stopped with: timeout'), JSON.stringify(fresh.prompt));
+      assert.ok(fresh.prompt.endsWith(`Answer: ${reply}`), JSON.stringify(fresh.prompt));
     }));
 
   test('AC2 (gap, not in the E2E scenarios): the confirmation of a free-text reply can be cancelled without sending anything',
