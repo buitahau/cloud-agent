@@ -213,7 +213,6 @@ test('migration 2 adds source_path + partial unique index and keeps every repo_s
   const ring = createKeyRing(Buffer.alloc(32, 7));
   const db = openDb(':memory:');
   try {
-    assert.equal(SCHEMA_VERSION, 2);
     migrate(db, MIGRATIONS.slice(0, 1));
     assert.equal(getSchemaVersion(db), 1);
     assert.ok(!db.prepare('PRAGMA table_info(repos)').all().some((c) => c.name === 'source_path'));
@@ -224,7 +223,7 @@ test('migration 2 adds source_path + partial unique index and keeps every repo_s
       db.prepare('INSERT INTO repo_secrets (repo_id,name,alg,key_id,iv,ciphertext,tag,hint,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
         .run(id, 'token', e.alg, e.key_id, e.iv, e.ciphertext, e.tag, e.hint, 't');
     }
-    assert.deepEqual(migrate(db), { from: 1, to: 2 });
+    assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 2)), { from: 1, to: 2 });
     assert.ok(db.prepare('PRAGMA table_info(repos)').all().some((c) => c.name === 'source_path'));
     const idx = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='repos_source_path'").get();
     assert.match(idx.sql, /UNIQUE/i);
@@ -235,5 +234,39 @@ test('migration 2 adds source_path + partial unique index and keeps every repo_s
     assert.equal(store.getToken('two'), 'ghp_token_two_1234567890');
     assert.deepEqual(store.verifySecrets(), []);
     assert.equal(store.get('one').sourcePath, null);
+  } finally { closeDb(db); }
+});
+
+test('migration 3 (005 AC1) creates input_requests with CHECKs + one-open index and keeps repo_secrets', async () => {
+  const { createKeyRing } = await import('../src/secrets.js');
+  const { createRepoStore } = await import('../src/repoStore.js');
+  const db = openDb(':memory:');
+  try {
+    assert.equal(SCHEMA_VERSION, 3);
+    migrate(db, MIGRATIONS.slice(0, 2));
+    const store = createRepoStore({ db, keyRing: createKeyRing(Buffer.alloc(32, 7)) });
+    store.insertRepo({ id: 'one', url: 'https://github.com/o/one.git', kind: 'https', defaultBranch: 'main' });
+    store.setToken('one', 'ghp_token_one_1234567890');
+
+    assert.deepEqual(migrate(db), { from: 2, to: 3 });
+    assert.equal(store.getToken('one'), 'ghp_token_one_1234567890');
+    assert.deepEqual(store.verifySecrets(), []);
+    assert.deepEqual(db.prepare('PRAGMA table_info(input_requests)').all().map((c) => c.name), [
+      'id', 'repo_id', 'job_id', 'session_id', 'cwd', 'prompt', 'reason', 'question', 'options', 'state',
+      'answered_by', 'answer_job_id', 'created_at', 'updated_at',
+    ]);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_list(input_requests)').all(), []);
+    const idx = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'input_requests_open'").get();
+    assert.match(idx.sql, /UNIQUE INDEX .*\(repo_id\) WHERE state = 'open'/);
+
+    const ins = db.prepare(`INSERT INTO input_requests (repo_id,job_id,session_id,cwd,prompt,reason,question,state,created_at,updated_at)
+      VALUES (?,'j','s','/w','p',?,'',?,'t','t')`);
+    assert.throws(() => ins.run('one', 'other', 'open'), /CHECK constraint failed/);
+    assert.throws(() => ins.run('one', 'asked', 'closed'), /CHECK constraint failed/);
+    ins.run('one', 'asked', 'open');
+    assert.throws(() => ins.run('one', 'failed', 'open'), /UNIQUE constraint failed/);
+    ins.run('one', 'failed', 'abandoned');
+    ins.run('two', 'asked', 'open');
+    assert.equal(db.prepare('SELECT options FROM input_requests WHERE id = 1').get().options, '[]');
   } finally { closeDb(db); }
 });

@@ -17,6 +17,7 @@ import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
 import { createRepoStore } from '../src/repoStore.js';
+import { createRequestStore } from '../src/requestStore.js';
 
 const KEY = 'test-key';
 const silent = { info() {}, warn() {}, error() {} };
@@ -859,4 +860,92 @@ test('in-place project: any branch -> 400 and no job queued; no branch -> 202 (A
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
   }
+});
+
+// ---- input requests (task 005 AC3-AC5) ----------------------------------------------------------------------
+
+async function withRequestsAdmin(file, fn) {
+  const db = openDb(file);
+  migrate(db);
+  const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
+  const store = createJobStore(); // fresh and unpersisted, as after a restart without JOBS_FILE
+  const worker = { enqueue() {}, stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0, poke() {} };
+  const registry = repos();
+  const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, requests, logger: silent, publicDir: ADMIN_FIXTURE });
+  const app = createApp({ config: { apiKey: KEY }, store, worker, repos: registry, logger: silent, adminRouter });
+  const server = await startServer(app, 0, '127.0.0.1');
+  try {
+    await fn({ base: `http://127.0.0.1:${server.address().port}`, requests, repoStore });
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    closeDb(db);
+  }
+}
+const addRequest = (requests, over) => requests.tx(() => requests.insert({
+  repoId: 'web', jobId: 'job_1', sessionId: 's', cwd: '/ws', prompt: 'p', reason: 'asked', question: 'Q?', options: ['a', 'b'], ...over,
+}));
+
+test('admin requests: list open|all, repoId filter, newest first, all fields; auth and validation', async () => {
+  await withRequestsAdmin(':memory:', async ({ base, requests }) => {
+    const old = addRequest(requests);
+    const web = addRequest(requests, { jobId: 'job_2' }); // supersedes `old`
+    const api = addRequest(requests, { repoId: 'api', jobId: 'job_3', reason: 'failed', question: null, options: [] });
+    const list = async (qs) => (await (await get(base, `/admin/api/requests${qs}`, AUTH)).json()).requests;
+
+    const open = await list('?state=open');
+    assert.deepEqual(open.map((r) => r.id), [api, web]);
+    assert.deepEqual(await list(''), open);
+    const { created_at, updated_at, ...rest } = open[1];
+    assert.ok(Date.parse(created_at) && Date.parse(updated_at));
+    assert.deepEqual(
+      [rest.code, rest.repo_id, rest.reason, rest.blocking, rest.question, rest.options, rest.state, rest.job_id],
+      [`#${web}`, 'web', 'asked', true, 'Q?', ['a', 'b'], 'open', 'job_2'],
+    );
+    assert.equal(open[0].blocking, false);
+    assert.deepEqual((await list('?state=all')).map((r) => r.id), [api, web, old]);
+    assert.deepEqual((await list('?state=all&repoId=web')).map((r) => r.id), [web, old]);
+    assert.deepEqual((await list('?state=open&repoId=api')).map((r) => r.id), [api]);
+
+    assert.equal((await get(base, '/admin/api/requests', {})).status, 401);
+    assert.equal((await get(base, '/admin/api/requests?state=nope', AUTH)).status, 400);
+    assert.equal((await get(base, '/admin/api/requests?repoId=Bad_Id', AUTH)).status, 400);
+  });
+});
+
+test('admin requests: abandon needs auth + CSRF, is audited, 409 when not open, 404 when unknown', async () => {
+  await withRequestsAdmin(':memory:', async ({ base, requests, repoStore }) => {
+    const id = addRequest(requests);
+    const p = `/admin/api/requests/${id}/abandon`;
+    assert.equal((await send(base, 'POST', p, {}, W)).status, 401);
+    assert.equal((await send(base, 'POST', p, {}, { ...AUTH, 'content-type': 'application/json' })).status, 403);
+    assert.equal(requests.get(id).state, 'open');
+
+    const res = await send(base, 'POST', p, {});
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual([body.state, body.answered_by], ['abandoned', 'ops']);
+    const [entry] = repoStore.listAudit().entries;
+    assert.deepEqual([entry.action, entry.actor, entry.repo_id, entry.details], ['request.abandon', 'ops', 'web', { request: id }]);
+
+    const again = await send(base, 'POST', p, {});
+    assert.equal(again.status, 409);
+    assert.deepEqual(await again.json(), { error: `request #${id} is not open` });
+    assert.equal(repoStore.listAudit().entries.length, 1);
+    for (const bad of ['999', 'abc', '0']) {
+      assert.equal((await send(base, 'POST', `/admin/api/requests/${bad}/abandon`, {})).status, 404, bad);
+    }
+  });
+});
+
+test('admin requests: after a restart (new database handle, empty job store) the open request is still listed', async () => {
+  const file = path.join(wtmp, 'restart.db');
+  let id;
+  await withRequestsAdmin(file, async ({ requests }) => { id = addRequest(requests); });
+  await withRequestsAdmin(file, async ({ base }) => {
+    assert.equal((await get(base, '/admin/api/jobs/job_1', AUTH)).status, 404);
+    const { requests } = await (await get(base, '/admin/api/requests?state=open', AUTH)).json();
+    assert.deepEqual(requests.map((r) => [r.id, r.job_id, r.question]), [[id, 'job_1', 'Q?']]);
+  });
 });

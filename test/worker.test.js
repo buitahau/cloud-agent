@@ -20,6 +20,7 @@ import { createRepoStore } from '../src/repoStore.js';
 import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
+import { createRequestStore } from '../src/requestStore.js';
 
 const silent = { info() {}, warn() {}, error() {} };
 const tick = () => new Promise((r) => setImmediate(r));
@@ -776,4 +777,115 @@ test('attention: set from the runner output; a job that asked still succeeds', a
   const spawnFailed = await run('hello', noSpawn);
   assert.equal(spawnFailed.status, 'failed');
   assert.equal(spawnFailed.attention, null);
+});
+
+// ---- input requests (task 005 AC2) ----
+
+function withRequests(fn) {
+  const db = openDb(':memory:');
+  migrate(db);
+  const requests = createRequestStore({ db });
+  return Promise.resolve(fn(requests)).finally(() => closeDb(db));
+}
+
+const askOutcome = (sessionId) => {
+  const out = okOutcome('Stuck.\nNEEDS_INPUT: Use Postgres 16?\nOPTIONS: yes | no');
+  return { ...out, meta: { ...out.meta, session_id: sessionId } };
+};
+
+test('a job with attention stores an open request and gets request_id before processJob resolves', async () => {
+  await withRequests(async (requests) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'req-'));
+    try {
+      const real = path.join(fs.realpathSync(dir), 'real');
+      fs.mkdirSync(real);
+      const link = path.join(dir, 'link');
+      fs.symlinkSync(real, link);
+      const persisted = [];
+      const store = createJobStore({ onPersist: (s) => persisted.push(s) });
+      const deps = {
+        store, requests, logger: silent, workspaceDir: link,
+        gitSync: { sync: async () => ({ commit: 'c' }) },
+        claudeRunner: { run: async ({ sessionId }) => askOutcome(sessionId) },
+      };
+      const job = store.create({ prompt: 'migrate the db', branch: 'main', repoId: 'web' });
+      await processJob(deps, job.id);
+      const [r] = requests.listOpen();
+      assert.deepEqual(
+        [r.repo_id, r.job_id, r.session_id, r.cwd, r.prompt, r.reason, r.question, r.options],
+        ['web', job.id, job.session_id, real, 'migrate the db', 'asked', 'Use Postgres 16?', ['yes', 'no']],
+      );
+      assert.equal(job.request_id, r.id);
+      assert.equal(persisted.at(-1).request_id, r.id);
+
+      const second = store.create({ prompt: 'again', branch: 'main', repoId: 'web' });
+      await processJob(deps, second.id);
+      assert.equal(requests.get(r.id).state, 'superseded');
+      assert.deepEqual(requests.listOpen().map((x) => x.job_id), [second.id]);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+test('the request exists before the worker starts the next job of the project', async () => {
+  await withRequests(async (requests) => {
+    const store = createJobStore();
+    const seen = [];
+    const worker = createWorker({
+      store, requests, logger: silent, workspaceDir: '/ws',
+      gitSync: { sync: async () => { seen.push(requests.openAny('default')?.job_id ?? null); return { commit: 'c' }; } },
+      claudeRunner: { run: async ({ prompt, sessionId }) => (prompt === 'ask' ? askOutcome(sessionId) : okOutcome()) },
+    });
+    const a = store.create({ prompt: 'ask', branch: 'main' });
+    const b = store.create({ prompt: 'next', branch: 'main' });
+    worker.enqueue(a.id);
+    worker.enqueue(b.id);
+    await worker.onIdle();
+    assert.deepEqual(seen, [null, a.id]);
+    assert.equal(b.request_id, null);
+  });
+});
+
+test('timeout stores an advisory request with an empty question; success and sync failure store none', async () => {
+  await withRequests(async (requests) => {
+    const store = createJobStore();
+    let fail = false;
+    const deps = {
+      store, requests, logger: silent, workspaceDir: '/ws',
+      gitSync: { sync: async () => { if (fail) throw new GitSyncError('git fetch failed: x'); return { commit: 'c' }; } },
+      claudeRunner: {
+        run: async ({ prompt }) => (prompt === 'slow'
+          ? { outcome: 'timeout', result: null, error: 'timed out', meta: null }
+          : okOutcome()),
+      },
+    };
+    const ok = store.create({ prompt: 'fine', branch: 'main' });
+    await processJob(deps, ok.id);
+    fail = true;
+    const broken = store.create({ prompt: 'p', branch: 'main' });
+    await processJob(deps, broken.id);
+    assert.deepEqual(requests.list(), []);
+    assert.deepEqual([ok.request_id, broken.request_id], [null, null]);
+    fail = false;
+    const slow = store.create({ prompt: 'slow', branch: 'main' });
+    await processJob(deps, slow.id);
+    const [r] = requests.list();
+    assert.deepEqual([r.job_id, r.reason, r.question, r.blocking, slow.request_id], [slow.id, 'timeout', '', false, r.id]);
+  });
+});
+
+test('a request that cannot be stored is logged and the job still finishes', async () => {
+  const errors = [];
+  const store = createJobStore();
+  const deps = {
+    store, workspaceDir: '/ws', logger: { ...silent, error: (m) => errors.push(m) },
+    requests: { tx: () => { throw new Error('disk full'); } },
+    gitSync: { sync: async () => ({ commit: 'c' }) },
+    claudeRunner: { run: async ({ sessionId }) => askOutcome(sessionId) },
+  };
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  await processJob(deps, job.id);
+  assert.equal(job.status, 'succeeded');
+  assert.equal(job.request_id, null);
+  assert.equal(job.attention.reason, 'asked');
+  assert.match(errors[0], /could not store its input request/);
 });

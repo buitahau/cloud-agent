@@ -15,6 +15,7 @@ import { createJobPersistence } from './jobPersistence.js';
 import { createAdminRouter, adminConfigFrom } from './admin.js';
 import { createClaudeRunner } from './claudeRunner.js';
 import { createWorker } from './worker.js';
+import { createRequestStore } from './requestStore.js';
 import { createApp, startServer } from './server.js';
 
 /**
@@ -45,6 +46,8 @@ import { createApp, startServer } from './server.js';
  *     store  = createJobStore({ logsTailLines, retentionMax: jobRetentionMax, onPersist: persistence?.append })
  *     if persistence: store.hydrate(persistence.load()); persistence.compact(...)
  *       console.log(`Jobs file: <file> (<n> jobs loaded, <m> interrupted)`)
+ *     else console.warn (job history is lost on restart; input requests, stored in the database, survive)
+ *     requests = createRequestStore({ db, insertAudit: repoStore.insertAudit })   (given to worker and admin router)
  *     repos  = createRepoRegistry({ repoStore, jobs: store, workspaceRoot, gitTimeoutMs, secretEnvNames, allowLocal, sshKeysDir })
  *              (one GitSync per stored repo; mutable at runtime through the admin API, which needs the job store to
  *              refuse changes while jobs are active and the validation rules for new/edited repos)
@@ -165,6 +168,8 @@ export async function main() {
     const { loaded, interrupted } = store.hydrate(persistence.load());
     persistence.compact(store.list().map((j) => store.snapshot(j)));
     console.log(`Jobs file: ${config.jobsFile} (${loaded} jobs loaded, ${interrupted} interrupted)`);
+  } else {
+    console.warn('WARNING: JOBS_FILE is not set: job history and paused job context are lost on restart; input requests still survive');
   }
   const repos = createRepoRegistry({
     repoStore,
@@ -183,7 +188,8 @@ export async function main() {
     timeoutMs: config.jobTimeoutMs,
     secretEnvNames,
   });
-  const worker = createWorker({ store, repos, claudeRunner: runner, maxConcurrent: config.maxConcurrentJobs });
+  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
+  const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs });
   const adminRouter = config.adminPassword
     ? createAdminRouter({
       config: adminConfigFrom(config),
@@ -191,6 +197,7 @@ export async function main() {
       worker,
       repos,
       persistence: Boolean(persistence),
+      requests,
     })
     : undefined;
   const app = createApp({ config, store, worker, repos, adminRouter });

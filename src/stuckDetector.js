@@ -3,6 +3,8 @@
 // There is no AskUserQuestion rule: headless claude has no such tool
 // (docs/architecture/claude-cli-contract.md, item 7).
 
+import { clipBytes } from './lib/clip.js';
+
 const MARKER = 'NEEDS_INPUT:';
 const OPTIONS = 'OPTIONS:';
 const TAIL_BYTES = 2048;
@@ -12,8 +14,6 @@ const MAX_OPTIONS = 6;
 
 /** @typedef {{ reason: 'asked'|'max_turns'|'timeout'|'failed', question: string|null, options: string[] }} Attention */
 
-/** First `max` bytes of the UTF-8 text, never ending in half a character. */
-const clipBytes = (text, max) => new TextDecoder().decode(Buffer.from(text).subarray(0, max), { stream: true });
 const clipChars = (text, max) => Array.from(text).slice(0, max).join('');
 
 /**

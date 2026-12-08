@@ -1,7 +1,7 @@
 # 005. Durable input requests
 
 - **Feature:** [agent-resume-needs-input](../../features/agent-resume-needs-input.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 004
 - **Branch / PR:** `feat/input-requests` (PR not opened yet)
@@ -10,12 +10,12 @@
 Persist every job that needs attention as an `input_requests` row with a short code, so the open question survives restarts and job eviction. Expose list and abandon in the admin API.
 
 ## Acceptance criteria
-- [ ] AC1: An appended migration creates `input_requests` (columns, CHECKs and the partial unique index `input_requests_open ON (repo_id) WHERE state='open'` as in the feature spec, including `prompt` clipped to 4 kB).
-- [ ] AC2: When a job ends with non-null `attention`, the worker inserts an open request with `repo_id`, `job_id`, `session_id`, `cwd` (realpath used), `prompt`, `reason`, `question`, `options`; if the project already has an open request, it is set `superseded` and the new one inserted in one transaction. The job gets `request_id`. The row is inserted synchronously inside the job's terminal transition (node:sqlite is synchronous), before `processJob` resolves, so it exists before the worker releases `busyRepos` and pumps.
-- [ ] AC3: `GET /admin/api/requests?state=open|all&repoId=` returns requests newest first with `code` (`#<id>`), project, reason, `blocking` (true for `asked`/`max_turns`), question, options, state, job id, created/updated times.
-- [ ] AC4: `POST /admin/api/requests/:id/abandon` sets `abandoned` only if `open` (else 409), records the actor, and audits `request.abandon`.
-- [ ] AC5: After a restart, open requests are still returned by AC3 even if the job was not persisted (`JOBS_FILE` unset) or was evicted.
-- [ ] AC6: At startup with `JOBS_FILE` unset, the service logs one warning that job history is lost on restart while input requests survive.
+- [x] AC1: An appended migration creates `input_requests` (columns, CHECKs and the partial unique index `input_requests_open ON (repo_id) WHERE state='open'` as in the feature spec, including `prompt` clipped to 4 kB).
+- [x] AC2: When a job ends with non-null `attention`, the worker inserts an open request with `repo_id`, `job_id`, `session_id`, `cwd` (realpath used), `prompt`, `reason`, `question`, `options`; if the project already has an open request, it is set `superseded` and the new one inserted in one transaction. The job gets `request_id`. The row is inserted synchronously inside the job's terminal transition (node:sqlite is synchronous), before `processJob` resolves, so it exists before the worker releases `busyRepos` and pumps.
+- [x] AC3: `GET /admin/api/requests?state=open|all&repoId=` returns requests newest first with `code` (`#<id>`), project, reason, `blocking` (true for `asked`/`max_turns`), question, options, state, job id, created/updated times.
+- [x] AC4: `POST /admin/api/requests/:id/abandon` sets `abandoned` only if `open` (else 409), records the actor, and audits `request.abandon`.
+- [x] AC5: After a restart, open requests are still returned by AC3 even if the job was not persisted (`JOBS_FILE` unset) or was evicted.
+- [x] AC6: At startup with `JOBS_FILE` unset, the service logs one warning that job history is lost on restart while input requests survive.
 
 ## Implementation notes
 - `src/requestStore.js` (`insert`, `get`, `listOpen`, `list`, `abandon`, `markAnswered` (used by task 007) with `WHERE state='open'` optimistic updates). Callers wrap writes in `store.tx()` as `repoStore` does.
@@ -37,9 +37,9 @@ Persist every job that needs attention as an `input_requests` row with a short c
 - **E2E-3** (AC5): As an admin, I want to restart the service while a request is open, so that it is still listed.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [developer] Migration applied on a copy of a real DB with tokens intact
-- [ ] [tester] Every E2E scenario automated in `test/e2e.test.js` and passing against the real service (`npm run test:e2e`)
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria` — AC1-AC6 implemented, each with a passing test · `npm test` · 2026-12-08
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — 373/373 passed (db, requestStore, worker, server; AC6 in startup.test.js) · `npm test` · 2026-12-08; re-run in cycle 1, passed
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — both exit 0 · `npm run test:web`, `npm run build` · 2026-12-08; re-run in cycle 1, passed
+- [x] [developer] Migration applied on a copy of a real DB with tokens intact — v2 DB created by the `develop` code (1 https repo + dummy token), copied with `node src/cli.js backup`, migrated on this branch: schema 2 -> 3, repo_secrets count 1 unchanged, token decrypts, no problems/warnings · 2026-12-08
+- [x] [tester] Every E2E scenario automated in `test/e2e.test.js` and passing against the real service — 3/3 passed (6/6 tests, incl. 3 gap tests) · `E2E=1 node --test --test-name-pattern="agent-resume-needs-input 005" test/e2e.test.js` · 2026-12-08
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

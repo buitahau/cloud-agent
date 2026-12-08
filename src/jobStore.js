@@ -73,7 +73,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {import('./stuckDetector.js').Attention|null} attention  set with the terminal status if a human is needed
  * @property {string|null}     session_id   claude session id, assigned at creation (null only for jobs persisted before it existed)
  * @property {string|null}     resume_of    id of the job whose session this one resumes; null for a new run
- * @property {number|null}     request_id   input request this job belongs to; null for a new run
+ * @property {number|null}     request_id   input request this job opened (set with its terminal status); null if none
  * @property {string|null}     actor        who created the job ("api" for the public API)
  * @property {LogBuffer}       log          internal; exposed only as logs_tail
  * @property {Array<{status: JobStatus, at: string}>} history  every status entered, in order (admin API only)
@@ -124,11 +124,11 @@ export class IllegalTransitionError extends Error {
  *           New job with status "queued", created_at = now, a fresh session_id (unless sessionId is given, for a
  *           resume), the other nullable fields null, fresh LogBuffer.
  * @property {(id: string) => Job|undefined} get
- * @property {(id: string, to: JobStatus, patch?: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'>>) => Job} transition
+ * @property {(id: string, to: JobStatus, patch?: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'|'request_id'>>) => Job} transition
  *           Validates `to` against TRANSITIONS[current] (throw IllegalTransitionError), applies patch,
  *           sets started_at when to === "pulling", finished_at when `to` is terminal. Throws JobNotFoundError.
  *           Also appends a log line "[job] <from> -> <to>".
- * @property {(id: string, patch: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'>>) => Job} update
+ * @property {(id: string, patch: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'|'request_id'>>) => Job} update
  *           Patch non-status fields. Throws if patch contains `status` or any key outside PATCH_KEYS.
  * @property {(id: string, text: string) => void} appendLog
  *           Push text into the job's LogBuffer. Unknown id -> silently ignore (logging must never throw).
@@ -193,7 +193,7 @@ export class IllegalTransitionError extends Error {
  * @param {{ error: Function }}  [opts.logger] default console
  * @returns {JobStore}
  */
-const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention']);
+const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id']);
 
 export function createJobStore(opts = {}) {
   const now = opts.now ?? (() => new Date());

@@ -365,3 +365,19 @@ test('admin API: a repo created over HTTP is persisted and loaded on the next st
     assert.equal((await s2.withTimeout(10_000)).code, 0);
   } finally { s2.child.kill('SIGKILL'); s2.cleanup(); }
 });
+
+test('task 005 AC6: JOBS_FILE unset -> exactly one warning that history is lost but input requests survive; none when set', async () => {
+  const re = /WARNING: JOBS_FILE is not set: job history and paused job context are lost on restart; input requests still survive/g;
+  for (const [jobsFile, count] of [['', 1], ['./jobs.jsonl', 0]]) {
+    const s = startService({ JOBS_FILE: jobsFile });
+    try {
+      await s.waitFor(/Listening on :\d+/);
+      s.child.kill('SIGTERM');
+      await s.withTimeout(10_000);
+      assert.equal(s.err().match(re)?.length ?? 0, count, s.err());
+    } finally {
+      s.child.kill('SIGKILL');
+      s.cleanup();
+    }
+  }
+});
