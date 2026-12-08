@@ -1,6 +1,8 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { enc, getJson, sendJson } from './client';
-import type { AnswerBody, AuditPage, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, Summary } from './types';
+import type {
+  AnswerBody, AuditPage, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, RequestList, RunRepoRequest, RunRepoResponse, Summary,
+} from './types';
 
 export const POLL_MS = 5000;
 const PAGE_SIZE = 50;
@@ -12,6 +14,7 @@ export const keys = {
   jobs: (repo: string, statuses: string[]) => ['jobs', repo, statuses.join(',')] as const,
   job: (id: string) => ['job', id] as const,
   audit: (repo: string) => ['audit', repo] as const,
+  openRequests: (repo: string) => ['requests', 'open', repo] as const,
 };
 
 export const useSummary = () =>
@@ -143,6 +146,29 @@ export function useDeleteRepo(id: string, onDeleted: () => void) {
 }
 
 // ---- input requests ----
+
+export const useOpenRequests = (repoId: string) =>
+  useQuery({
+    queryKey: keys.openRequests(repoId),
+    queryFn: () => getJson<RequestList>(`/requests?${new URLSearchParams({ state: 'open', repoId })}`),
+    refetchInterval: POLL_MS,
+  });
+
+/** Manual run. Refetches also after a refusal: a 409 means a request opened (or changed) under the modal. */
+export function useRunRepo(id: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: RunRepoRequest) => sendJson<RunRepoResponse>('POST', `/repos/${enc(id)}/run`, body),
+    // Not returned: the caller navigates to the new job without waiting for the refetches.
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: ['requests'] });
+      void qc.invalidateQueries({ queryKey: ['jobs'] });
+      void qc.invalidateQueries({ queryKey: ['job'] }); // a forced run abandons the request shown on its job page
+      void qc.invalidateQueries({ queryKey: keys.summary });
+      void refreshRepo(qc, id);
+    },
+  });
+}
 
 /** Refetch also after a refusal: a 409 usually means the request changed under us. */
 function useRequestMutation<V, T>(jobId: string, mutationFn: (v: V) => Promise<T>) {

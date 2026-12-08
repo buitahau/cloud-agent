@@ -383,6 +383,9 @@ For UI development, run the server (`npm run dev`) and, in another terminal, `np
   job counts.
 - **Repo** and **Jobs:** job tables filterable by repo and status, with queue/sync/run times, cost and turns. The
   repo page also has enable/disable, token status and an audit log.
+- **Run** (on a repo page; disabled for a disabled project): submit a prompt (≤ 8 kB) on the default branch and jump
+  to the new job. If the project waits for an answer to a request, tick **Force (abandon #N)** to run anyway; an
+  advisory (`failed` / `timeout`) request is only announced, and is abandoned when the run starts.
 - **Job detail:** status timeline, prompt, result, error, full log, and the live event stream while it runs.
   A job that opened an input request also shows its question: answer with an option or a reply (you confirm the
   project and text first), abandon it, or start a fresh run with context. Jobs link to the job they resumed from and
