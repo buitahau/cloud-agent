@@ -151,6 +151,9 @@ flowchart LR
   `ok`, `failed` next = `sync_error`, still pulling = `syncing`, none = `never_synced`).
 - Not mounted unless `ADMIN_PASSWORD` is set. Read-only; CSP `default-src 'self'`, `frame-ancestors 'none'`,
   `Cache-Control: no-store` on the API.
+- Input requests: the job page of the asking job shows the request (answer, abandon, fresh run with context; the project
+  and exact text are confirmed before sending) and polls while it is open. `admin.js` derives `input_request` and
+  `resumed_by` for job detail and `needs_input` for job list rows from `requestStore`; none of these are stored on the job.
 
 ## Key design decisions
 

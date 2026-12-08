@@ -384,6 +384,9 @@ For UI development, run the server (`npm run dev`) and, in another terminal, `np
 - **Repo** and **Jobs:** job tables filterable by repo and status, with queue/sync/run times, cost and turns. The
   repo page also has enable/disable, token status and an audit log.
 - **Job detail:** status timeline, prompt, result, error, full log, and the live event stream while it runs.
+  A job that opened an input request also shows its question: answer with an option or a reply (you confirm the
+  project and text first), abandon it, or start a fresh run with context. Jobs link to the job they resumed from and
+  the job that resumed them, and job lists tag open requests as `needs input`.
 
 Repos can be managed from the dashboard (Overview → **Add repo**; on a repo page: **Edit**, **Set/Replace token**, the
 **Enabled** switch, **Delete** with typed confirmation, and an **Audit** tab), or through the JSON API below. Tokens are
@@ -392,7 +395,8 @@ write-only: the dashboard shows only `…<last 4>`.
 bookmarked and shared. Admins can read every job's prompt, result and log. Basic auth sends the password with every
 request, so put TLS (a reverse proxy) in front of anything that isn't localhost. The dashboard's JSON API is
 under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit=&before=`, `jobs/<id>`,
-`jobs/<id>/events`, `audit?repo=&limit=&before=`).
+`jobs/<id>/events`, `audit?repo=&limit=&before=`). Job rows there add `needs_input`; `jobs/<id>` adds `input_request`
+(the request that job opened, else `null`) and `resumed_by`.
 
 ### Managing repos (admin API)
 

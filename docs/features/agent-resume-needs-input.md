@@ -122,7 +122,7 @@ E2E setup: the needs-input prompt is `E2E_NEEDS_INPUT_PROMPT`; resume results ar
   CREATE UNIQUE INDEX input_requests_open ON input_requests(repo_id) WHERE state = 'open';
   ```
   `input_requests` has no FK to `repos` (requests are history; delete is blocked while one is open).
-- Job JSON adds `session_id`, `resume_of`, `fresh_run_of`, `request_id`, `attention`, `actor`, `resumed_by` (derived).
+- Job JSON adds `session_id`, `resume_of`, `fresh_run_of`, `request_id`, `attention`, `actor`. Admin API only (derived): `GET /admin/api/jobs/:id` adds `input_request` (the request that job opened, with `fresh_run_prefix`, else `null`) and `resumed_by` (the resume job; a fresh run does not count); job list rows add `needs_input`.
 - New admin routes: `POST /admin/api/repos/:id/run`, `GET /admin/api/requests?state=open|all&repoId=`, `POST /admin/api/requests/:id/answer {text: string}|{option: number}`, `POST /admin/api/requests/:id/abandon`, `POST /admin/api/requests/:id/fresh-run {text: string}|{option: number}`.
 - Public API: `POST /:repo/run-agent` accepts `force`; 409 `{"error": "...", "request": 12}` while a request is open.
 - `createJobStore` gains `onTransition(job, from, to)` alongside `onPersist`.

@@ -92,6 +92,10 @@ export interface JobSummary {
   error_preview: string | null;
   cost_usd: number | null;
   num_turns: number | null;
+  resume_of: string | null;
+  request_id: number | null;
+  /** This job opened an input request that is still open. */
+  needs_input: boolean;
 }
 
 export interface JobPage {
@@ -107,6 +111,32 @@ export interface ClaudeInfo {
   subtype: string | null;
   is_error: boolean | null;
 }
+
+export type AttentionReason = 'asked' | 'max_turns' | 'timeout' | 'failed';
+export interface Attention { reason: AttentionReason; question: string | null; options: string[] }
+
+/** src/requestStore.js InputRequest, as embedded in the job that opened it. */
+export interface InputRequest {
+  id: number;
+  code: string;
+  repo_id: string;
+  job_id: string;
+  reason: AttentionReason;
+  blocking: boolean;
+  question: string;
+  options: string[];
+  state: 'open' | 'answered' | 'abandoned' | 'superseded';
+  /** Who answered or abandoned it. */
+  answered_by: string | null;
+  answer_job_id: string | null;
+  created_at: string;
+  updated_at: string;
+  /** A fresh run's prompt is this text followed by the answer. */
+  fresh_run_prefix: string;
+}
+
+/** Body of the answer and fresh-run routes. */
+export type AnswerBody = { text: string } | { option: number };
 
 /** In-place jobs only: porcelain line counts around the run. */
 export interface JobWorkspace { in_place: true; dirty_before: number | null; dirty_after: number | null }
@@ -129,6 +159,13 @@ export interface JobDetail {
   history: { status: JobStatus; at: string }[];
   log: string[];
   events_buffered: number;
+  attention: Attention | null;
+  resume_of: string | null;
+  fresh_run_of: number | null;
+  request_id: number | null;
+  /** The request this job opened, whatever its state. */
+  input_request: InputRequest | null;
+  resumed_by: string | null;
 }
 
 // ---- SSE events (src/server.js, src/jobStore.js, src/claudeRunner.js toEvents) ----

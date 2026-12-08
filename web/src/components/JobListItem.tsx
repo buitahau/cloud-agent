@@ -1,7 +1,7 @@
 import { Link } from 'react-router';
 import type { JobSummary } from '../api/types';
 import { dur, shortId } from '../lib/format';
-import { StatusTag } from './StatusTag';
+import { NeedsInputTag, StatusTag } from './StatusTag';
 import { TimeAgo, useNow } from './ui';
 
 /** One compact, fully clickable job row: status · prompt (or error) · id/repo · time. */
@@ -12,6 +12,7 @@ export function JobListItem({ job: j, showRepo = true }: { job: JobSummary; show
   return (
     <Link className="list-row" to={`/jobs/${encodeURIComponent(j.id)}`}>
       <StatusTag status={j.status} hint={false} />
+      {j.needs_input && <NeedsInputTag />}
       <div className="grow">
         <div className="ellipsis" style={{ color: 'var(--c-text)', fontWeight: 500 }} title={j.prompt_preview}>{j.prompt_preview || '(empty prompt)'}</div>
         {j.error_preview ? (

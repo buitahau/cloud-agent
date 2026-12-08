@@ -5,7 +5,7 @@ import { useJobsInfinite, useRepos } from '../api/queries';
 import { JOB_STATUSES, type JobStatus, type JobSummary } from '../api/types';
 import { dur, label, money, shortId } from '../lib/format';
 import { QueryError } from './QueryError';
-import { StatusTag } from './StatusTag';
+import { NeedsInputTag, StatusTag } from './StatusTag';
 import { TimeAgo, useNow } from './ui';
 
 const enc = encodeURIComponent;
@@ -63,7 +63,12 @@ export function JobsTable({ fixedRepo }: { fixedRepo?: string }) {
       title: 'Status',
       dataIndex: 'status',
       width: 128,
-      render: (s: JobStatus) => <StatusTag status={s} />,
+      render: (s: JobStatus, j) => (
+        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 4 }}>
+          <StatusTag status={s} />
+          {j.needs_input && <NeedsInputTag />}
+        </div>
+      ),
     },
     {
       title: 'Job',
