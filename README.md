@@ -406,6 +406,7 @@ under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit
 | GET | `/admin/api/requests?state=open\|all&repoId=` | `{requests:[…]}`, newest first (default `open`): `id`, `code`, `repo_id`, `job_id`, `reason`, `blocking`, `question`, `options`, `state`, `created_at`, `updated_at`, … |
 | POST | `/admin/api/repos/<id>/run` | `{prompt, force?}` (prompt ≤ 8 kB) → `202 {job_id}` on the default branch, actor = the admin user; 404 / 409 `repo disabled` like the public API; 409 while a request blocks (see [Open requests and new runs](#open-requests-and-new-runs)) |
 | POST | `/admin/api/requests/<id>/answer` | `{text}` (non-empty, ≤ 8 kB) or `{option: n}` (1-based) → `202 {job_id}`; 400 bad input, 404 unknown, 409 if not open, 409 `{error, fallback:"fresh-run"}` if the project is disabled/deleted or its workspace changed (see [Answering a request](#answering-a-request)); audited `job.resume` |
+| POST | `/admin/api/requests/<id>/fresh-run` | same body as `answer` → `202 {job_id}` of a new run (see [Fresh run with context](#fresh-run-with-context)); 400 bad input, 404 unknown, 409 if not open, if the project is disabled/deleted or while another request blocks it; audited `job.create` with `fresh_run_of` |
 | POST | `/admin/api/requests/<id>/abandon` | body `{}` → 200 + the request; 409 if not open, 404 if unknown; audited `request.abandon` |
 
 **Required headers** on every non-GET request: `Content-Type: application/json` and `X-Admin-Request: 1`. A browser
@@ -460,7 +461,7 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 | `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE) |
 
 Each job carries `session_id` (the Claude session id, assigned when the job is created), `actor` (`api` for this route),
-and `resume_of` / `request_id` (`null` for a new run). Every new run also gets a short system-prompt addition
+and `resume_of` / `fresh_run_of` / `request_id` (`null` for an ordinary new run). Every new run also gets a short system-prompt addition
 (`src/protocol.js`) telling the agent to end with `NEEDS_INPUT: <question>` instead of guessing a decision.
 
 A finished job also has `attention`: `null`, or `{reason, question, options}` when a human is needed. `reason` is `asked`
@@ -476,6 +477,18 @@ one supersedes it). Admins list, answer and abandon them through the admin API (
 An answer queues a **resume job** (`resume_of` = the asking job, `request_id` = the answered request, same `session_id`)
 in the normal queue. It does **not** sync git: the workspace is left as the agent left it (in-place projects only get
 the folder check), and claude runs with `--resume <session_id>`, receiving the answer as its prompt.
+
+#### Fresh run with context
+
+When the session cannot be resumed (workspace changed, session lost, timed-out run), a fresh run answers the request
+instead. It queues an ordinary new run (`fresh_run_of` = the request, new `session_id`, normal git sync, so a clone
+project's workspace is reset). Its prompt is the original prompt (≤ 4 kB), a separator,
+`The previous run stopped with: <question>` (the reason if there was no question) and `Answer: <answer>`, at most 16 kB.
+A clone project runs on the asking job's branch; if that job is no longer in the job history, it falls back to the
+project's default branch (in-place projects have no branch).
+It is also accepted for an answered request whose answer job `failed` before claude reported a session. "No claude
+session id" is the only signal, so this includes a run cut off by a service restart after claude had started: its
+uncommitted edits in a clone project are discarded by the fresh run's sync.
 
 #### Open requests and new runs
 
@@ -575,3 +588,7 @@ the resume job after answering with `{option: 2}`; the scenarios also check that
 In-place scenarios start a second service instance (child process on `E2E_SECOND_PORT`, default `3901`) with a copy of
 `DB_FILE`, temp `JOBS_FILE` and `WORKSPACE_ROOT`, and `EXISTING_SOURCE_ROOTS=$E2E_SOURCE_ROOT`. `E2E_SOURCE_ROOT` is the
 folder the test creates its fixture projects in (default: a temp dir under `os.tmpdir()`; it must not be inside `$HOME`).
+
+Timeout scenarios run on a second instance with `JOB_TIMEOUT_SECONDS=$E2E_TIMEOUT_SECONDS` (default `20`) and submit
+`E2E_TIMEOUT_PROMPT=<prompt that edits the tree, then runs past the timeout>` (default:
+`Create the file e2e-timeout.txt with the text x, then run the shell command "sleep 600".`).

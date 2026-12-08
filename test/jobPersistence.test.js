@@ -110,3 +110,13 @@ test('JSONL round trip keeps session_id, resume_of, request_id and actor; old li
     assert.deepEqual([old.session_id, old.resume_of, old.request_id, old.actor], [null, null, null, null]);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('JSONL round trip keeps fresh_run_of; old lines hydrate with null (task 008)', () => {
+  const source = createJobStore();
+  const job = source.create({ prompt: 'p', branch: 'main', freshRunOf: 7 });
+  source.transition(job.id, 'failed');
+  const { fresh_run_of: _omit, ...old } = { ...source.snapshot(job), id: 'job_old' };
+  const store = createJobStore();
+  store.hydrate([source.snapshot(job), old]);
+  assert.deepEqual([store.get(job.id).fresh_run_of, store.get('job_old').fresh_run_of], [7, null]);
+});

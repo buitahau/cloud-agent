@@ -355,10 +355,12 @@ function realpath(dir) {
 /** @returns {number|null} the new request's id; null (logged) if it could not be stored, so the job still finishes */
 function recordRequest(requests, job, cwd, attention, logger) {
   try {
-    // A resume job's prompt is only the answer: a follow-up question keeps the original task's prompt.
+    // A resume job's prompt is only the answer, and a fresh run's wraps the original: a follow-up question keeps the
+    // original task's prompt.
     let { prompt } = job;
-    if (job.resume_of) {
-      try { prompt = requests.get(job.request_id)?.prompt || prompt; } catch { /* best-effort: keep job.prompt */ }
+    const answers = job.resume_of ? job.request_id : job.fresh_run_of;
+    if (answers != null) {
+      try { prompt = requests.get(answers)?.prompt || prompt; } catch { /* best-effort: keep job.prompt */ }
     }
     return requests.tx(() => requests.insert({
       repoId: job.repo_id, jobId: job.id, sessionId: job.session_id, cwd, prompt, ...attention,

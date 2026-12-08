@@ -67,6 +67,9 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
     answer: db.prepare(
       "UPDATE input_requests SET state='answered', answered_by=?, answer_job_id=?, updated_at=? WHERE id=? AND state='open'",
     ),
+    reanswer: db.prepare(
+      "UPDATE input_requests SET answered_by=?, answer_job_id=?, updated_at=? WHERE id=? AND state='answered' AND answer_job_id=?",
+    ),
   };
   const list = ({ state = null, repoId = null } = {}) => q.list.all(state, state, repoId, repoId).map(toRequest);
   const openAny = (repoId) => {
@@ -120,6 +123,13 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
     /** @returns {boolean} false if the request was not open (nothing changed) */
     markAnswered(id, { actor, answerJobId = null }) {
       return Number(q.answer.run(actor, answerJobId, now(), id).changes) === 1;
+    },
+    /**
+     * Point an answered request at a new answer job (a fresh run after the previous one never started claude).
+     * @returns {boolean} false if it is no longer answered by previousJobId (nothing changed)
+     */
+    reanswer(id, { actor, answerJobId, previousJobId }) {
+      return Number(q.reanswer.run(actor, answerJobId, now(), id, previousJobId).changes) === 1;
     },
     insertAudit,
     /**

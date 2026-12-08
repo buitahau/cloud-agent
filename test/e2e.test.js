@@ -1499,3 +1499,240 @@ describe('agent-resume-needs-input 007: answer a request and resume the session 
     assert.equal((await listJobs7(id, base2)).length, 0, 'a refused answer created a job on the second instance');
   });
 });
+
+// ---- fresh run with context (agent-resume-needs-input 008) ----------------------------------------------------------
+// Own service on a temp DB (JOBS_FILE unset), one folder per scenario inside a temp EXISTING_SOURCE_ROOTS, so each
+// scenario owns its open request. Runs claude (subscription). Titles are prefixed "008 E2E-n" (or "gap (ACn)").
+// The asking run is the needs-input prompt; the fresh run is a new, non-resume job that carries the original prompt,
+// the question and the answer. The dashboard button is task 010, so these scenarios drive the admin API the way it does.
+// E2E-4 starts a second instance on a copy of the DB whose project points at another folder: the fresh run is accepted
+// there, because it does not resume the old session.
+
+describe('agent-resume-needs-input 008: fresh run with context (real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 1_800_000 }, () => {
+  /** @type {{ svc: any, dir: string, projects: string, env: object, apiKey: string, adminPassword: string, copy: any }|null} */
+  let s8 = null;
+
+  const adminAt8 = (base, method, p, body) => fetch(`${base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${s8.adminPassword}`).toString('base64')}`,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const admin8 = (method, p, body) => adminAt8(s8.svc.base, method, p, body);
+
+  const freshRun8 = (reqId, body, base = s8.svc.base) => adminAt8(base, 'POST', `/admin/api/requests/${reqId}/fresh-run`, body);
+
+  const listRequests8 = async (query, base = s8.svc.base) => {
+    const res = await adminAt8(base, 'GET', `/admin/api/requests?${new URLSearchParams(query)}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text).requests;
+  };
+
+  const listJobs8 = async (repoId, base = s8.svc.base) => {
+    const res = await fetch(`${base}/${repoId}/run-agent`, { headers: { 'x-api-key': s8.apiKey } });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text).jobs;
+  };
+
+  const submit8 = (repoId, body) => fetch(`${s8.svc.base}/${repoId}/run-agent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': s8.apiKey },
+    body: JSON.stringify(body),
+  });
+
+  /** Waits for a job through the admin job endpoint (2s interval, JOB_WAIT_MS cap). */
+  const waitJob8 = async (id, base = s8.svc.base) => {
+    const end = Date.now() + JOB_WAIT_MS;
+    while (Date.now() < end) {
+      const res = await adminAt8(base, 'GET', `/admin/api/jobs/${id}`);
+      assert.equal(res.status, 200);
+      const job = await res.json();
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) return job;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    throw new Error(`job ${id} did not finish within ${JOB_WAIT_MS}ms`);
+  };
+
+  /** Creates a plain folder under the roots and registers it as an in-place project; asserts 201. */
+  async function createProject8(id) {
+    const dir = path.join(s8.projects, id);
+    fs.mkdirSync(dir);
+    const res = await admin8('POST', '/admin/api/repos', { id, sourcePath: dir });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+    return dir;
+  }
+
+  /** Runs the needs-input prompt through the public API; asserts the job asked and returns the job and its open request. */
+  async function askFor8(repoId) {
+    const prompt = process.env.E2E_NEEDS_INPUT_PROMPT || DEFAULT_NEEDS_INPUT;
+    const res = await submit8(repoId, { prompt });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { id } = JSON.parse(text);
+    const job = await waitJob8(id);
+    assert.equal(job.status, 'succeeded', explain7(job));
+    assert.equal(job.attention?.reason, 'asked', JSON.stringify(job.attention));
+    const open = await listRequests8({ state: 'open', repoId });
+    const req = open.find((r) => r.job_id === id);
+    assert.ok(req, `no open request for job ${id}: ${JSON.stringify(open)}`);
+    return { id, job, req };
+  }
+
+  /** The fresh run must carry the original prompt, then the question, then the answer, in that order. */
+  function assertFreshPrompt(prompt, ask, req, answer) {
+    const iPrompt = prompt.indexOf(ask.prompt);
+    const iQuestion = prompt.indexOf(`The previous run stopped with: ${req.question}`);
+    const iAnswer = prompt.indexOf(`Answer: ${answer}`);
+    assert.ok(iPrompt === 0, `the original prompt must lead the fresh prompt: ${JSON.stringify(prompt)}`);
+    assert.ok(iQuestion > iPrompt, `the question must follow the original prompt: ${JSON.stringify(prompt)}`);
+    assert.ok(iAnswer > iQuestion, `the answer must follow the question: ${JSON.stringify(prompt)}`);
+  }
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-008-'));
+    fs.mkdirSync(path.join(dir, 'projects'));
+    const projects = fs.realpathSync(path.join(dir, 'projects'));
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const env = {
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: projects,
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    };
+    delete env.JOBS_FILE;
+    s8 = { svc: null, dir, projects, env, apiKey, adminPassword, copy: null };
+    s8.svc = await spawnIsolatedService(env);
+  });
+
+  after(async () => {
+    if (!s8) return;
+    await stopIsolatedService(s8.copy);
+    await stopIsolatedService(s8.svc);
+    fs.rmSync(s8.dir, { recursive: true, force: true });
+  });
+
+  test('008 E2E-1 / AC1, AC2, AC3: a fresh run on an open request (option 2) queues a non-resume job with a new session and the composed prompt; the request is answered by me; audit job.create with fresh_run_of', T, async () => {
+    const id = 'e2e-008-e1';
+    await createProject8(id);
+    const { id: askId, job: ask, req } = await askFor8(id);
+
+    const res = await freshRun8(req.id, { option: 2 });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    assert.deepEqual(Object.keys(JSON.parse(text)), ['job_id']);
+    const { job_id: jobId } = JSON.parse(text);
+
+    const fresh = await waitJob8(jobId);
+    assert.equal(fresh.status, 'succeeded', explain7(fresh));
+    assert.equal(fresh.resume_of, null, 'a fresh run must not be a resume');
+    assert.notEqual(fresh.resume_of, askId);
+    assert.equal(fresh.fresh_run_of, req.id, 'fresh_run_of must point at the answered request');
+    assert.notEqual(fresh.session_id, ask.session_id, 'a fresh run must start a new session');
+    if (fresh.claude) assert.notEqual(fresh.claude.session_id, ask.session_id, 'claude must not resume the asking session');
+    assertFreshPrompt(fresh.prompt, ask, req, req.options[1]);
+
+    const answered = (await listRequests8({ state: 'all', repoId: id })).find((r) => r.id === req.id);
+    assert.equal(answered?.state, 'answered');
+    assert.equal(answered?.answered_by, IP_ADMIN_USER);
+    assert.equal(answered?.answer_job_id, jobId);
+
+    const audit = await (await admin8('GET', `/admin/api/audit?repo=${id}`)).json();
+    assert.ok(
+      audit.entries.some((e) => e.action === 'job.create' && e.actor === IP_ADMIN_USER && e.details?.fresh_run_of === req.id && e.details?.job === jobId),
+      `no job.create audit row with fresh_run_of: ${JSON.stringify(audit.entries)}`,
+    );
+  });
+
+  test('gap (AC1, AC2, AC3): a free-text answer is composed into the fresh prompt; a second fresh run on the same request gets 409 and creates no second job', T, async () => {
+    const id = 'e2e-008-e2';
+    await createProject8(id);
+    const { job: ask, req } = await askFor8(id);
+    const answer = 'Use a teal colour.';
+
+    const first = await freshRun8(req.id, { text: answer });
+    const firstText = await first.text();
+    assert.equal(first.status, 202, firstText);
+    const { job_id: jobId } = JSON.parse(firstText);
+
+    const second = await freshRun8(req.id, { option: 1 });
+    const secondText = await second.text();
+    assert.equal(second.status, 409, secondText);
+    assert.equal(JSON.parse(secondText).error, 'already answered or abandoned');
+
+    const fresh = await waitJob8(jobId);
+    assert.equal(fresh.status, 'succeeded', explain7(fresh));
+    assertFreshPrompt(fresh.prompt, ask, req, answer);
+
+    const freshJobs = (await listJobs8(id)).filter((j) => j.fresh_run_of === req.id);
+    assert.equal(freshJobs.length, 1, `expected exactly one fresh run, got ${JSON.stringify(freshJobs)}`);
+  });
+
+  test('008 E2E-3 / AC4: a fresh run is refused while the project is disabled, the request stays open, and it works once the project is re-enabled', T, async () => {
+    const id = 'e2e-008-e3';
+    await createProject8(id);
+    const { req } = await askFor8(id);
+    const jobsBefore = (await listJobs8(id)).length;
+
+    const off = await admin8('PATCH', `/admin/api/repos/${id}`, { enabled: false });
+    assert.equal(off.status, 200, await off.clone().text());
+    const refused = await freshRun8(req.id, { option: 1 });
+    assert.equal(refused.status, 409, await refused.clone().text());
+    assert.ok((await listRequests8({ state: 'open', repoId: id })).some((r) => r.id === req.id), 'the request must stay open');
+    assert.equal((await listJobs8(id)).length, jobsBefore, 'a refused fresh run created a job');
+
+    const on = await admin8('PATCH', `/admin/api/repos/${id}`, { enabled: true });
+    assert.equal(on.status, 200, await on.clone().text());
+    const res = await freshRun8(req.id, { option: 1 });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const fresh = await waitJob8(JSON.parse(text).job_id);
+    assert.equal(fresh.status, 'succeeded', explain7(fresh));
+    assert.equal(fresh.fresh_run_of, req.id);
+    const answered = (await listRequests8({ state: 'all', repoId: id })).find((r) => r.id === req.id);
+    assert.equal(answered?.state, 'answered');
+  });
+
+  test('008 E2E-4 / AC4: on a second instance (copy of the DB, project pointing at another folder, so the cwd changed) the fresh run is accepted and succeeds', T, async () => {
+    const id = 'e2e-008-e4';
+    await createProject8(id);
+    const { job: ask, req } = await askFor8(id);
+
+    const moved = path.join(s8.projects, `${id}-moved`);
+    fs.mkdirSync(moved);
+    const copyDir = path.join(s8.dir, 'copy');
+    fs.mkdirSync(copyDir);
+    const copyDb = path.join(copyDir, 'cloud-agent.db');
+    const { openDb, closeDb } = await import('../src/db.js');
+    const src = openDb(s8.env.DB_FILE);
+    try { src.prepare('VACUUM INTO ?').run(copyDb); } finally { closeDb(src); }
+    const copy = openDb(copyDb);
+    try {
+      assert.equal(copy.prepare('UPDATE repos SET source_path = ? WHERE id = ?').run(moved, id).changes, 1);
+    } finally { closeDb(copy); }
+
+    const env2 = { ...s8.env, DB_FILE: copyDb, WORKSPACE_ROOT: path.join(s8.dir, 'workspaces-2') };
+    s8.copy = await spawnIsolatedService(env2);
+    const base2 = s8.copy.base;
+
+    const res = await freshRun8(req.id, { option: 2 }, base2);
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const fresh = await waitJob8(JSON.parse(text).job_id, base2);
+    assert.equal(fresh.status, 'succeeded', explain7(fresh));
+    assert.equal(fresh.fresh_run_of, req.id);
+    assertFreshPrompt(fresh.prompt, ask, req, req.options[1]);
+  });
+});
