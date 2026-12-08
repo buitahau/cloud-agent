@@ -1229,3 +1229,273 @@ describe('agent-resume-needs-input 006: admin run and open-request guard (real c
     assert.equal(all[0].job_id, jobA);
   });
 });
+
+// ---- answer a request and resume the session (agent-resume-needs-input 007) ----------------------------------------------
+// Own service on a temp DB (JOBS_FILE unset), one folder per scenario inside a temp EXISTING_SOURCE_ROOTS, so each
+// scenario owns its open request. Runs claude (subscription). Titles are prefixed "007 E2E-n" (or "gap (ACn)").
+// E2E-4 starts a second service instance on a copy of the DB whose project points at another folder: an in-place
+// project's workspace is its source folder (WORKSPACE_ROOT is not used for it), so the cwd check is what refuses there.
+
+const RESUME_EXPECT = new RegExp(process.env.E2E_RESUME_EXPECT || 'blue', 'i');
+const explain7 = (job) => `status=${job.status} error=${job.error}\nlog:\n${JSON.stringify((job.log ?? []).slice(-30))}`;
+
+describe('agent-resume-needs-input 007: answer a request and resume the session (real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 1_800_000 }, () => {
+  /** @type {{ svc: any, dir: string, projects: string, env: object, apiKey: string, adminPassword: string, copy: any }|null} */
+  let s7 = null;
+
+  const adminAt = (base, method, p, body, { csrf = true } = {}) => fetch(`${base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${s7.adminPassword}`).toString('base64')}`,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(csrf ? { 'x-admin-request': '1' } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const admin7 = (method, p, body, opts) => adminAt(s7.svc.base, method, p, body, opts);
+
+  const answer7 = (reqId, body, base = s7.svc.base) => adminAt(base, 'POST', `/admin/api/requests/${reqId}/answer`, body);
+
+  const listRequests7 = async (query, base = s7.svc.base) => {
+    const res = await adminAt(base, 'GET', `/admin/api/requests?${new URLSearchParams(query)}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text).requests;
+  };
+
+  const listJobs7 = async (repoId, base = s7.svc.base) => {
+    const res = await fetch(`${base}/${repoId}/run-agent`, { headers: { 'x-api-key': s7.apiKey } });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text).jobs;
+  };
+
+  const submit7 = (repoId, body) => fetch(`${s7.svc.base}/${repoId}/run-agent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': s7.apiKey },
+    body: JSON.stringify(body),
+  });
+
+  /** Waits for a job through the admin job endpoint (2s interval, JOB_WAIT_MS cap). */
+  const waitJob7 = async (id) => {
+    const end = Date.now() + JOB_WAIT_MS;
+    while (Date.now() < end) {
+      const res = await admin7('GET', `/admin/api/jobs/${id}`);
+      assert.equal(res.status, 200);
+      const job = await res.json();
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) return job;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    throw new Error(`job ${id} did not finish within ${JOB_WAIT_MS}ms`);
+  };
+
+  /** Creates a folder under the roots (a git checkout with one commit when git is set) and registers it as an in-place project. */
+  async function createProject7(id, { git = false } = {}) {
+    const dir = path.join(s7.projects, id);
+    fs.mkdirSync(dir);
+    if (git) {
+      const env = { ...process.env, GIT_AUTHOR_NAME: 'e2e', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'e2e', GIT_COMMITTER_EMAIL: 'e2e@example.invalid' };
+      execFileSync('git', ['init', '--initial-branch=main'], { cwd: dir, env, stdio: 'ignore' });
+      fs.writeFileSync(path.join(dir, 'README.md'), 'resume fixture\n');
+      execFileSync('git', ['add', '-A'], { cwd: dir, env, stdio: 'ignore' });
+      execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, env, stdio: 'ignore' });
+    }
+    const res = await admin7('POST', '/admin/api/repos', { id, sourcePath: dir });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+    return dir;
+  }
+
+  const gitHead = (cwd) => execFileSync('git', ['rev-parse', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+
+  /** Runs the needs-input prompt through the public API; asserts the job asked and returns the job and its open request. */
+  async function askFor7(repoId) {
+    const prompt = process.env.E2E_NEEDS_INPUT_PROMPT || DEFAULT_NEEDS_INPUT;
+    const res = await submit7(repoId, { prompt });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { id } = JSON.parse(text);
+    const job = await waitJob7(id);
+    assert.equal(job.status, 'succeeded', explain7(job));
+    assert.equal(job.attention?.reason, 'asked', JSON.stringify(job.attention));
+    const open = await listRequests7({ state: 'open', repoId });
+    const req = open.find((r) => r.job_id === id);
+    assert.ok(req, `no open request for job ${id}: ${JSON.stringify(open)}`);
+    return { id, job, req };
+  }
+
+  /** Waits for the resume job and checks its link to the asking job (same session, request, resume_of). */
+  async function finishResume(jobId, ask, req) {
+    const resume = await waitJob7(jobId);
+    assert.equal(resume.status, 'succeeded', explain7(resume));
+    assert.equal(resume.resume_of, ask.id, 'resume_of must point at the asking job');
+    assert.equal(resume.request_id, req.id, 'request_id must point at the answered request');
+    assert.equal(resume.session_id, ask.session_id, 'the resume job must inherit the session id');
+    if (resume.claude) assert.equal(resume.claude.session_id, ask.session_id, 'claude resumed another session');
+    return resume;
+  }
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-007-'));
+    fs.mkdirSync(path.join(dir, 'projects'));
+    const projects = fs.realpathSync(path.join(dir, 'projects'));
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const env = {
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: projects,
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    };
+    delete env.JOBS_FILE;
+    s7 = { svc: null, dir, projects, env, apiKey, adminPassword, copy: null };
+    s7.svc = await spawnIsolatedService(env);
+  });
+
+  after(async () => {
+    if (!s7) return;
+    await stopIsolatedService(s7.copy);
+    await stopIsolatedService(s7.svc);
+    fs.rmSync(s7.dir, { recursive: true, force: true });
+  });
+
+  test('gap (AC1, AC2): a bad option, an empty text, both or neither field get 400; a missing X-Admin-Request gets 403; an unknown request 404; the request stays open', T, async () => {
+    const id = 'e2e-007-gap1';
+    await createProject7(id);
+    const { req } = await askFor7(id);
+    for (const body of [{ option: 3 }, { option: 0 }, { option: 1.5 }, { text: '   ' }, { text: 'a', option: 1 }, {}]) {
+      const res = await answer7(req.id, body);
+      assert.equal(res.status, 400, `${JSON.stringify(body)} -> ${await res.clone().text()}`);
+    }
+    const csrf = await admin7('POST', `/admin/api/requests/${req.id}/answer`, { option: 2 }, { csrf: false });
+    assert.equal(csrf.status, 403);
+    const missing = await answer7(999999, { option: 2 });
+    assert.equal(missing.status, 404);
+
+    const open = await listRequests7({ state: 'open', repoId: id });
+    assert.ok(open.some((r) => r.id === req.id), 'a refused answer must leave the request open');
+    assert.equal((await listJobs7(id)).filter((j) => j.resume_of).length, 0, 'a refused answer must not create a resume job');
+  });
+
+  test('gap (AC1): a free-text answer is accepted and becomes the resume prompt', T, async () => {
+    const id = 'e2e-007-text';
+    await createProject7(id);
+    const { job: ask, req } = await askFor7(id);
+    const text = 'Use blue.';
+    const res = await answer7(req.id, { text });
+    const body = await res.text();
+    assert.equal(res.status, 202, body);
+    const { job_id: jobId } = JSON.parse(body);
+    const resume = await finishResume(jobId, ask, req);
+    assert.equal(resume.prompt, text, 'the free-text answer must be the resume prompt as-is');
+  });
+
+  test('007 E2E-1 / AC1, AC2, AC4, AC5: answering {option: 2} queues a resume job on the asking session, skips git sync, leaves HEAD unchanged and marks the request answered with my name', T, async () => {
+    const id = 'e2e-007-e1';
+    const dir = await createProject7(id, { git: true });
+    const headBefore = gitHead(dir);
+    const { job: ask, req } = await askFor7(id);
+
+    const res = await answer7(req.id, { option: 2 });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { job_id: jobId } = JSON.parse(text);
+
+    const resume = await finishResume(jobId, ask, req);
+    assert.equal(resume.prompt, req.options[1], 'option 2 must map to the second option');
+    assert.match(resume.result ?? '', RESUME_EXPECT, explain7(resume));
+    assert.ok(JSON.stringify(resume.log ?? []).includes('resume: workspace left as-is'), 'the resume job must skip git sync');
+    assert.equal(gitHead(dir), headBefore, 'the resume job changed the workspace HEAD');
+
+    const answered = (await listRequests7({ state: 'all', repoId: id })).find((r) => r.id === req.id);
+    assert.equal(answered?.state, 'answered');
+    assert.equal(answered?.answered_by, IP_ADMIN_USER);
+    assert.equal(answered?.answer_job_id, jobId);
+
+    const audit = await (await admin7('GET', `/admin/api/audit?repo=${id}`)).json();
+    assert.ok(
+      audit.entries.some((e) => e.action === 'job.resume' && e.actor === IP_ADMIN_USER && e.details?.request === req.id && e.details?.job === jobId),
+      `no job.resume audit row: ${JSON.stringify(audit.entries)}`,
+    );
+  });
+
+  test('007 E2E-2 / AC2: a second answer to the same request gets 409 "already answered or abandoned" and queues no second resume job', T, async () => {
+    const id = 'e2e-007-e2';
+    await createProject7(id);
+    const { id: askId, job: ask, req } = await askFor7(id);
+    const first = await answer7(req.id, { option: 2 });
+    const firstText = await first.text();
+    assert.equal(first.status, 202, firstText);
+    const { job_id: jobId } = JSON.parse(firstText);
+
+    const second = await answer7(req.id, { option: 1 });
+    const secondText = await second.text();
+    assert.equal(second.status, 409, secondText);
+    assert.equal(JSON.parse(secondText).error, 'already answered or abandoned');
+
+    await finishResume(jobId, ask, req);
+    const resumes = (await listJobs7(id)).filter((j) => j.resume_of === askId);
+    assert.equal(resumes.length, 1, `expected exactly one resume job, got ${JSON.stringify(resumes)}`);
+  });
+
+  test('007 E2E-3 / AC3: answering a request of a disabled project gets 409 {fallback: "fresh-run"}, the request stays open and no job is created', T, async () => {
+    const id = 'e2e-007-e3';
+    await createProject7(id);
+    const { req } = await askFor7(id);
+    const jobsBefore = (await listJobs7(id)).length;
+
+    const off = await admin7('PATCH', `/admin/api/repos/${id}`, { enabled: false });
+    assert.equal(off.status, 200, await off.clone().text());
+
+    const res = await answer7(req.id, { option: 2 });
+    const text = await res.text();
+    assert.equal(res.status, 409, text);
+    const body = JSON.parse(text);
+    assert.equal(body.error, 'project is disabled');
+    assert.equal(body.fallback, 'fresh-run');
+
+    const open = await listRequests7({ state: 'open', repoId: id });
+    assert.ok(open.some((r) => r.id === req.id), 'the request must stay open');
+    assert.equal((await listJobs7(id)).length, jobsBefore, 'a refused answer created a job');
+  });
+
+  test('007 E2E-4 / AC3: on a second instance (copy of the DB, project pointing at another folder) the answer gets 409 {fallback: "fresh-run"}, the request stays open and no job is created', T, async () => {
+    const id = 'e2e-007-e4';
+    await createProject7(id);
+    const { req } = await askFor7(id);
+
+    const moved = path.join(s7.projects, `${id}-moved`);
+    fs.mkdirSync(moved);
+    const copyDir = path.join(s7.dir, 'copy');
+    fs.mkdirSync(copyDir);
+    const copyDb = path.join(copyDir, 'cloud-agent.db');
+    const { openDb, closeDb } = await import('../src/db.js');
+    const src = openDb(s7.env.DB_FILE);
+    try { src.prepare('VACUUM INTO ?').run(copyDb); } finally { closeDb(src); }
+    const copy = openDb(copyDb);
+    try {
+      assert.equal(copy.prepare('UPDATE repos SET source_path = ? WHERE id = ?').run(moved, id).changes, 1);
+    } finally { closeDb(copy); }
+
+    const env2 = { ...s7.env, DB_FILE: copyDb, WORKSPACE_ROOT: path.join(s7.dir, 'workspaces-2') };
+    s7.copy = await spawnIsolatedService(env2);
+    const base2 = s7.copy.base;
+
+    const res = await answer7(req.id, { option: 2 }, base2);
+    const text = await res.text();
+    assert.equal(res.status, 409, text);
+    const body = JSON.parse(text);
+    assert.equal(body.error, 'project workspace is not the folder this session ran in');
+    assert.equal(body.fallback, 'fresh-run');
+
+    const open = await listRequests7({ state: 'open', repoId: id }, base2);
+    assert.ok(open.some((r) => r.id === req.id), 'the request must stay open');
+    assert.equal((await listJobs7(id, base2)).length, 0, 'a refused answer created a job on the second instance');
+  });
+});

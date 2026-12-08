@@ -237,6 +237,19 @@ test('update url vs jobs: queued job allows it, a pulling job blocks it (409) bu
   assert.equal(f.reg.get('loc').config.url, '/x/b.git');
 });
 
+test('update url vs jobs: a queued resume job blocks it (409) until it is terminal; other changes are allowed', () => {
+  const f = fixture();
+  f.reg.create({ id: 'loc', url: '/x/a.git' }, CTX);
+  const job = f.jobs.create({ prompt: 'p', branch: 'main', repoId: 'loc', resumeOf: 'stuck-job', requestId: 1 });
+  mutErr(() => f.reg.update('loc', { url: '/x/b.git' }, CTX), 409, /queued resume job/);
+  mutErr(() => f.reg.remove('loc', CTX), 409, /queued/);
+  f.reg.update('loc', { defaultBranch: 'dev' }, CTX);
+  assert.equal(f.reg.get('loc').config.url, '/x/a.git');
+  f.jobs.transition(job.id, 'failed', { error: 'x' });
+  f.reg.update('loc', { url: '/x/b.git' }, CTX);
+  assert.equal(f.reg.get('loc').config.url, '/x/b.git');
+});
+
 test('setEnabled: disable/enable audited, repeat is a no-op, non-boolean rejected', () => {
   const f = fixture();
   f.reg.create({ id: 'loc', url: '/x/a.git' }, CTX);

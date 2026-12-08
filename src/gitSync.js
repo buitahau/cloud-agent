@@ -197,12 +197,13 @@ export async function readGitInfo(dir, opts = {}) {
 /**
  * Sync object for an in-place project: it never writes. sync() re-checks the folder (realpath equals the stored
  * path, still inside a root, still a directory), then reads branch/HEAD/dirty with read-only git commands. The
- * branch argument is ignored. Same interface as createGitSync, plus `inPlace` and `dirtyCount()` for the worker.
+ * branch argument is ignored. Same interface as createGitSync, plus `inPlace`, `dirtyCount()` and
+ * `checkFolder()` (the folder check alone, no git: used by resume jobs) for the worker.
  *
  * @param {{ workspaceDir: string, existingRoots?: string[], run?: import('./lib/processRunner.js').RunFn,
  *           baseEnv?: NodeJS.ProcessEnv, secretEnvNames?: string[], gitBin?: string, timeoutMs?: number,
  *           log?: (line: string) => void }} opts
- * @returns {GitSync & { inPlace: true, dirtyCount: () => Promise<number|null> }}
+ * @returns {GitSync & { inPlace: true, dirtyCount: () => Promise<number|null>, checkFolder: () => string }}
  */
 export function createNoSync(opts) {
   const { workspaceDir, existingRoots = [], run = runProcess, baseEnv = process.env, secretEnvNames = [], gitBin = 'git', timeoutMs = 15_000 } = opts;
@@ -226,6 +227,7 @@ export function createNoSync(opts) {
 
   return {
     inPlace: true,
+    checkFolder,
     async sync(_branch, log = () => {}, signal) {
       const safeLog = (line) => { try { log(line); } catch { /* ignore */ } };
       const cwd = checkFolder();
