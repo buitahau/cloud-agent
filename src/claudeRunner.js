@@ -6,6 +6,7 @@
 
 import { runProcess } from './lib/processRunner.js';
 import { withoutSecrets } from './lib/secretEnv.js';
+import { PROTOCOL, PROTOCOL_VERSION } from './protocol.js';
 
 /** Env vars removed from the child env (see buildClaudeEnv). */
 export const STRIPPED_ENV_VARS = Object.freeze([
@@ -54,15 +55,17 @@ export const STRIPPED_ENV_VARS = Object.freeze([
 /**
  * @typedef {Object} ClaudeRunner
  * @property {(p: { prompt: string, cwd: string, log?: (line: string) => void,
- *                  onEvent?: (type: string, data: object) => void, signal?: AbortSignal }) => Promise<ClaudeOutcome>} run
- *           Never rejects.
+ *                  onEvent?: (type: string, data: object) => void, signal?: AbortSignal,
+ *                  sessionId?: string|null, resumeSessionId?: string|null }) => Promise<ClaudeOutcome>} run
+ *           sessionId starts a new session with that id; resumeSessionId continues one (it wins). Never rejects.
  */
 
 /**
  * Factory.
  *
- * run({ prompt, cwd, log, signal }):
- *  1. log("[claude] $ <claudeBin> <args joined by space>")  (prompt is NOT in args; see buildClaudeArgs)
+ * run({ prompt, cwd, log, signal, sessionId, resumeSessionId }):
+ *  1. log("[claude] $ <claudeBin> <args joined by space>")  (prompt is NOT in args; see buildClaudeArgs.
+ *     The protocol text is abbreviated to "<needs-input protocol vN>" in this line.)
  *  2. r = await run({ cmd: claudeBin, args: buildClaudeArgs(...), cwd, env: buildClaudeEnv(baseEnv, secretEnvNames),
  *                     stdin: prompt, timeoutMs, killGraceMs, signal, lineStdout: true,
  *                     onLine: stderr -> log(`[claude:stderr] ${l}`); stdout -> JSON.parse, onEvent(...toEvents) })
@@ -85,10 +88,9 @@ export function createClaudeRunner(opts) {
     baseEnv = process.env,
     secretEnvNames = [],
   } = opts;
-  const args = buildClaudeArgs({ permissionMode, maxTurns });
 
   return {
-    async run({ prompt, cwd, log = () => {}, onEvent = () => {}, signal }) {
+    async run({ prompt, cwd, log = () => {}, onEvent = () => {}, signal, sessionId = null, resumeSessionId = null }) {
       const safeLog = (line) => { try { log(line); } catch { /* never throw from logging */ } };
       /** @type {ClaudeJsonResult|null} */
       let streamResult = null;
@@ -105,7 +107,9 @@ export function createClaudeRunner(opts) {
         }
       };
       try {
-        safeLog(`[claude] $ ${claudeBin} ${args.join(' ')}`);
+        const args = buildClaudeArgs({ permissionMode, maxTurns, sessionId, resumeSessionId });
+        const shown = args.map((a) => (a === PROTOCOL ? `<needs-input protocol v${PROTOCOL_VERSION}>` : a));
+        safeLog(`[claude] $ ${claudeBin} ${shown.join(' ')}`);
         const r = await run({
           cmd: claudeBin,
           args,
@@ -141,18 +145,24 @@ export function createClaudeRunner(opts) {
  * Argument vector. The prompt is delivered on STDIN (not argv): avoids argv size limits and prompts that
  * start with "-" being parsed as flags. `claude -p` reads the prompt from stdin when no positional is given.
  *
- * Exactly: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permissionMode, '--max-turns', String(maxTurns)]
+ * Always: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permissionMode, '--max-turns', String(maxTurns)]
+ * then, for a resume run (resumeSessionId): '--resume', id   (no protocol: the session snapshot already holds it)
+ * or, for a new run (sessionId):           '--session-id', id, '--append-system-prompt', PROTOCOL
+ * Never -c/--continue: it would pick whatever session was last used in the folder.
  * (stream-json requires --verbose in print mode.)
  * (--max-turns is accepted by claude 2.x even though it's hidden from --help.)
  *
- * @param {{ permissionMode: string, maxTurns: number }} p
+ * @param {{ permissionMode: string, maxTurns: number, sessionId?: string|null, resumeSessionId?: string|null }} p
  * @returns {string[]}
  */
 export function buildClaudeArgs(p) {
-  return [
+  const args = [
     '-p', '--output-format', 'stream-json', '--verbose',
     '--permission-mode', p.permissionMode, '--max-turns', String(p.maxTurns),
   ];
+  if (p.resumeSessionId) args.push('--resume', p.resumeSessionId);
+  else if (p.sessionId) args.push('--session-id', p.sessionId, '--append-system-prompt', PROTOCOL);
+  return args;
 }
 
 /**

@@ -26,7 +26,7 @@ test('toPublic returns exactly the spec keys (+ logs_tail, claude) in order', ()
   const store = createJobStore();
   const pub = store.toPublic(store.create({ prompt: 'p', branch: 'main' }));
   assert.deepEqual(Object.keys(pub),
-    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace']);
+    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'request_id', 'actor']);
   assert.equal(pub.logs_tail, '');
   assert.equal(pub.claude, null);
   assert.doesNotThrow(() => JSON.stringify(pub));
@@ -277,4 +277,47 @@ test('hydrate: restores finished jobs, fails interrupted ones, result event repl
   assert.equal(b.status, 'failed');
   assert.equal(b.error, 'Service restarted while job was pulling');
   assert.equal(store.readEvents(mid.id).events.at(-1).type, 'result');
+});
+
+// ---- session id, resume and actor fields (task 003) -----------------------------------------------------
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const RUN_FIELDS = ['session_id', 'resume_of', 'request_id', 'actor'];
+const runFields = (o) => Object.fromEntries(RUN_FIELDS.map((k) => [k, o[k]]));
+
+test('create: a fresh uuid session_id per job; resume_of/request_id/actor default to null', () => {
+  const store = createJobStore();
+  const a = store.create({ prompt: 'p', branch: 'main' });
+  const b = store.create({ prompt: 'p', branch: 'main' });
+  assert.match(a.session_id, UUID);
+  assert.notEqual(a.session_id, b.session_id);
+  assert.deepEqual([a.resume_of, a.request_id, a.actor], [null, null, null]);
+});
+
+test('run fields round-trip through create, snapshot, hydrate, toPublic and toSummary', () => {
+  const src = createJobStore();
+  const fresh = src.create({ prompt: 'p', branch: 'main', actor: 'api' });
+  const resumed = src.create({ prompt: 'q', branch: 'main', actor: 'admin', sessionId: fresh.session_id, resumeOf: fresh.id, requestId: 12 });
+  const expected = { session_id: fresh.session_id, resume_of: fresh.id, request_id: 12, actor: 'admin' };
+  assert.deepEqual(runFields(resumed), expected);
+
+  const store = createJobStore();
+  store.hydrate(JSON.parse(JSON.stringify([src.snapshot(fresh), src.snapshot(resumed)])));
+  const back = store.get(resumed.id);
+  for (const view of [src.snapshot(resumed), back, store.snapshot(back), store.toPublic(back), store.toSummary(back)]) {
+    assert.deepEqual(runFields(view), expected);
+  }
+  assert.deepEqual(runFields(store.toPublic(store.get(fresh.id))),
+    { session_id: fresh.session_id, resume_of: null, request_id: null, actor: 'api' });
+});
+
+test('hydrate: records written before these fields existed get null', () => {
+  const src = createJobStore();
+  const record = src.snapshot(src.create({ prompt: 'p', branch: 'main' }));
+  for (const k of RUN_FIELDS) delete record[k];
+  const store = createJobStore();
+  store.hydrate([record]);
+  const job = store.get(record.id);
+  assert.deepEqual(runFields(store.toPublic(job)), { session_id: null, resume_of: null, request_id: null, actor: null });
+  assert.deepEqual(runFields(store.toSummary(job)), { session_id: null, resume_of: null, request_id: null, actor: null });
 });

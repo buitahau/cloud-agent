@@ -70,6 +70,10 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     error        non-null iff status is "failed" or "timeout"
  * @property {ClaudeMeta|null} claude       extra (additive) field, not in spec §5 example
  * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace  in-place jobs only (porcelain line counts)
+ * @property {string|null}     session_id   claude session id, assigned at creation (null only for jobs persisted before it existed)
+ * @property {string|null}     resume_of    id of the job whose session this one resumes; null for a new run
+ * @property {number|null}     request_id   input request this job belongs to; null for a new run
+ * @property {string|null}     actor        who created the job ("api" for the public API)
  * @property {LogBuffer}       log          internal; exposed only as logs_tail
  * @property {Array<{status: JobStatus, at: string}>} history  every status entered, in order (admin API only)
  */
@@ -91,6 +95,10 @@ export const TRANSITIONS = Object.freeze({
  * @property {string} logs_tail     last N log lines joined by "\n" ("" if none)
  * @property {ClaudeMeta|null} claude
  * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace
+ * @property {string|null} session_id
+ * @property {string|null} resume_of
+ * @property {number|null} request_id
+ * @property {string|null} actor
  */
 
 export class JobNotFoundError extends Error {
@@ -109,8 +117,10 @@ export class IllegalTransitionError extends Error {
 
 /**
  * @typedef {Object} JobStore
- * @property {(input: { prompt: string, branch: string, repoId?: string }) => Job} create
- *           New job with status "queued", created_at = now, all nullable fields null, fresh LogBuffer.
+ * @property {(input: { prompt: string, branch: string, repoId?: string, actor?: string|null, sessionId?: string,
+ *                      resumeOf?: string|null, requestId?: number|null }) => Job} create
+ *           New job with status "queued", created_at = now, a fresh session_id (unless sessionId is given, for a
+ *           resume), the other nullable fields null, fresh LogBuffer.
  * @property {(id: string) => Job|undefined} get
  * @property {(id: string, to: JobStatus, patch?: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'>>) => Job} transition
  *           Validates `to` against TRANSITIONS[current] (throw IllegalTransitionError), applies patch,
@@ -158,6 +168,10 @@ export class IllegalTransitionError extends Error {
  * @property {number|null} cost_usd
  * @property {number|null} num_turns
  * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace
+ * @property {string|null} session_id
+ * @property {string|null} resume_of
+ * @property {number|null} request_id
+ * @property {string|null} actor
  */
 
 /**
@@ -231,6 +245,10 @@ export function createJobStore(opts = {}) {
       error: job.error,
       claude: job.claude ? { ...job.claude } : null,
       workspace: job.workspace ? { ...job.workspace } : null,
+      session_id: job.session_id,
+      resume_of: job.resume_of,
+      request_id: job.request_id,
+      actor: job.actor,
       history: job.history.map((h) => ({ ...h })),
       ...(terminal ? { log: [...job.log.lines] } : {}),
     };
@@ -267,7 +285,7 @@ export function createJobStore(opts = {}) {
   };
 
   return {
-    create({ prompt, branch, repoId = 'default' }) {
+    create({ prompt, branch, repoId = 'default', actor = null, sessionId = randomUUID(), resumeOf = null, requestId = null }) {
       const id = genId();
       const createdAt = now().toISOString();
       /** @type {Job} */
@@ -285,6 +303,10 @@ export function createJobStore(opts = {}) {
         error: null,
         claude: null,
         workspace: null,
+        session_id: sessionId,
+        resume_of: resumeOf,
+        request_id: requestId,
+        actor,
         log: new LogBuffer(logCapacity),
         history: [{ status: STATUS.QUEUED, at: createdAt }],
       };
@@ -372,6 +394,10 @@ export function createJobStore(opts = {}) {
         logs_tail: job.log.tail(logsTailLines),
         claude: job.claude ? { ...job.claude } : null,
         workspace: job.workspace ? { ...job.workspace } : null,
+        session_id: job.session_id,
+        resume_of: job.resume_of,
+        request_id: job.request_id,
+        actor: job.actor,
       };
     },
 
@@ -396,6 +422,10 @@ export function createJobStore(opts = {}) {
         cost_usd: job.claude?.total_cost_usd ?? null,
         num_turns: job.claude?.num_turns ?? null,
         workspace: job.workspace ? { ...job.workspace } : null,
+        session_id: job.session_id,
+        resume_of: job.resume_of,
+        request_id: job.request_id,
+        actor: job.actor,
       };
     },
 
@@ -458,6 +488,10 @@ export function createJobStore(opts = {}) {
           error: r.error ?? null,
           claude: r.claude ?? null,
           workspace: r.workspace ?? null,
+          session_id: r.session_id ?? null,
+          resume_of: r.resume_of ?? null,
+          request_id: r.request_id ?? null,
+          actor: r.actor ?? null,
           log,
           history: Array.isArray(r.history) ? r.history.map((h) => ({ status: h.status, at: h.at })) : [],
         };

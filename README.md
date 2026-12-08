@@ -453,6 +453,10 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 | `GET` | `/<repo>/run-agent/{id}` | the job (404 if it belongs to another repo) |
 | `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE) |
 
+Each job carries `session_id` (the Claude session id, assigned when the job is created), `actor` (`api` for this route),
+and `resume_of` / `request_id` (`null` for a new run). Every new run also gets a short system-prompt addition
+(`src/protocol.js`) telling the agent to end with `NEEDS_INPUT: <question>` instead of guessing a decision.
+
 ```bash
 API_KEY=change-me
 REPO=web
