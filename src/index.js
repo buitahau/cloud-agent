@@ -1,5 +1,5 @@
 // src/index.js
-// Entry point: load .env -> validate config -> database (repos) -> Claude auth check (T1) -> wire modules -> listen.
+// Entry point: load .env -> validate config -> database (repos) -> Claude auth check (T1) -> CLI flag check -> wire modules -> listen.
 // Exit code 1 with a clear message on any startup failure.
 
 import 'dotenv/config'; // populates process.env from ./.env (does not override already-set vars)
@@ -8,6 +8,7 @@ import { openDb, closeDb } from './db.js';
 import { migrate } from './db/migrations.js';
 import { createRepoStore, verifyAndRotateSecrets, checkStoredRepos, findEnvVarsHoldingTokens } from './repoStore.js';
 import { checkClaudeAuth, ClaudeAuthError } from './claudeAuth.js';
+import { checkClaudeFlags, ClaudeFlagsError } from './claudeFlags.js';
 import { createJobStore } from './jobStore.js';
 import { createRepoRegistry } from './repoRegistry.js';
 import { createJobPersistence } from './jobPersistence.js';
@@ -37,6 +38,9 @@ import { createApp, startServer } from './server.js';
  *  4. auth = await checkClaudeAuth({ claudeBin, probe: config.claudeAuthProbe, secretEnvNames })
  *       ClaudeAuthError -> console.error(err.message); process.exit(1)
  *     console.log(`Claude auth OK (${auth.authMethod}, ${auth.version}${auth.probed ? ', probe passed' : ', probe skipped'})`)
+ *     await checkClaudeFlags({ claudeBin, secretEnvNames }): `claude --help` must list the required flags
+ *       ClaudeFlagsError -> console.error(err.message); process.exit(1)
+ *     console.log('Claude CLI flags OK')
  *  5. persistence = JOBS_FILE ? createJobPersistence(...) : null
  *     store  = createJobStore({ logsTailLines, retentionMax: jobRetentionMax, onPersist: persistence?.append })
  *     if persistence: store.hydrate(persistence.load()); persistence.compact(...)
@@ -112,7 +116,7 @@ export async function main() {
   // Env vars holding a stored token (any name); GIT_TOKEN / GIT_TOKEN_* cannot get here (ConfigError) and are stripped anyway.
   const secretEnvNames = tokenVars.map((v) => v.name);
 
-  // 4. auth (T1)
+  // 4. auth (T1), then the CLI flag self-check
   let auth;
   try {
     auth = await checkClaudeAuth({
@@ -128,6 +132,17 @@ export async function main() {
     throw err;
   }
   console.log(`Claude auth OK (${auth.authMethod}, ${auth.version}${auth.probed ? ', probe passed' : ', probe skipped'})`);
+
+  try {
+    await checkClaudeFlags({ claudeBin: config.claudeBin, secretEnvNames });
+  } catch (err) {
+    if (err instanceof ClaudeFlagsError) {
+      console.error(err.message);
+      process.exit(1);
+    }
+    throw err;
+  }
+  console.log('Claude CLI flags OK');
 
   // 5. wiring
   /** @type {ReturnType<typeof createJobPersistence>|null} */

@@ -18,8 +18,9 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 # Claude Code CLI, installed globally (outside $HOME, which is a volume holding the login).
-# Pin a version for reproducible builds: --build-arg CLAUDE_CODE_VERSION=2.1.332
-ARG CLAUDE_CODE_VERSION=latest
+# Pinned to the version verified in docs/architecture/claude-cli-contract.md; see README "Claude CLI version" before
+# bumping. Override for one build with: --build-arg CLAUDE_CODE_VERSION=<version>
+ARG CLAUDE_CODE_VERSION=2.1.336
 RUN npm install -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} && npm cache clean --force
 
 ENV NODE_ENV=production \

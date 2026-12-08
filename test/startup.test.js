@@ -106,6 +106,25 @@ test('T1 logged out (FAKE_CLAUDE_AUTH=logged_out) -> exits 1', async () => {
   } finally { s.cleanup(); }
 });
 
+test('claude --help misses required flags -> auth OK, then exits 1 naming them, never listens', async () => {
+  const s = startService({ FAKE_CLAUDE_HELP_FLAGS: '--print,--verbose', CLAUDE_AUTH_PROBE: 'false' });
+  try {
+    assert.equal((await s.withTimeout(10_000)).code, 1);
+    assert.match(s.out(), /Claude auth OK/);
+    assert.match(s.err(), /Claude flag check failed at flags: .*--session-id.*--restricted/);
+    assert.ok(!s.out().includes('Listening'));
+  } finally { s.cleanup(); }
+});
+
+test('claude --help cannot run -> exits 1 with the check message', async () => {
+  const s = startService({ FAKE_CLAUDE_HELP: 'fail', CLAUDE_AUTH_PROBE: 'false' });
+  try {
+    assert.equal((await s.withTimeout(10_000)).code, 1);
+    assert.match(s.err(), /Claude flag check failed at help: cannot run .* --help: fake help failure/);
+    assert.ok(!s.out().includes('Listening'));
+  } finally { s.cleanup(); }
+});
+
 test('empty database -> starts with 0 repos; a repos.json in the cwd is not read', async () => {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-'));
   fs.writeFileSync(path.join(cwd, 'repos.json'), JSON.stringify({ repos: [{ id: 'one', url: path.join(cwd, 'one.git') }] }));

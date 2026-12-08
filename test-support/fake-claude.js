@@ -5,6 +5,9 @@
 //
 // Supported invocations:
 //   fake-claude --version                      -> "0.0.0-fake (Claude Code)", exit 0
+//   fake-claude --help                         -> option lines for DEFAULT_HELP_FLAGS (like 2.1.336, no --max-turns), exit 0
+//                                                 FAKE_CLAUDE_HELP_FLAGS="--a,--b" -> list exactly these
+//                                                 FAKE_CLAUDE_HELP=fail -> stderr "fake help failure", exit 1
 //   fake-claude auth status --json             -> {"loggedIn":true,"authMethod":"claude.ai",...}, exit 0
 //                                                 FAKE_CLAUDE_AUTH=logged_out -> loggedIn:false, exit 1
 //                                                 FAKE_CLAUDE_AUTH=api_key -> loggedIn:true, authMethod "api_key", exit 0
@@ -204,7 +207,24 @@ async function runPrint() {
   }
 }
 
+const DEFAULT_HELP_FLAGS = [
+  '--print', '--output-format', '--verbose', '--permission-mode', '--session-id', '--resume',
+  '--append-system-prompt', '--tools', '--safe-mode', '--no-session-persistence', '--strict-mcp-config',
+  '--json-schema', '--model', '--max-budget-usd', '--restricted',
+];
+
 async function main() {
+  if (argv[0] === '--help') {
+    record('');
+    if (process.env.FAKE_CLAUDE_HELP === 'fail') {
+      process.stderr.write('fake help failure\n');
+      process.exitCode = 1;
+      return;
+    }
+    const flags = process.env.FAKE_CLAUDE_HELP_FLAGS?.split(',') ?? DEFAULT_HELP_FLAGS;
+    process.stdout.write(`Usage: claude [options] [prompt]\n\nOptions:\n${flags.map((f) => `  ${f} <value>  Fake option\n`).join('')}`);
+    return;
+  }
   if (argv[0] === '--version') {
     process.stdout.write('0.0.0-fake (Claude Code)\n');
     return;

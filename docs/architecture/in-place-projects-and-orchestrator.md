@@ -39,7 +39,7 @@ See [needs-input-resume-flow](../diagram/needs-input-resume-flow.md). Summary:
 - Jobs stay in memory + optional JSONL, with new fields `session_id`, `resume_of`, `request_id`, `attention`, `actor`, `workspace`.
 
 ## Integrations
-- Claude Code CLI: pinned version; contract in `docs/architecture/claude-cli-contract.md` (written by the spike). Facts from `claude --help` 2.1.336: `--max-turns` is not listed; `--session-id`, `--resume`, `--append-system-prompt`, `--tools`, `--json-schema`, `--max-budget-usd`, `--no-session-persistence`, `--permission-prompts`, `--restricted`, `--safe-mode`, `--system-prompt-snapshot` (default on) are listed; there is no `default` permission mode (the orchestrator uses `dontAsk`). The Dockerfile default today is `CLAUDE_CODE_VERSION=latest` (unpinned).
+- Claude Code CLI: pinned version; contract in `docs/architecture/claude-cli-contract.md` (written by the spike). Facts from `claude --help` 2.1.336: `--max-turns` is not listed; `--session-id`, `--resume`, `--append-system-prompt`, `--tools`, `--json-schema`, `--max-budget-usd`, `--no-session-persistence`, `--permission-prompts`, `--restricted`, `--safe-mode`, `--system-prompt-snapshot` (default on) are listed; there is no `default` permission mode (the orchestrator uses `dontAsk`). The Dockerfile default is pinned to `CLAUDE_CODE_VERSION=2.1.336` (agent-resume-needs-input task 002; it was `latest`).
 - Zalo: everything unverified until [chat-channel-zalo](../features/chat-channel-zalo.md) task 001.
 
 ### Decisions (summary)
