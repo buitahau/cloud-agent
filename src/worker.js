@@ -2,6 +2,7 @@
 // Scheduler: one global FIFO, at most ONE job per repo at a time (each repo has a single working tree), and at most
 // maxConcurrent jobs overall. With maxConcurrent = 1 (the default) this is a strict FIFO, one job at a time (T11).
 
+import fs from 'node:fs';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { detectAttention } from './stuckDetector.js';
 
@@ -47,6 +48,7 @@ import { detectAttention } from './stuckDetector.js';
  * @property {import('./gitSync.js').GitSync} [gitSync]
  * @property {string} [workspaceDir]
  * @property {number} [maxConcurrent=1]
+ * @property {import('./requestStore.js').RequestStore} [requests]   records a job that needs attention as an input request
  * @property {{ info: Function, warn: Function, error: Function }} [logger=console]
  */
 
@@ -125,7 +127,7 @@ export function createWorker(deps) {
     const abort = new AbortController();
     running.set(id, { repoId, abort });
     busyRepos.add(repoId);
-    const jobDeps = { store, claudeRunner: deps.claudeRunner, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir };
+    const jobDeps = { store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir };
     Promise.resolve()
       .then(() => processJob(jobDeps, id, abort.signal))
       .catch((err) => logger.error(`[worker] unexpected error processing ${id}:`, err))
@@ -197,7 +199,9 @@ export function createWorker(deps) {
  *                                   onEvent: (type, data) => store.appendEvent(id, type, data), signal })
  *     A session id reported by claude that differs from job.session_id is logged (job log + logger.warn).
  *  5. store.transition(id, out.outcome, { result: out.result, error: out.error, claude: out.meta,
- *                                         attention: detectAttention(out) })
+ *                                         attention: detectAttention(out), request_id? })
+ *     With attention and deps.requests, an open input request is inserted first (superseding the project's older open
+ *     one, in one tx), synchronously with the transition, so it exists before the repo lock is released.
  *     Failures before claude starts (steps 1-3) leave attention null.
  *  Any unexpected exception anywhere: if job not terminal -> transition to 'failed' with
  *  error `Internal error: ${e.message}`; log stack via logger.error.
@@ -249,6 +253,7 @@ export async function processJob(deps, id, signal) {
     }
 
     store.transition(id, STATUS.RUNNING);
+    const usedCwd = realpath(cwd); // resolved before the run: the agent could move or replace the folder
     let out;
     try {
       const session = job.resume_of ? { resumeSessionId: job.session_id } : { sessionId: job.session_id };
@@ -267,7 +272,12 @@ export async function processJob(deps, id, signal) {
       logger.warn(`[worker] job ${id} ${msg}`);
     }
     const attention = detectAttention({ outcome: out.outcome, result: out.result, meta: out.meta });
-    store.transition(id, out.outcome, { result: out.result, error: out.error, claude: out.meta, attention });
+    // No await between the insert and the transition: no other job of this project can start before the row exists.
+    const requestId = attention && deps.requests ? recordRequest(deps.requests, job, usedCwd, attention, logger) : null;
+    store.transition(id, out.outcome, {
+      result: out.result, error: out.error, claude: out.meta, attention,
+      ...(requestId === null ? {} : { request_id: requestId }),
+    });
   } catch (err) {
     logger.error(`[worker] job ${id} internal error:`, err);
     try {
@@ -278,5 +288,21 @@ export async function processJob(deps, id, signal) {
     } catch (err2) {
       logger.error(`[worker] job ${id} could not be marked failed:`, err2);
     }
+  }
+}
+
+function realpath(dir) {
+  try { return fs.realpathSync(dir); } catch { return dir; }
+}
+
+/** @returns {number|null} the new request's id; null (logged) if it could not be stored, so the job still finishes */
+function recordRequest(requests, job, cwd, attention, logger) {
+  try {
+    return requests.tx(() => requests.insert({
+      repoId: job.repo_id, jobId: job.id, sessionId: job.session_id, cwd, prompt: job.prompt, ...attention,
+    }));
+  } catch (err) {
+    logger.error(`[worker] job ${job.id} could not store its input request:`, err);
+    return null;
   }
 }

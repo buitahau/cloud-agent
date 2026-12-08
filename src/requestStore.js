@@ -1,0 +1,155 @@
+// src/requestStore.js
+// Durable input requests (table input_requests, src/db/migrations.js): one row per job that needs a human, so the open
+// question survives restarts and job eviction. At most one open request per project. State changes are optimistic
+// (`... WHERE state = 'open'`). Like repoStore, write methods never open a transaction: callers wrap them in tx().
+
+import { tx } from './db.js';
+import { clipBytes } from './lib/clip.js';
+
+const MAX_PROMPT_BYTES = 4096;
+const BLOCKING_REASONS = Object.freeze(['asked', 'max_turns']);
+
+/** Whether an open request with this reason stops new runs (`asked`, `max_turns`); the others are advisory. */
+export const isBlocking = (reason) => BLOCKING_REASONS.includes(reason);
+
+/**
+ * @typedef {Object} InputRequest
+ * @property {number} id
+ * @property {string} code            "#<id>"
+ * @property {string} repo_id
+ * @property {string} job_id          the job that needs attention
+ * @property {string} session_id
+ * @property {string} cwd             realpath claude ran in
+ * @property {string} prompt          the job's prompt, clipped to 4 kB
+ * @property {'asked'|'max_turns'|'timeout'|'failed'} reason
+ * @property {boolean} blocking
+ * @property {string} question        "" unless reason is `asked`
+ * @property {string[]} options
+ * @property {'open'|'answered'|'abandoned'|'superseded'} state
+ * @property {string|null} answered_by    who answered or abandoned it
+ * @property {string|null} answer_job_id
+ * @property {string} created_at
+ * @property {string} updated_at
+ */
+
+/** @returns {InputRequest} */
+function toRequest(row) {
+  let options = [];
+  try { options = JSON.parse(row.options); } catch { /* keep [] */ }
+  const id = Number(row.id);
+  return { ...row, id, code: `#${id}`, blocking: isBlocking(row.reason), options };
+}
+
+/**
+ * Create the store. Call AFTER migrate(db).
+ * @param {Object} opts
+ * @param {import('node:sqlite').DatabaseSync} opts.db
+ * @param {(entry: { actor: string, action: string, repoId?: string|null, ip?: string|null, details?: object }) => void} [opts.insertAudit]
+ *        repoStore.insertAudit (same database); needed by abandonRequest()
+ * @param {() => string} [opts.now]
+ */
+export function createRequestStore({ db, insertAudit, now = () => new Date().toISOString() }) {
+  const q = {
+    supersede: db.prepare("UPDATE input_requests SET state='superseded', updated_at=? WHERE repo_id=? AND state='open'"),
+    insert: db.prepare(
+      `INSERT INTO input_requests (repo_id,job_id,session_id,cwd,prompt,reason,question,options,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    ),
+    get: db.prepare('SELECT * FROM input_requests WHERE id = ?'),
+    list: db.prepare(
+      'SELECT * FROM input_requests WHERE (? IS NULL OR state = ?) AND (? IS NULL OR repo_id = ?) ORDER BY id DESC',
+    ),
+    openAny: db.prepare("SELECT * FROM input_requests WHERE repo_id = ? AND state = 'open'"),
+    pendingResume: db.prepare(
+      "SELECT id, answer_job_id FROM input_requests WHERE repo_id = ? AND state = 'answered' AND updated_at >= ? ORDER BY id",
+    ),
+    abandon: db.prepare("UPDATE input_requests SET state='abandoned', answered_by=?, updated_at=? WHERE id=? AND state='open'"),
+    answer: db.prepare(
+      "UPDATE input_requests SET state='answered', answered_by=?, answer_job_id=?, updated_at=? WHERE id=? AND state='open'",
+    ),
+  };
+  const list = ({ state = null, repoId = null } = {}) => q.list.all(state, state, repoId, repoId).map(toRequest);
+  const openAny = (repoId) => {
+    const row = q.openAny.get(repoId);
+    return row ? toRequest(row) : null;
+  };
+
+  return {
+    /**
+     * Supersede the project's open request (if any) and insert a new open one. Call inside tx() so both happen
+     * together.
+     * @param {{ repoId: string, jobId: string, sessionId: string, cwd: string, prompt: string,
+     *           reason: InputRequest['reason'], question?: string|null, options?: string[] }} r
+     * @returns {number} the new id (AUTOINCREMENT, never reused)
+     */
+    insert({ repoId, jobId, sessionId, cwd, prompt, reason, question = null, options = [] }) {
+      const t = now();
+      q.supersede.run(t, repoId);
+      const res = q.insert.run(
+        repoId, jobId, sessionId, cwd, clipBytes(prompt, MAX_PROMPT_BYTES), reason, question ?? '', JSON.stringify(options), t, t,
+      );
+      return Number(res.lastInsertRowid);
+    },
+    /** @param {number} id @returns {InputRequest|null} */
+    get(id) {
+      const row = q.get.get(id);
+      return row ? toRequest(row) : null;
+    },
+    /** Newest first; null filters match everything. */
+    list,
+    /** @param {{ repoId?: string|null }} [o] */
+    listOpen: ({ repoId = null } = {}) => list({ state: 'open', repoId }),
+    /** The project's open request, whatever its reason. */
+    openAny,
+    /** The project's open request, only if it is blocking. */
+    openBlocking(repoId) {
+      const r = openAny(repoId);
+      return r?.blocking ? r : null;
+    },
+    /**
+     * Requests of a project answered at or after sinceIso (an inclusive prefilter for the dequeue guard).
+     * @returns {{ id: number, answer_job_id: string|null }[]}
+     */
+    pendingResume(repoId, sinceIso) {
+      return q.pendingResume.all(repoId, sinceIso).map((r) => ({ id: Number(r.id), answer_job_id: r.answer_job_id }));
+    },
+    /** @returns {boolean} false if the request was not open (nothing changed) */
+    abandon(id, actor) {
+      return Number(q.abandon.run(actor, now(), id).changes) === 1;
+    },
+    /** @returns {boolean} false if the request was not open (nothing changed) */
+    markAnswered(id, { actor, answerJobId = null }) {
+      return Number(q.answer.run(actor, answerJobId, now(), id).changes) === 1;
+    },
+    insertAudit,
+    /**
+     * @template T
+     * @param {() => T} fn
+     * @returns {T}
+     */
+    tx(fn) {
+      return tx(db, fn);
+    },
+  };
+}
+
+/** @typedef {ReturnType<typeof createRequestStore>} RequestStore */
+
+/**
+ * Abandon an open request and audit `request.abandon` in one transaction.
+ * @param {RequestStore} requests
+ * @param {number} id
+ * @param {{ actor: string, ip?: string|null, details?: object, log?: { info: Function } }} ctx
+ * @returns {boolean} false if the request was not open (nothing changed, nothing audited)
+ */
+export function abandonRequest(requests, id, { actor, ip = null, details = {}, log = console }) {
+  const entry = requests.tx(() => {
+    if (!requests.abandon(id, actor)) return null;
+    const e = { actor, ip, action: 'request.abandon', repoId: requests.get(id).repo_id, details: { request: id, ...details } };
+    requests.insertAudit(e);
+    return e;
+  });
+  if (!entry) return false;
+  log.info(`[audit] ${actor}${ip ? ` (${ip})` : ''} ${entry.action} ${entry.repoId} ${JSON.stringify(entry.details)}`);
+  return true;
+}

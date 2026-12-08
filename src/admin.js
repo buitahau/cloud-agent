@@ -26,6 +26,7 @@ import { STATUS } from './jobStore.js';
 import { isValidRepoId, validateJobListQuery, MAX_LIST_LIMIT } from './lib/validate.js';
 import { csrfGuard } from './lib/csrf.js';
 import { RepoMutationError } from './repoRegistry.js';
+import { abandonRequest } from './requestStore.js';
 
 const DEFAULT_PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web', 'dist');
 
@@ -36,6 +37,8 @@ const DEFAULT_PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)
  * @param {Pick<import('./worker.js').Worker, 'stats'|'queueLength'|'poke'>} deps.worker
  * @param {import('./repoRegistry.js').RepoRegistry} deps.repos
  * @param {boolean} [deps.persistence=false]   whether JOBS_FILE is on (shown on the overview)
+ * @param {import('./requestStore.js').RequestStore} [deps.requests]   input requests; omitted = no /api/requests routes
+ * @param {{ info: Function }} [deps.logger=console]   [audit] lines
  * @param {() => number} [deps.now]            ms clock (tests)
  * @param {string} [deps.publicDir]            built SPA directory (default web/dist)
  * @returns {(makeSse: (findJob: (req: import('express').Request) => any) => import('express').RequestHandler) => import('express').Router}
@@ -53,7 +56,8 @@ export function adminConfigFrom(config) {
 }
 
 export function createAdminRouter(deps) {
-  const { config, store, worker, repos } = deps;
+  const { config, store, worker, repos, requests } = deps;
+  const logger = deps.logger ?? console;
   const now = deps.now ?? Date.now;
   const startedAt = now();
 
@@ -184,6 +188,31 @@ export function createAdminRouter(deps) {
       } catch (err) { fail(err, res, next); }
     });
 
+    // ---- input requests ----
+    if (requests) {
+      api.get('/requests', (req, res) => {
+        const q = validateRequestListQuery(/** @type {any} */ (req.query));
+        if (!q.ok) {
+          res.status(400).json({ error: q.error });
+          return;
+        }
+        res.json({ requests: requests.list({ state: q.state, repoId: q.repoId }) });
+      });
+
+      api.post('/requests/:id/abandon', (req, res) => {
+        const id = /^[1-9]\d{0,15}$/.test(req.params.id) ? Number(req.params.id) : null;
+        if (id === null || !requests.get(id)) {
+          res.status(404).json({ error: 'request not found' });
+          return;
+        }
+        if (!abandonRequest(requests, id, { ...ctx(req), log: logger })) {
+          res.status(409).json({ error: `request #${id} is not open` });
+          return;
+        }
+        res.json(requests.get(id));
+      });
+    }
+
     api.get('/audit', (req, res) => {
       const q = validateAuditQuery(/** @type {any} */ (req.query));
       if (!q.ok) {
@@ -200,6 +229,18 @@ export function createAdminRouter(deps) {
     router.use((_req, res) => { res.status(404).json({ error: 'not found' }); });
     return router;
   };
+}
+
+/**
+ * ?state=open|all&repoId= of GET /admin/api/requests. state defaults to open; repoId = any valid id.
+ * @param {Record<string, unknown>} query
+ * @returns {{ ok: true, state: 'open'|null, repoId: string|null } | { ok: false, error: string }}
+ */
+function validateRequestListQuery(query) {
+  const { state = 'open', repoId = '' } = query ?? {};
+  if (state !== 'open' && state !== 'all' && state !== '') return { ok: false, error: 'state must be "open" or "all"' };
+  if (repoId !== '' && !isValidRepoId(repoId)) return { ok: false, error: 'repoId must be a valid repo id' };
+  return { ok: true, state: state === 'all' ? null : 'open', repoId: repoId === '' ? null : /** @type {string} */ (repoId) };
 }
 
 /**

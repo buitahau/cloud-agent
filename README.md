@@ -152,6 +152,7 @@ Ctrl-C / SIGTERM shuts down gracefully: queued jobs are marked failed, running c
   once (it has one working tree); its jobs run in submission order, and a busy repo doesn't hold up other repos.
   Parallel runs share one Claude subscription's rate limits, so raise this deliberately.
 - `JOBS_FILE=./data/jobs.jsonl` keeps job history across restarts (append-only JSONL, compacted automatically).
+  Without it the service warns at startup; input requests are in the database and survive either way.
   Jobs that were queued/running when the service stopped come back as `failed` ("Service restarted while job
   was running"). Unset = in memory only. The live event timeline is not saved; status, result and log are.
 - `JOB_RETENTION_MAX` (default `1000`) finished jobs are kept; older ones are dropped. Queued/running jobs never are.
@@ -402,6 +403,8 @@ under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit
 | PUT | `/admin/api/repos/<id>/token` | `{token}` → 204, never echoed back |
 | DELETE | `/admin/api/repos/<id>` | 204, or 409 |
 | GET | `/admin/api/audit?repo=&limit=&before=` | `{entries, next}` |
+| GET | `/admin/api/requests?state=open\|all&repoId=` | `{requests:[…]}`, newest first (default `open`): `id`, `code`, `repo_id`, `job_id`, `reason`, `blocking`, `question`, `options`, `state`, `created_at`, `updated_at`, … |
+| POST | `/admin/api/requests/<id>/abandon` | body `{}` → 200 + the request; 409 if not open, 404 if unknown; audited `request.abandon` |
 
 **Required headers** on every non-GET request: `Content-Type: application/json` and `X-Admin-Request: 1`. A browser
 `Origin` must match the host, and `Sec-Fetch-Site` must be `same-origin` or absent; otherwise 403. Errors are
@@ -460,6 +463,10 @@ and `resume_of` / `request_id` (`null` for a new run). Every new run also gets a
 A finished job also has `attention`: `null`, or `{reason, question, options}` when a human is needed. `reason` is `asked`
 (the final text ends with `NEEDS_INPUT:`, optionally followed by an `OPTIONS: a | b` line; the job still `succeeded`),
 `max_turns`, `timeout`, or `failed` (only after claude reported a session, so a git sync error gives `null`).
+
+Each job with `attention` is also stored in the database as an **input request** with a short code (`#12`), and the job's
+`request_id` points to it. Requests survive restarts and job eviction; a project has at most one open request (a newer
+one supersedes it). Admins list and abandon them through the admin API (below).
 
 ```bash
 API_KEY=change-me

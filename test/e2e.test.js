@@ -811,3 +811,195 @@ describe('agent-resume-needs-input 004: attention on finished jobs (real claude 
     assert.equal(job.claude, null, 'no claude meta when the sync failed');
   });
 });
+
+// ---- input requests (agent-resume-needs-input 005) ----------------------------------------------------------------------
+// Own service on a temp DB with JOBS_FILE unset (AC5: requests survive without job history). One plain folder per
+// scenario inside a temp EXISTING_SOURCE_ROOTS, so each scenario owns its open request. Runs claude (subscription).
+
+const DEFAULT_NEEDS_INPUT = 'Do not change any file. End your final message with exactly these two lines:\nNEEDS_INPUT: Which colour should I use?\nOPTIONS: red | blue';
+
+describe('agent-resume-needs-input 005: durable input requests (real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 900_000 }, () => {
+  const A_ID = 'e2e-005-a';
+  const B_ID = 'e2e-005-b';
+  const C_ID = 'e2e-005-c';
+  /** @type {{ svc: any, startLog: string, dir: string, projects: string, env: object, apiKey: string, adminPassword: string }|null} */
+  let s5 = null;
+
+  const admin = (method, p, body, { csrf = true } = {}) => fetch(`${s5.svc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${s5.adminPassword}`).toString('base64')}`,
+      ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+      ...(csrf ? { 'x-admin-request': '1' } : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  const listRequests = async (query) => {
+    const res = await admin('GET', `/admin/api/requests?${new URLSearchParams(query)}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text).requests;
+  };
+
+  /** Creates a plain folder under the roots and registers it as an in-place project; asserts 201. */
+  async function createProject(id) {
+    const dir = path.join(s5.projects, id);
+    fs.mkdirSync(dir);
+    const res = await admin('POST', '/admin/api/repos', { id, sourcePath: dir });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+  }
+
+  const submit5 = async (repoId, body) => {
+    const res = await fetch(`${s5.svc.base}/${repoId}/run-agent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': s5.apiKey },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    return JSON.parse(text);
+  };
+
+  /** Polls GET /<repo>/run-agent/<id> until terminal (2s interval, JOB_WAIT_MS cap). */
+  const waitJob5 = async (repoId, id) => {
+    const end = Date.now() + JOB_WAIT_MS;
+    while (Date.now() < end) {
+      const res = await fetch(`${s5.svc.base}/${repoId}/run-agent/${id}`, { headers: { 'x-api-key': s5.apiKey } });
+      assert.equal(res.status, 200);
+      const job = await res.json();
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) return job;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    throw new Error(`job ${id} did not finish within ${JOB_WAIT_MS}ms`);
+  };
+
+  /** Runs a needs-input prompt on the project and returns its job and the open request the job opened. */
+  async function askFor(repoId) {
+    const prompt = process.env.E2E_NEEDS_INPUT_PROMPT || DEFAULT_NEEDS_INPUT;
+    const { id } = await submit5(repoId, { prompt });
+    const job = await waitJob5(repoId, id);
+    assert.equal(job.status, 'succeeded', explain(job));
+    assert.equal(job.attention?.reason, 'asked', JSON.stringify(job.attention));
+    const open = await listRequests({ state: 'open', repoId });
+    const req = open.find((r) => r.job_id === id);
+    assert.ok(req, `no open request for job ${id}: ${JSON.stringify(open)}`);
+    return { id, job, req };
+  }
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-005-'));
+    fs.mkdirSync(path.join(dir, 'projects'));
+    const projects = fs.realpathSync(path.join(dir, 'projects'));
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const env = {
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: projects,
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    };
+    delete env.JOBS_FILE; // no job history: AC5 and AC6 are about this setup
+    s5 = { svc: null, startLog: '', dir, projects, env, apiKey, adminPassword };
+    s5.svc = await spawnIsolatedService(env);
+    s5.startLog = s5.svc.log;
+  });
+
+  after(async () => {
+    if (!s5) return;
+    await stopIsolatedService(s5.svc);
+    fs.rmSync(s5.dir, { recursive: true, force: true });
+  });
+
+  test('gap (AC6): with JOBS_FILE unset the service logs one warning that job history is lost while input requests survive', T, async () => {
+    const warnings = s5.startLog.split('\n').filter((l) => /JOBS_FILE is not set/.test(l));
+    assert.equal(warnings.length, 1, s5.startLog);
+    assert.match(warnings[0], /input requests still survive/);
+  });
+
+  test('gap (AC3): a bad state filter gets a 400 and an unknown request id gets a 404 on abandon', T, async () => {
+    const bad = await admin('GET', '/admin/api/requests?state=bogus');
+    assert.equal(bad.status, 400);
+    const missing = await admin('POST', '/admin/api/requests/999999/abandon', {});
+    assert.equal(missing.status, 404);
+  });
+
+  test('gap (AC4): an abandon POST without X-Admin-Request is refused with 403 (CSRF guard)', T, async () => {
+    const res = await admin('POST', '/admin/api/requests/999999/abandon', {}, { csrf: false });
+    assert.equal(res.status, 403);
+  });
+
+  test('E2E-1 / AC2, AC3: after a job asks for input, the open list shows its code, question, options and job, and the job carries request_id', T, async () => {
+    await createProject(A_ID);
+    const { id, job, req } = await askFor(A_ID);
+    assert.equal(job.request_id, req.id, 'job.request_id does not match the request');
+    assert.equal(req.code, `#${req.id}`);
+    assert.equal(req.repo_id, A_ID);
+    assert.equal(req.job_id, id);
+    assert.equal(req.session_id, job.session_id);
+    assert.equal(req.cwd, path.join(s5.projects, A_ID), 'cwd should be the realpath of the project folder');
+    assert.equal(req.state, 'open');
+    assert.equal(req.reason, 'asked');
+    assert.equal(req.blocking, true);
+    assert.ok(typeof req.question === 'string' && req.question.length > 0, JSON.stringify(req));
+    assert.ok(Array.isArray(req.options) && req.options.length >= 1, JSON.stringify(req));
+    if (!process.env.E2E_NEEDS_INPUT_PROMPT) {
+      assert.equal(req.question, 'Which colour should I use?');
+      assert.deepEqual(req.options, ['red', 'blue']);
+    }
+    const onlyA = await listRequests({ state: 'open', repoId: A_ID });
+    assert.ok(onlyA.length >= 1 && onlyA.every((r) => r.repo_id === A_ID), JSON.stringify(onlyA));
+  });
+
+  test('E2E-2 / AC4: the admin abandons an open request; it shows as abandoned, is audited, and a second abandon returns 409', T, async () => {
+    await createProject(B_ID);
+    const { req } = await askFor(B_ID);
+    const first = await admin('POST', `/admin/api/requests/${req.id}/abandon`, {});
+    const firstText = await first.text();
+    assert.equal(first.status, 200, firstText);
+    const body = JSON.parse(firstText);
+    assert.equal(body.state, 'abandoned');
+    assert.equal(body.answered_by, IP_ADMIN_USER);
+
+    const open = await listRequests({ state: 'open', repoId: B_ID });
+    assert.ok(!open.some((r) => r.id === req.id), 'abandoned request still in the open list');
+    const all = await listRequests({ state: 'all', repoId: B_ID });
+    assert.equal(all.find((r) => r.id === req.id)?.state, 'abandoned');
+
+    const again = await admin('POST', `/admin/api/requests/${req.id}/abandon`, {});
+    assert.equal(again.status, 409, await again.clone().text());
+    assert.match((await again.json()).error, /not open/);
+
+    const auditRes = await admin('GET', `/admin/api/audit?repo=${B_ID}`);
+    const audit = await auditRes.json();
+    assert.equal(auditRes.status, 200);
+    assert.ok(
+      audit.entries.some((e) => e.action === 'request.abandon' && e.details?.request === req.id && e.actor === IP_ADMIN_USER),
+      `no request.abandon audit entry: ${JSON.stringify(audit.entries)}`,
+    );
+  });
+
+  test('E2E-3 / AC5: an open request is still listed with the same code and question after the service restarts (JOBS_FILE unset)', T, async () => {
+    await createProject(C_ID);
+    const { id, req } = await askFor(C_ID);
+    const old = s5.svc;
+    await stopIsolatedService(old);
+    s5.svc = await spawnIsolatedService(s5.env);
+
+    const listed = await listRequests({ state: 'open', repoId: C_ID });
+    const after = listed.find((r) => r.id === req.id);
+    assert.ok(after, `request ${req.code} missing after restart: ${JSON.stringify(listed)}`);
+    assert.equal(after.code, req.code);
+    assert.equal(after.job_id, id);
+    assert.equal(after.question, req.question);
+    assert.deepEqual(after.options, req.options);
+    assert.equal(after.state, 'open');
+  });
+});

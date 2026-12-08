@@ -52,6 +52,26 @@ CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);  -- e.g. imported
 ALTER TABLE repos ADD COLUMN source_path TEXT;
 CREATE UNIQUE INDEX repos_source_path ON repos(source_path) WHERE source_path IS NOT NULL;
 `,
+  // 3: durable input requests (docs/features/agent-resume-needs-input.md). No FK to repos: requests are history.
+  `
+CREATE TABLE input_requests (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,   -- shown as "#12"
+  repo_id       TEXT NOT NULL,
+  job_id        TEXT NOT NULL,
+  session_id    TEXT NOT NULL,
+  cwd           TEXT NOT NULL,                       -- realpath used; resume must match
+  prompt        TEXT NOT NULL,                       -- original prompt, clipped to 4 kB
+  reason        TEXT NOT NULL CHECK (reason IN ('asked','max_turns','timeout','failed')),
+  question      TEXT NOT NULL,
+  options       TEXT NOT NULL DEFAULT '[]',
+  state         TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','answered','abandoned','superseded')),
+  answered_by   TEXT,
+  answer_job_id TEXT,
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+);
+CREATE UNIQUE INDEX input_requests_open ON input_requests(repo_id) WHERE state = 'open';
+`,
 ]);
 
 /** Schema version this code expects (= number of migrations). */
