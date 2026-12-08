@@ -3,6 +3,7 @@
 // maxConcurrent jobs overall. With maxConcurrent = 1 (the default) this is a strict FIFO, one job at a time (T11).
 
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
+import { detectAttention } from './stuckDetector.js';
 
 /**
  * @typedef {Object} Worker
@@ -195,7 +196,9 @@ export function createWorker(deps) {
  *                                   prompt: job.prompt, cwd: (sync's cwd, i.e. the realpath, for in-place) ?? workspaceDir, log: line => store.appendLog(id, line),
  *                                   onEvent: (type, data) => store.appendEvent(id, type, data), signal })
  *     A session id reported by claude that differs from job.session_id is logged (job log + logger.warn).
- *  5. store.transition(id, out.outcome, { result: out.result, error: out.error, claude: out.meta })
+ *  5. store.transition(id, out.outcome, { result: out.result, error: out.error, claude: out.meta,
+ *                                         attention: detectAttention(out) })
+ *     Failures before claude starts (steps 1-3) leave attention null.
  *  Any unexpected exception anywhere: if job not terminal -> transition to 'failed' with
  *  error `Internal error: ${e.message}`; log stack via logger.error.
  *
@@ -263,7 +266,8 @@ export async function processJob(deps, id, signal) {
       log(`[job] ${msg}`);
       logger.warn(`[worker] job ${id} ${msg}`);
     }
-    store.transition(id, out.outcome, { result: out.result, error: out.error, claude: out.meta });
+    const attention = detectAttention({ outcome: out.outcome, result: out.result, meta: out.meta });
+    store.transition(id, out.outcome, { result: out.result, error: out.error, claude: out.meta, attention });
   } catch (err) {
     logger.error(`[worker] job ${id} internal error:`, err);
     try {

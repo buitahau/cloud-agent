@@ -21,6 +21,7 @@ Persist every job that needs attention as an `input_requests` row with a short c
 - `src/requestStore.js` (`insert`, `get`, `listOpen`, `list`, `abandon`, `markAnswered` (used by task 007) with `WHERE state='open'` optimistic updates). Callers wrap writes in `store.tx()` as `repoStore` does.
 - Wire into `src/worker.js` synchronously at the terminal transition (directly, or via a synchronous `onTransition` hook); never defer it (`setImmediate`, promise, listener after `finally`), or a queued job of the same project could start before the request exists; `src/index.js` wiring; `src/admin.js` routes behind Basic auth + `csrfGuard` on POST.
 - Request ids are SQLite AUTOINCREMENT, never reused.
+- `attention.question` is `null` for `max_turns`, `timeout` and `failed` (task 004), but the `question` column is `NOT NULL`: store `''` for those.
 - Export `isBlocking(reason)` (`asked`, `max_turns` → true; `failed`, `timeout` → false) `openBlocking(repoId)` / `openAny(repoId)`, and `pendingResume(repoId, sinceIso)` (requests in state `answered` with `updated_at >= sinceIso`, an inclusive prefilter, returning `id` and `answer_job_id`; the authoritative ordering test is the `enqueue_seq` comparison in task 006) for the guards in tasks 006 and 009; list responses include `blocking: boolean`.
 - E2E: requests are created with `E2E_NEEDS_INPUT_PROMPT`; the restart scenario stops and restarts the service process from the test (see [E2E harness and knobs](../../architecture/in-place-projects-and-orchestrator.md#e2e-harness-and-knobs)).
 

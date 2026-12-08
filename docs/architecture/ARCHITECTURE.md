@@ -52,7 +52,8 @@ flowchart LR
 | `src/repoRegistry.js` | The configured repos, one `gitSync` each; repo health/status derived from job history. |
 | `src/server.js` | API routes (`/repos`, `/<repo>/run-agent...`), `x-api-key` auth, `createSseHandler` (shared with admin), `closeStreams`. |
 | `src/admin.js` + `web/` | Read-only dashboard (React + Ant Design app built into `web/dist`) and its JSON API, behind HTTP Basic auth. |
-| `src/jobStore.js` | In-memory jobs; the **only** code allowed to change status. Status history, listing/paging, retention, per-job log ring and event ring with subscribers, snapshot/hydrate for persistence. |
+| `src/jobStore.js` | In-memory jobs; the **only** code allowed to change status. Status history, listing/paging, retention, per-job log ring and event ring with subscribers, snapshot/hydrate for persistence, optional `onTransition(job, from, to)` hook (a failing listener is logged and ignored). |
+| `src/stuckDetector.js` | Pure `detectAttention()`: whether a finished claude run needs a human (`asked`, `max_turns`, `timeout`, `failed`). The worker stores the result as `job.attention` in the terminal transition. |
 | `src/jobPersistence.js` | Optional append-only JSONL of job snapshots (`JOBS_FILE`), compacted atomically. |
 | `src/worker.js` | Scheduler: global FIFO, at most one job per repo, at most `MAX_CONCURRENT_JOBS` overall. |
 | `src/gitSync.js` | Bring a repo's workspace to a pristine checkout of `origin/<branch>`; refuse a workspace cloned from another repo; report the short commit. `createNoSync` is the in-place variant: it never writes (only `rev-parse` and `status --porcelain`), re-checks the folder's realpath on every sync and returns `commit: null` for a non-git folder. |

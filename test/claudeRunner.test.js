@@ -354,3 +354,17 @@ test('run(): args are built per call; the log line abbreviates the protocol', as
   assert.ok(commands[0].endsWith('--session-id sid-1 --append-system-prompt <needs-input protocol v1>'), commands[0]);
   assert.ok(commands[1].endsWith('--resume sid-1'), commands[1]);
 });
+
+test('a run with an init event but no result line keeps the reported session id in meta', async () => {
+  const init = JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-1' });
+  for (const [end, outcome] of [[{ timedOut: true }, 'timeout'], [{ code: 1 }, 'failed']]) {
+    const runner = createClaudeRunner({
+      claudeBin: 'claude', permissionMode: 'dontAsk', maxTurns: 1, timeoutMs: 1000,
+      run: async ({ onLine }) => { onLine(init, 'stdout'); return { code: null, stdout: init, stderr: '', durationMs: 1, ...end }; },
+    });
+    const out = await runner.run({ prompt: 'p', cwd: '.' });
+    assert.equal(out.outcome, outcome);
+    assert.equal(out.meta.session_id, 'sess-1');
+    assert.equal(out.meta.subtype, null);
+  }
+});

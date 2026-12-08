@@ -35,7 +35,7 @@ export const TRANSITIONS = Object.freeze({
 
 /**
  * Claude run metadata parsed from `--output-format json` (null until the claude step finishes,
- * and stays null if the output could not be parsed).
+ * and stays null if claude reported nothing; with only an `init` event, every field but session_id is null).
  * @typedef {Object} ClaudeMeta
  * @property {string|null}  session_id
  * @property {number|null}  total_cost_usd
@@ -70,6 +70,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     error        non-null iff status is "failed" or "timeout"
  * @property {ClaudeMeta|null} claude       extra (additive) field, not in spec §5 example
  * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace  in-place jobs only (porcelain line counts)
+ * @property {import('./stuckDetector.js').Attention|null} attention  set with the terminal status if a human is needed
  * @property {string|null}     session_id   claude session id, assigned at creation (null only for jobs persisted before it existed)
  * @property {string|null}     resume_of    id of the job whose session this one resumes; null for a new run
  * @property {number|null}     request_id   input request this job belongs to; null for a new run
@@ -99,6 +100,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null} resume_of
  * @property {number|null} request_id
  * @property {string|null} actor
+ * @property {import('./stuckDetector.js').Attention|null} attention
  */
 
 export class JobNotFoundError extends Error {
@@ -122,12 +124,12 @@ export class IllegalTransitionError extends Error {
  *           New job with status "queued", created_at = now, a fresh session_id (unless sessionId is given, for a
  *           resume), the other nullable fields null, fresh LogBuffer.
  * @property {(id: string) => Job|undefined} get
- * @property {(id: string, to: JobStatus, patch?: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'>>) => Job} transition
+ * @property {(id: string, to: JobStatus, patch?: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'>>) => Job} transition
  *           Validates `to` against TRANSITIONS[current] (throw IllegalTransitionError), applies patch,
  *           sets started_at when to === "pulling", finished_at when `to` is terminal. Throws JobNotFoundError.
  *           Also appends a log line "[job] <from> -> <to>".
- * @property {(id: string, patch: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'>>) => Job} update
- *           Patch non-status fields. Throws if patch contains `status` or any key outside the allowed four.
+ * @property {(id: string, patch: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'>>) => Job} update
+ *           Patch non-status fields. Throws if patch contains `status` or any key outside PATCH_KEYS.
  * @property {(id: string, text: string) => void} appendLog
  *           Push text into the job's LogBuffer. Unknown id -> silently ignore (logging must never throw).
  * @property {(id: string, type: string, data?: object) => JobEvent|null} appendEvent
@@ -186,9 +188,12 @@ export class IllegalTransitionError extends Error {
  * @param {number}       [opts.eventRetentionJobs] default 50 — finished jobs whose full event history is kept;
  *                                            older ones keep only their terminal result event
  * @param {(snapshot: object) => void} [opts.onPersist]  called on create and on every status change
+ * @param {(job: Job, from: JobStatus, to: JobStatus) => void} [opts.onTransition]  called after every successful
+ *                                            transition; a throwing listener is logged and ignored
+ * @param {{ error: Function }}  [opts.logger] default console
  * @returns {JobStore}
  */
-const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace']);
+const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention']);
 
 export function createJobStore(opts = {}) {
   const now = opts.now ?? (() => new Date());
@@ -199,6 +204,8 @@ export function createJobStore(opts = {}) {
   const retentionMax = opts.retentionMax ?? 1000;
   const eventRetentionJobs = opts.eventRetentionJobs ?? 50;
   const onPersist = opts.onPersist ?? null;
+  const onTransition = opts.onTransition ?? null;
+  const logger = opts.logger ?? console;
   /** ids of finished jobs, oldest finish first */
   const finishedOrder = [];
   /** @type {Map<string, { events: JobEvent[], nextSeq: number, subs: Set<(e: JobEvent) => void> }>} */
@@ -229,6 +236,17 @@ export function createJobStore(opts = {}) {
     if (!onPersist) return;
     try { onPersist(snapshot(job)); } catch { /* persistence must never break a job */ }
   };
+  const copyAttention = (a) => (a ? { ...a, options: [...(a.options ?? [])] } : null);
+  const notify = (job, from, to) => {
+    if (!onTransition) return;
+    const failed = (err) => logger.error(`[jobs] onTransition listener failed for ${job.id} (${from} -> ${to}):`, err);
+    try {
+      // an async listener must not end as an unhandled rejection either
+      onTransition(job, from, to)?.then?.(undefined, failed);
+    } catch (err) {
+      failed(err);
+    }
+  };
   const snapshot = (job) => {
     const terminal = TERMINAL_STATUSES.has(job.status);
     return {
@@ -249,6 +267,7 @@ export function createJobStore(opts = {}) {
       resume_of: job.resume_of,
       request_id: job.request_id,
       actor: job.actor,
+      attention: copyAttention(job.attention),
       history: job.history.map((h) => ({ ...h })),
       ...(terminal ? { log: [...job.log.lines] } : {}),
     };
@@ -307,6 +326,7 @@ export function createJobStore(opts = {}) {
         resume_of: resumeOf,
         request_id: requestId,
         actor,
+        attention: null,
         log: new LogBuffer(logCapacity),
         history: [{ status: STATUS.QUEUED, at: createdAt }],
       };
@@ -340,6 +360,7 @@ export function createJobStore(opts = {}) {
       }
       persist(job);
       if (TERMINAL_STATUSES.has(to)) onFinished(id);
+      notify(job, from, to);
       return job;
     },
 
@@ -398,6 +419,7 @@ export function createJobStore(opts = {}) {
         resume_of: job.resume_of,
         request_id: job.request_id,
         actor: job.actor,
+        attention: copyAttention(job.attention),
       };
     },
 
@@ -492,6 +514,7 @@ export function createJobStore(opts = {}) {
           resume_of: r.resume_of ?? null,
           request_id: r.request_id ?? null,
           actor: r.actor ?? null,
+          attention: r.attention ?? null,
           log,
           history: Array.isArray(r.history) ? r.history.map((h) => ({ status: h.status, at: h.at })) : [],
         };
