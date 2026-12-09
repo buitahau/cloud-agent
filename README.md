@@ -432,6 +432,8 @@ project folder (the server logs why). The full digest never includes file conten
 | POST | `/admin/api/requests/<id>/abandon` | body `{}` → 200 + the request; 409 if not open, 404 if unknown; audited `request.abandon` |
 | GET | `/admin/api/chat/messages?conversation=web&after=&limit=` | `{messages:[{id, conversation_id, at, role, author, text, meta, action_state}]}` in id order; `limit` 1..200 (default 100) |
 | POST | `/admin/api/chat/messages` | `{text}` (non-empty, ≤ 8 kB) → `202 {id}` of the stored user message; 400 bad text |
+| POST | `/admin/api/chat/actions/<id>/confirm` | `<id>` = id of a chat message with `meta.action` (a pending `run`, `answer` or `abandon` card of a `deploy` project) → 200 `{state:"confirmed", job_id?}`; 409 if not `pending`, expired (older than 24 h or its request is no longer open) or the execution failed (`{error, state}`); 403 without the `confirm` / `confirm_deploy` capability; audited `chat.confirm` with `proposed_for` |
+| POST | `/admin/api/chat/actions/<id>/cancel` | → 200 `{state:"cancelled"}`; 409 unless `pending`; audited `chat.cancel` |
 
 **Required headers** on every non-GET request: `Content-Type: application/json` and `X-Admin-Request: 1`. A browser
 `Origin` must match the host, and `Sec-Fetch-Site` must be `same-origin` or absent; otherwise 403. Errors are

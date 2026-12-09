@@ -3,7 +3,7 @@
 export const API_BASE = `${location.origin}/admin/api`;
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string, public problems: string[] = [], public fallback: string | null = null) {
+  constructor(public status: number, message: string, public problems: string[] = [], public fallback: string | null = null, public state: string | null = null) {
     super(message);
     this.name = 'ApiError';
   }
@@ -14,15 +14,17 @@ async function toApiError(res: Response): Promise<ApiError> {
   let msg = `HTTP ${res.status}`;
   let problems: string[] = [];
   let fallback: string | null = null;
+  let state: string | null = null;
   try {
-    const b = (await res.json()) as { error?: unknown; problems?: unknown; fallback?: unknown };
+    const b = (await res.json()) as { error?: unknown; problems?: unknown; fallback?: unknown; state?: unknown };
+    if (typeof b.state === 'string') state = b.state;
     if (typeof b.fallback === 'string') fallback = b.fallback;
     if (typeof b.error === 'string' && b.error) msg = b.error;
     if (Array.isArray(b.problems)) problems = b.problems.filter((p): p is string => typeof p === 'string');
   } catch {
     /* not JSON */
   }
-  return new ApiError(res.status, msg, problems, fallback);
+  return new ApiError(res.status, msg, problems, fallback, state);
 }
 
 export async function getJson<T>(path: string): Promise<T> {

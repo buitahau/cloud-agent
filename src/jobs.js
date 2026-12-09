@@ -230,7 +230,7 @@ function freshPrompt(request, answer) {
 }
 
 /** @returns {{ ok: true, prompt: string } | { ok: false, error: string }} */
-function parseAnswer(body, options) {
+export function parseAnswer(body, options) {
   const { text, option } = /** @type {Record<string, unknown>} */ (body ?? {});
   const has = (v) => v !== undefined && v !== null; // form clients send unset fields as null
   if (has(text) === has(option)) return { ok: false, error: 'send either "text" or "option"' };

@@ -16,10 +16,11 @@ import { createAdminRouter, adminConfigFrom } from './admin.js';
 import { createClaudeRunner } from './claudeRunner.js';
 import { createWorker } from './worker.js';
 import { createRequestStore, abandonRequest } from './requestStore.js';
-import { answerRequest } from './jobs.js';
+import { answerRequest, submitJob } from './jobs.js';
 import { createChatStore, startChatPruning } from './chatStore.js';
 import { createChatCore } from './chat/core.js';
 import { createCommandHandler } from './chat/commands.js';
+import { createChatActions } from './chat/actions.js';
 import { buildDigest } from './digest.js';
 import { readStatusFile } from './lib/statusFile.js';
 import { createApp, startServer } from './server.js';
@@ -200,6 +201,14 @@ export async function main() {
     secretEnvNames,
   });
   const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs });
+  const chatActions = createChatActions({
+    chatStore, chat, repos, requests,
+    submit: (input) => submitJob({ store, worker, requests, logger: console }, input),
+    answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
+    abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: console }),
+    insertAudit: repoStore.insertAudit,
+    logger: console,
+  });
   const adminRouter = config.adminPassword
     ? createAdminRouter({
       config: adminConfigFrom(config),
@@ -210,12 +219,14 @@ export async function main() {
       requests,
       chat,
       chatStore,
+      chatActions,
       listOpenRequests: () => requests.listOpen(),
       gitInfo: (id) => repos.gitInfo(id),
     })
     : undefined;
   chat.addHandler(createCommandHandler({
     requests,
+    actions: chatActions,
     answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
     abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: console }),
     getDigest: ({ project = null } = {}) => buildDigest({

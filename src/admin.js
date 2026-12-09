@@ -48,6 +48,7 @@ const DEFAULT_PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)
  * @param {import('./requestStore.js').RequestStore} [deps.requests]   input requests; omitted = no /api/requests routes, no run guard
  * @param {import('./chat/core.js').ChatCore} [deps.chat]   chat core; omitted = no /api/chat routes
  * @param {import('./chatStore.js').ChatStore} [deps.chatStore]   chat message store (with deps.chat)
+ * @param {import('./chat/actions.js').ChatActions} [deps.chatActions]   pending chat actions; omitted = no /api/chat/actions routes
  * @param {{ info: Function, error: Function }} [deps.logger=console]   [audit] lines
  * @param {() => number} [deps.now]            ms clock (tests)
  * @param {() => object[]} [deps.listOpenRequests]  open input requests of the digest (default none)
@@ -331,6 +332,20 @@ export function createAdminRouter(deps) {
         }
         res.json({ messages: chatStore.listAfter(conversation, Number(after), Number(limit)) });
       });
+
+      if (deps.chatActions) {
+        const { chatActions } = deps;
+        for (const verb of /** @type {const} */ (['confirm', 'cancel'])) {
+          api.post(`/chat/actions/:id/${verb}`, (req, res) => {
+            if (!/^[1-9]\d{0,15}$/.test(req.params.id)) {
+              res.status(404).json({ error: 'action not found' });
+              return;
+            }
+            const out = chatActions[verb](Number(req.params.id), { actor: config.adminUser, channel: 'web' });
+            res.status(out.status).json(out.body);
+          });
+        }
+      }
     }
 
     api.get('/audit', (req, res) => {

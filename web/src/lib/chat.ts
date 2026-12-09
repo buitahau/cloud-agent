@@ -1,5 +1,5 @@
 // Pure chat helpers. Only type imports: test/chatPage.test.js loads this file in Node.
-import type { ChatMessage } from '../api/types';
+import type { ActionState, ChatAction, ChatMessage } from '../api/types';
 
 /** Mirrors MAX_TEXT_BYTES in src/chat/core.js. */
 export const MAX_CHAT_BYTES = 8 * 1024;
@@ -33,6 +33,12 @@ export function mergeMessages(current: ChatMessage[], incoming: ChatMessage[]): 
   const byId = new Map(current.map((m) => [m.id, m]));
   for (const m of incoming) byId.set(m.id, m);
   return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+/** Replace `action_state` of one held message (the card's new state comes back in the confirm/cancel response). */
+export function patchActionState(messages: ChatMessage[], id: number, state: ActionState): ChatMessage[] {
+  if (!messages.some((m) => m.id === id && m.action_state !== state)) return messages;
+  return messages.map((m) => (m.id === id ? { ...m, action_state: state } : m));
 }
 
 /**
@@ -101,3 +107,26 @@ export function requestIdsOf(meta: Record<string, unknown>): number[] {
 export const answerCommand = (id: number, answer: string) => `#${id} ${answer.trim()}`;
 export const optionCommand = (id: number, n: number) => `#${id} ${n}`;
 export const abandonCommand = (id: number) => `/abandon ${id}`;
+
+/** Mirrors ACTION_TTL_MS in src/chat/actions.js: a pending action older than this expires on confirm. */
+export const ACTION_TTL_MS = 24 * 3600 * 1000;
+
+/** The confirmable action of a message, or null. */
+export function actionOf(meta: Record<string, unknown>): ChatAction | null {
+  const a = meta.action as Partial<ChatAction> | undefined;
+  if (!a || typeof a !== 'object') return null;
+  if (a.type !== 'run' && a.type !== 'answer' && a.type !== 'abandon') return null;
+  if (typeof a.project !== 'string' || typeof a.text !== 'string') return null;
+  return a as ChatAction;
+}
+
+/**
+ * The state a card shows: a pending action older than 24 h, or whose request is no longer open, is shown as expired
+ * (the server sets it on confirm). `requestState` is undefined while unknown.
+ */
+export function shownActionState(state: ActionState, action: ChatAction, at: string, nowMs: number, requestState?: string): ActionState {
+  if (state !== 'pending') return state;
+  if (nowMs - Date.parse(at) > ACTION_TTL_MS) return 'expired';
+  if (action.type !== 'run' && requestState !== undefined && requestState !== 'open') return 'expired';
+  return 'pending';
+}

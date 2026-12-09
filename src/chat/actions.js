@@ -1,0 +1,168 @@
+// src/chat/actions.js
+// Pending chat actions: a `run`, `answer` or `abandon` that waits for a human click. Deploy projects always go through a
+// card (stored assistant message with meta.action and action_state 'pending'); dev projects run /run at once. Confirm
+// re-validates and executes through the same code paths as the REST routes (submitJob / answerRequest / abandonRequest),
+// cancel and expiry only change the state. Every decision is audited (`chat.confirm`, `chat.cancel`).
+
+import { isValidRepoId } from '../lib/validate.js';
+import { MAX_TEXT_BYTES } from './core.js';
+
+export const ACTION_TYPES = Object.freeze(['run', 'answer', 'abandon']);
+/** A pending action older than this is expired on confirm. */
+export const ACTION_TTL_MS = 24 * 3600 * 1000;
+const NOT_OPEN = 'already answered or abandoned';
+
+/** @param {unknown} a */
+const isAction = (a) => a !== null && typeof a === 'object' && ACTION_TYPES.includes(/** @type {any} */ (a).type) && typeof /** @type {any} */ (a).project === 'string';
+const failure = (status, error, extra = {}) => ({ ok: false, status, body: { error, ...extra } });
+
+/**
+ * @param {Object} deps
+ * @param {import('../chatStore.js').ChatStore} deps.chatStore
+ * @param {Pick<import('./core.js').ChatCore, 'post'|'authorize'>} deps.chat
+ * @param {Pick<import('../repoRegistry.js').RepoRegistry, 'get'>} deps.repos
+ * @param {Pick<import('../requestStore.js').RequestStore, 'get'>} deps.requests
+ * @param {(input: { repo: object, body: object, ignoreBranch: boolean, actor: string }) => ReturnType<typeof import('../jobs.js').submitJob>} deps.submit
+ * @param {(input: { id: number, body: object, actor: string }) => ReturnType<typeof import('../jobs.js').answerRequest>} deps.answer
+ * @param {(id: number, ctx: { actor: string }) => boolean} deps.abandon
+ * @param {(entry: { actor: string, action: string, repoId?: string|null, details?: object }) => void} [deps.insertAudit]
+ * @param {() => number} [deps.now]   ms clock
+ * @param {{ info: Function, error: Function }} [deps.logger]
+ */
+export function createChatActions({ chatStore, chat, repos, requests, submit, answer, abandon, insertAudit, now = Date.now, logger = console }) {
+  const projectOf = (id) => (isValidRepoId(id) ? repos.get(id)?.config ?? null : null);
+
+  function audit(actor, action, a, details) {
+    try {
+      insertAudit?.({ actor, action, repoId: a.project, details: { type: a.type, project: a.project, ...details } });
+      logger.info(`[audit] ${actor} ${action} ${a.project} ${JSON.stringify({ type: a.type, ...details })}`);
+    } catch (err) {
+      logger.error(`[chat] could not audit ${action}: ${err.message}`);
+    }
+  }
+
+  /** Re-check what the action needs; null when it can run. */
+  function problem(a) {
+    const project = projectOf(a.project);
+    if (!project) return 'project not found';
+    if (project.enabled === false) return 'project is disabled';
+    if (a.type !== 'abandon' && Buffer.byteLength(String(a.text ?? '')) > MAX_TEXT_BYTES) return `text exceeds ${MAX_TEXT_BYTES} bytes`;
+    return null;
+  }
+
+  /** @returns {{ ok: true, job?: { id: string }, text: string } | { ok: false, error: string }} */
+  function execute(a, actor) {
+    if (a.type === 'run') {
+      const out = submit({ repo: /** @type {object} */ (projectOf(a.project)), body: { prompt: a.text }, ignoreBranch: true, actor });
+      return out.ok ? { ok: true, job: out.job, text: `started job ${out.job.id} on ${a.project}` } : { ok: false, error: out.body.error };
+    }
+    if (a.type === 'answer') {
+      const out = answer({ id: a.request_id, body: { text: a.text }, actor });
+      return out.ok ? { ok: true, job: out.job, text: `#${a.request_id} answered; resume job ${out.job.id} queued` } : { ok: false, error: out.body.error };
+    }
+    return abandon(a.request_id, { actor }) ? { ok: true, text: `#${a.request_id} abandoned` } : { ok: false, error: NOT_OPEN };
+  }
+
+  /**
+   * The reply that stores a pending action card for `ctx` (a command handler returns it; nothing is executed).
+   * @param {import('./core.js').InboundContext} ctx
+   * @param {{ type: 'run'|'answer'|'abandon', project: string, text: string, request_id?: number }} action
+   */
+  function card(ctx, action) {
+    const deploy = projectOf(action.project)?.projectType === 'deploy';
+    return {
+      body: `Proposed: ${action.type} on ${action.project}`,
+      action: { ...action, ...(deploy ? { deploy: true } : {}) },
+      actionState: 'pending',
+      meta: { proposed_for: { message_id: ctx.message.id, author: ctx.author } },
+    };
+  }
+
+  return {
+    card,
+    /** 'dev' | 'deploy' of a project, null when it does not exist. */
+    projectType: (id) => projectOf(id)?.projectType ?? null,
+
+    /**
+     * `/run <project> <prompt>`: a dev project starts a job now, a deploy project gets a pending card.
+     * @param {import('./core.js').InboundContext} ctx
+     * @returns {string | { body: string, meta?: object, action?: object, actionState?: string }}
+     */
+    run(ctx, args) {
+      const m = /^(\S+)\s+([\s\S]+)$/.exec(args);
+      if (!m) return 'usage: /run <project> <prompt>';
+      const id = m[1].toLowerCase();
+      const project = projectOf(id);
+      if (!project) return `unknown project ${id}`;
+      if (project.enabled === false) return `${id} is disabled`;
+      if (project.projectType === 'deploy') return card(ctx, { type: 'run', project: id, text: m[2] });
+      const out = submit({ repo: project, body: { prompt: m[2] }, ignoreBranch: true, actor: ctx.author });
+      if (out.ok) return { body: `started job ${out.job.id} on ${id}`, meta: { job_id: out.job.id } };
+      const open = /** @type {any} */ (out.body).request;
+      if (open != null) return { body: `${id} waits for an answer to #${open}; answer it (#${open} <text>) or abandon it (/abandon ${open})`, meta: { request_id: open } };
+      return `${id}: ${out.body.error}`;
+    },
+
+    /**
+     * Confirm a pending action. Only `pending` can be confirmed (409 otherwise); an action older than 24 h, or whose
+     * request is no longer open, becomes `expired` (409).
+     * @returns {{ ok: true, status: 200, body: { state: 'confirmed', job_id?: string } } | { ok: false, status: number, body: { error: string, state?: string } }}
+     */
+    confirm(id, { actor, channel = 'web' }) {
+      const msg = chatStore.get(id);
+      const a = msg?.meta?.action;
+      if (!msg || !isAction(a)) return failure(404, 'action not found');
+      const deploy = a.deploy === true || projectOf(a.project)?.projectType === 'deploy';
+      // The capability check runs before anything is read or changed.
+      if (!chat.authorize(channel, actor, 'confirm') || (deploy && !chat.authorize(channel, actor, 'confirm_deploy'))) {
+        return failure(403, 'not allowed to confirm this action');
+      }
+      if (msg.action_state !== 'pending') return failure(409, `action is ${msg.action_state ?? 'not pending'}`, { state: msg.action_state });
+      const stale = now() - Date.parse(msg.at) > ACTION_TTL_MS;
+      if (stale || (a.type !== 'run' && requests.get(a.request_id)?.state !== 'open')) {
+        chatStore.setActionState(id, 'pending', 'expired');
+        audit(actor, 'chat.confirm', a, { message_id: id, result: 'expired' });
+        return failure(409, stale ? 'action expired' : NOT_OPEN, { state: 'expired' });
+      }
+      if (!chatStore.setActionState(id, 'pending', 'confirmed')) return failure(409, 'action is no longer pending');
+      const details = { message_id: id, proposed_for: msg.meta.proposed_for ?? null, ...(a.request_id != null ? { request: a.request_id } : {}) };
+
+      let result;
+      try {
+        const bad = problem(a);
+        result = bad ? { ok: false, error: bad } : execute(a, actor);
+      } catch (err) {
+        logger.error(`[chat] executing action ${id} failed:`, err);
+        result = { ok: false, error: 'internal error' };
+      }
+      audit(actor, 'chat.confirm', a, { ...details, result: result.ok ? 'ok' : 'failed' });
+      if (!result.ok) {
+        chatStore.setActionState(id, 'confirmed', 'failed');
+        chat.post(msg.conversation_id, { role: 'system', author: 'system', text: `${a.type} on ${a.project} failed: ${result.error}`, meta: { action_id: id } });
+        return failure(409, result.error, { state: 'failed' });
+      }
+      try {
+        chat.post(msg.conversation_id, {
+          text: result.text, author: 'commands', meta: { command: 'confirm', action_id: id, ...(result.job ? { job_id: result.job.id } : {}) },
+        });
+      } catch (err) {
+        // The action already ran; a failed result message must not turn it into an error response.
+        logger.error(`[chat] posting the result of action ${id} failed:`, err);
+      }
+      return { ok: true, status: 200, body: { state: 'confirmed', ...(result.job ? { job_id: result.job.id } : {}) } };
+    },
+
+    /** Cancel a pending action (409 unless `pending`). */
+    cancel(id, { actor, channel = 'web' }) {
+      const msg = chatStore.get(id);
+      const a = msg?.meta?.action;
+      if (!msg || !isAction(a)) return failure(404, 'action not found');
+      if (!chat.authorize(channel, actor, 'chat')) return failure(403, 'not allowed to cancel this action');
+      if (!chatStore.setActionState(id, 'pending', 'cancelled')) return failure(409, `action is ${msg.action_state ?? 'not pending'}`, { state: msg.action_state });
+      audit(actor, 'chat.cancel', a, { message_id: id, proposed_for: msg.meta.proposed_for ?? null });
+      return { ok: true, status: 200, body: { state: 'cancelled' } };
+    },
+  };
+}
+
+/** @typedef {ReturnType<typeof createChatActions>} ChatActions */

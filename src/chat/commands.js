@@ -1,9 +1,10 @@
 // src/chat/commands.js
 // Deterministic slash commands (no LLM, no claude process): /status, /running, /stuck, /help. Answered from the
-// digest. /answer, /abandon and `#<code>` act on input requests when the request deps are given (task 004); /run is
-// recognised here but delegated to a later handler (task 005).
+// digest. /answer, /abandon and `#<code>` act on input requests when the request deps are given (task 004); /run and
+// the deploy-project cards need `actions` (src/chat/actions.js, task 005), without it /run is delegated.
 
 import { renderDigestText, duration } from '../digest.js';
+import { parseAnswer } from '../jobs.js';
 
 /** Commands answered here. */
 export const COMMANDS = Object.freeze([
@@ -15,8 +16,6 @@ export const COMMANDS = Object.freeze([
   ['/run <project> <prompt>', 'start a run on a project'],
   ['/help', 'this list'],
 ]);
-/** Recognised command names that other handlers answer; this module returns falsy for them. */
-const DELEGATED = new Set(['run']);
 const NOT_OPEN = 'already answered or abandoned';
 const codeOf = (token) => {
   const m = /^#?(\d{1,16})$/.exec(token ?? '');
@@ -45,8 +44,10 @@ const text = (t, command) => ({ text: t, author: 'commands', meta: { command } }
  *        /answer, /abandon and #<code>; without them those stay delegated
  * @param {(input: { id: number, body: object, actor: string }) => ReturnType<typeof import('../jobs.js').answerRequest>} [deps.answer]
  * @param {(id: number, ctx: { actor: string }) => boolean} [deps.abandon]   false when the request was not open
+ * @param {import('./actions.js').ChatActions} [deps.actions]   enables /run; answers and abandons of deploy projects
+ *        become pending action cards instead of executing
  */
-export function createCommandHandler({ getDigest, requests, answer, abandon }) {
+export function createCommandHandler({ getDigest, requests, answer, abandon, actions }) {
   const requestsEnabled = Boolean(requests && answer && abandon);
   const status = (args) => {
     const id = args.split(/\s+/)[0].toLowerCase();
@@ -87,6 +88,13 @@ export function createCommandHandler({ getDigest, requests, answer, abandon }) {
     if (id === null || !rest) return 'usage: /answer <code> <text>  or  #<code> <text or option number>';
     const request = requests.get(id);
     if (!request) return `request #${id} not found`;
+    if (actions?.projectType(request.repo_id) === 'deploy') {
+      // Deploy projects: the exact text goes on a card; nothing runs until Confirm.
+      if (request.state !== 'open') return `#${id}: ${NOT_OPEN}`;
+      const picked = parseAnswer(request.options.length > 0 && /^\d{1,6}$/.test(rest) ? { option: Number(rest) } : { text: rest }, request.options);
+      if (!picked.ok) return `#${id}: ${picked.error}`;
+      return actions.card(ctx, { type: 'answer', project: request.repo_id, request_id: id, text: picked.prompt });
+    }
     const body = request.options.length > 0 && /^\d{1,6}$/.test(rest) ? { option: Number(rest) } : { text: rest };
     const out = answer({ id, body, actor: ctx.author });
     if (out.ok) return { body: `#${id} answered; resume job ${out.job.id} queued`, meta: { job_id: out.job.id } };
@@ -97,7 +105,12 @@ export function createCommandHandler({ getDigest, requests, answer, abandon }) {
   const abandonCmd = (ctx, args) => {
     const id = codeOf(args.split(/\s+/)[0]);
     if (id === null) return 'usage: /abandon <code>';
-    if (!requests.get(id)) return `request #${id} not found`;
+    const request = requests.get(id);
+    if (!request) return `request #${id} not found`;
+    if (actions?.projectType(request.repo_id) === 'deploy') {
+      if (request.state !== 'open') return `#${id}: ${NOT_OPEN}`;
+      return actions.card(ctx, { type: 'abandon', project: request.repo_id, request_id: id, text: `abandon #${id}` });
+    }
     return abandon(id, { actor: ctx.author }) ? `#${id} abandoned` : `#${id}: ${NOT_OPEN}`;
   };
 
@@ -108,10 +121,10 @@ export function createCommandHandler({ getDigest, requests, answer, abandon }) {
     const cmd = parseCommand(ctx.text);
     if (!cmd) return false;
     const isRequestCmd = cmd.name.startsWith('#') || cmd.name === 'answer' || cmd.name === 'abandon';
-    if (DELEGATED.has(cmd.name) || (isRequestCmd && !requestsEnabled)) return false;
+    if ((cmd.name === 'run' && !actions) || (isRequestCmd && !requestsEnabled)) return false;
     const reply = (body, name) => {
-      const { body: t, meta } = typeof body === 'string' ? { body, meta: {} } : body;
-      ctx.reply({ ...text(t, name), meta: { command: name, ...meta } });
+      const { body: t, meta, action, actionState } = typeof body === 'string' ? { body, meta: {} } : body;
+      ctx.reply({ ...text(t, name), meta: { command: name, ...meta }, ...(action ? { action, actionState } : {}) });
       return true;
     };
     if (isRequestCmd) {
@@ -126,6 +139,9 @@ export function createCommandHandler({ getDigest, requests, answer, abandon }) {
       return reply(answerCmd(ctx, cmd.name, cmd.args), name);
     }
     switch (cmd.name) {
+      case 'run':
+        if (!ctx.authorize?.('run')) return reply('not allowed to run projects', 'run');
+        return reply(actions.run(ctx, cmd.args), 'run');
       case 'status': return reply(status(cmd.args), 'status');
       case 'running': return reply(running(), 'running');
       case 'stuck': return reply(stuck(), 'stuck');
