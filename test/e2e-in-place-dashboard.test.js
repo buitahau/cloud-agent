@@ -438,4 +438,27 @@ describe('in-place dashboard in headless Chrome (existing-source-folder 007)', {
       await page.goto(`${base}/admin/repos/${id}`);
       await waitText(page, `In-place: ${projects.other}`);
     }));
+
+  test('feature E2E-4 / AC11, AC16: deleting an in-place project from its page removes it from the dashboard and keeps its folder and files', { timeout: 120000 },
+    withShot('feature-E2E-4', async () => {
+      const id = 'ip-delete';
+      const folder = makeProject('proj-delete');
+      const created = await api(base, 'POST', '/admin/api/repos', { id, sourcePath: folder });
+      assert.equal(created.status, 201, `create failed: ${created.status} ${JSON.stringify(created.body)}`);
+      const files = fs.readdirSync(folder).sort();
+      await page.goto(`${base}/admin/repos/${id}`);
+      await waitText(page, `In-place: ${folder}`);
+      await clickButton(page, 'Delete');
+      await waitText(page, 'is not touched');
+      await until(() => page.eval(`(() => { const el = document.getElementById('confirm-repo-id'); if (!el) return false; el.focus(); return true; })()`),
+        { what: 'delete confirmation field' });
+      await page.send('Input.insertText', { text: id });
+      await clickButton(page, 'Delete repository');
+      await waitText(page, `Deleted ${id}`);
+      // Back on the overview: neither a card nor a navigation entry links to the project any more.
+      await until(() => page.eval(`['/admin', '/admin/'].includes(location.pathname) && !document.querySelector('a[href$="/repos/${id}"]')`),
+        { what: 'the project to leave the dashboard' });
+      assert.equal((await api(base, 'GET', `/admin/api/repos/${id}`)).status, 404);
+      assert.deepEqual(fs.readdirSync(folder).sort(), files, 'the folder and its files are still on disk');
+    }));
 });
