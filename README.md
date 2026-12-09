@@ -12,29 +12,99 @@ Spec: [docs/PROJECT_OVERVIEW.md](docs/PROJECT_OVERVIEW.md). Design notes: [docs/
 Multi-repo + dashboard design: [docs/MULTI_REPO_PLAN.md](docs/MULTI_REPO_PLAN.md).
 Repos in SQLite + encrypted per-repo tokens: [docs/SQLITE_REPOS_PLAN.md](docs/SQLITE_REPOS_PLAN.md).
 
-## Setup
+## Quick start
 
-Requirements: Node ≥ 22.13 (for the built-in `node:sqlite`), git ≥ 2.31, Claude Code CLI (`claude`) on `PATH`.
-Run as a **non-root** user (claude refuses `bypassPermissions` as root).
+You need Node ≥ 22.13 to run the service (≥ 22.22 to build the dashboard), git ≥ 2.31 and the Claude Code CLI
+(`claude`, see [Claude CLI version](#claude-cli-version)) on `PATH`. Run everything as a **non-root** user: claude
+refuses `bypassPermissions` as root.
+
+> Jobs run with `bypassPermissions` by default and are **not sandboxed**: claude can do anything your OS user can.
+> Only add repos you trust.
+
+### 1. Install
 
 ```bash
 npm install
-
-# 1. Make sure this machine is logged in to your Claude subscription (once, interactive):
-claude auth status          # should show "authMethod": "claude.ai"
-# if not:  claude  → /login
-
-# 2. Configure
-openssl rand -base64 32           # → MASTER_KEY in .env
-cp .env.example .env              # MASTER_KEY, API_KEY, ADMIN_PASSWORD, ...
-
-# 3. Add repos: in the dashboard (/admin/ → Add repo, see "Admin dashboard"), with the admin API
-#    (see "Managing repos"), or import several at once into the empty database:
-cp repos.example.json repos.json                  # edit it
-read -rs GIT_TOKEN_WEB && export GIT_TOKEN_WEB    # one per auth.tokenEnv in repos.json; in the shell, NOT in .env
-node src/cli.js import repos.json                 # "Imported N repos (...)"
-unset GIT_TOKEN_WEB && rm repos.json              # not read again
+npm run build:web     # the admin dashboard; run it again after pulling changes in web/
 ```
+
+### 2. Log in to Claude
+
+```bash
+claude auth status    # should show "authMethod": "claude.ai"
+claude                # if it does not: run /login inside, then exit
+```
+
+The service uses this subscription login. Run it as the same OS user.
+
+### 3. Configure
+
+```bash
+cp .env.example .env
+openssl rand -base64 32     # MASTER_KEY: encrypts repo tokens; keep a copy somewhere safe
+openssl rand -hex 24        # API_KEY: for callers of the job API
+openssl rand -hex 24        # ADMIN_PASSWORD: for the dashboard (must differ from API_KEY)
+```
+
+Put the three values in `.env`. The other defaults work for a local run.
+
+### 4. Start
+
+```bash
+npm start             # or: npm run dev (restarts on code changes)
+```
+
+Wait for `Claude auth OK`, `Claude CLI flags OK` and `Listening on :8080`. A warning that no repos are configured is
+normal on the first start. Stop with Ctrl-C.
+
+### 5. Add a repo
+
+Open `http://localhost:8080/admin/` and log in as `admin` with your `ADMIN_PASSWORD`. Choose **Overview → Add repo**
+and enter:
+
+- an id such as `web` (`a-z`, `0-9`, `-`), used in the API path
+- the git URL and default branch
+- for https, an access token; for ssh, the path of a key under `SSH_KEYS_DIR`
+
+To work in a folder that already exists on the server, set `EXISTING_SOURCE_ROOTS` first (see
+[Repos](#repos-stored-in-sqlite)) and tick **Use an existing source folder on the server**. Claude then edits those
+files directly.
+
+### 6. Run a prompt
+
+From the dashboard, open the repo and click **Run**. Or call the API:
+
+```bash
+read -rs API_KEY      # paste the API_KEY from .env
+REPO=web
+curl -s -X POST localhost:8080/$REPO/run-agent \
+  -H "x-api-key: $API_KEY" -H 'Content-Type: application/json' \
+  -d '{"prompt":"Summarize what this project does"}'
+# → {"id":"job_...","status":"queued"}
+
+curl -s -H "x-api-key: $API_KEY" localhost:8080/$REPO/run-agent/<id>
+```
+
+Repeat the second call until `status` is `succeeded`, `failed` or `timeout`. The answer is in `result`, and `error`
+says why a job failed. More options (branch, live progress) are under [API](#api).
+
+### 7. Day to day
+
+- **Dashboard:** [Overview, jobs and repo settings](#admin-dashboard).
+- **When the agent needs a decision:** a warning appears on Overview. Answer it on the job page or in the chat, and
+  the same session resumes (see [Answering a request](#answering-a-request)).
+- **Chat** (`/admin/chat`): type `/status`, `/running`, `/stuck` or `/run <project> <prompt>`, or ask a question in
+  your own words. `/help` lists the [commands](#chat-commands).
+- **Server deployment:** see [Deploy (Docker + VPS)](#deploy-docker--vps).
+
+### If it does not start
+
+| What you see | What to do |
+|---|---|
+| Startup error listing settings | Fix each line it names in `.env` or your shell; `GIT_TOKEN*` and `REPOS_FILE` must not be set |
+| Claude login or flag check fails | Log in again (step 2), or install the [pinned CLI version](#claude-cli-version) |
+| `/admin/` returns `503 dashboard not built` | `npm run build:web` |
+| `/admin/` returns 404 | Set `ADMIN_PASSWORD` (at least 8 characters) and restart |
 
 ### Repos (stored in SQLite)
 
@@ -49,6 +119,13 @@ token is read from the env var its `auth.tokenEnv` names, from the shell running
 any problem imports nothing and lists every problem. Restart the service afterwards so it loads the repos. The file
 is never read again. Docker: see [4. First deploy](#4-first-deploy-and-claude-login). With an empty database the
 service starts with 0 repos.
+
+```bash
+cp repos.example.json repos.json                  # edit it
+read -rs GIT_TOKEN_WEB && export GIT_TOKEN_WEB    # one per auth.tokenEnv in repos.json; in the shell, NOT in .env
+node src/cli.js import repos.json                 # "Imported N repos (...)"
+unset GIT_TOKEN_WEB && rm repos.json              # not read again
+```
 
 **Variables the service refuses.** The service never reads `REPOS_FILE`, `GIT_TOKEN` or `GIT_TOKEN_*` (nor the
 single-repo `REPO_URL`, `REPO_BRANCH`, `WORKSPACE_DIR`, `GIT_SSH_KEY_PATH`). While one is set, startup fails with one
