@@ -28,6 +28,7 @@ import { csrfGuard } from './lib/csrf.js';
 import { RepoMutationError } from './repoRegistry.js';
 import { abandonRequest } from './requestStore.js';
 import { buildDigest } from './digest.js';
+import { readStatusFile } from './lib/statusFile.js';
 import { submitJob, answerRequest, freshRunFromRequest, freshRunPromptPrefix } from './jobs.js';
 
 /** Prompt size limit of POST /admin/api/repos/:id/run. */
@@ -135,6 +136,7 @@ export function createAdminRouter(deps) {
           jobsPersisted: Boolean(deps.persistence),
           listOpenRequests: deps.listOpenRequests,
           gitInfo: deps.gitInfo,
+          readStatusFile: (repo) => readStatusFile(repo, logger),
         },
         { view: 'admin', project: project || null },
       ));

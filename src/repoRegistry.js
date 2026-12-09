@@ -17,6 +17,7 @@ import path from 'node:path';
 import { createGitSync, createNoSync, normalizeRemote, readGitInfo as defaultReadGitInfo } from './gitSync.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { validateRepoInput, validateToken, isSameOrInside } from './lib/repoValidate.js';
+import { resolveStatusFile } from './lib/statusFile.js';
 import { validateRepoUrl } from './lib/validate.js';
 import { originOf } from './secrets.js';
 
@@ -550,8 +551,7 @@ export function createRepoRegistry(opts) {
       const e = entries.get(id);
       if (!e?.config.statusFile) return false;
       try {
-        const real = fs.realpathSync(path.join(e.workspaceDir, e.config.statusFile));
-        return isSameOrInside(real, fs.realpathSync(e.workspaceDir)) && fs.statSync(real).isFile();
+        return fs.statSync(resolveStatusFile(e.workspaceDir, e.config.statusFile)).isFile();
       } catch {
         return false;
       }

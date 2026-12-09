@@ -44,7 +44,7 @@ const redactText = (s) => (s == null ? s : REDACTIONS.reduce((out, [re, to]) => 
 const redactClipped = (s) => clipChars(redactText(s), MAX_TEXT_CHARS);
 
 /**
- * The view that may leave the server: no paths, URLs, result text or dirty counts; free text is masked.
+ * The view that may leave the server: no paths, URLs, result text, status-file text or dirty counts; free text is masked.
  * Masking is pattern-based. Known limit: a path with spaces is masked only up to the first space, so the rest of it
  * (a relative fragment) stays.
  * @param {Digest} digest
@@ -55,7 +55,8 @@ export function redactExternal(digest) {
     ...digest,
     view: 'external',
     projects: digest.projects.map((p) => {
-      const out = { ...p, description: redactText(p.description) };
+      const { status_text: _text, status_truncated: _cut, ...shared } = p;
+      const out = { ...shared, description: redactText(p.description) };
       if (p.last_job) {
         const { result: _result, ...rest } = p.last_job;
         out.last_job = rest;
@@ -79,6 +80,8 @@ export function redactExternal(digest) {
  * @property {() => Array<import('./requestStore.js').InputRequest>} [listOpenRequests]
  * @property {(id: string) => { branch: string, head: string, dirty: number }|null} [gitInfo]
  * @property {() => number} [now]      ms clock
+ * @property {(repo: object) => { text: string, truncated: boolean }|null} [readStatusFile]  head of a repo's status
+ *           file, given its repos.status(); called only for a single-project admin digest
  */
 
 /**
@@ -148,6 +151,13 @@ export function buildDigest(deps, { view = 'admin', project = null } = {}) {
       && job.workspace.dirty_after > 0,
   } : null);
 
+  // File content only when one project is asked for, and never for a view that leaves the server.
+  const withStatusText = project !== null && view === 'admin' && Boolean(deps.readStatusFile);
+  const statusText = (st) => {
+    const head = deps.readStatusFile(st);
+    return { status_text: head?.text ?? null, status_truncated: head?.truncated ?? false };
+  };
+
   const ids = repos.ids().filter((id) => project === null || id === project);
   const projects = ids.map((id) => {
     const st = repos.status(id, store, worker);
@@ -173,6 +183,7 @@ export function buildDigest(deps, { view = 'admin', project = null } = {}) {
       // Commits only count for in-place projects (a clone's history says nothing about work done here).
       started: Boolean(agg?.any || git?.head || repos.hasStatusFile?.(id)),
       ...(st.in_place ? { git: git ? { ...git } : null } : {}),
+      ...(withStatusText && st.status_file ? statusText(st) : {}),
     };
   });
 
