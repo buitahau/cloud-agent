@@ -4,7 +4,7 @@
 - **Status:** Done
 - **Assignee:** developer
 - **Depends on:** none
-- **Branch / PR:** `feat/project-metadata-fields` (PR not opened yet)
+- **Branch / PR:** `feat/project-metadata-fields` · https://github.com/buitahau/cloud-agent/pull/40
 
 ## Description
 Add `project_type` (`dev`/`deploy`), `description` and `status_file` to projects: migration, validation, admin API and form fields, and a "deploy" tag in the dashboard.
