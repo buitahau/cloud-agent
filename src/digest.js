@@ -208,7 +208,7 @@ const rank = (p) => {
   if (p.run.state === 'running') return 1;
   return p.run.state === 'queued' ? 2 : 3;
 };
-const duration = (s) => (s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m`);
+export const duration = (s) => (s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : `${Math.floor(s / 3600)}h${Math.floor((s % 3600) / 60)}m`);
 const usd = (n) => `$${n.toFixed(2)}`;
 
 /** One line; the parts that matter most come first because the end is what gets clipped. */

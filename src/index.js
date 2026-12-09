@@ -18,6 +18,9 @@ import { createWorker } from './worker.js';
 import { createRequestStore } from './requestStore.js';
 import { createChatStore, startChatPruning } from './chatStore.js';
 import { createChatCore } from './chat/core.js';
+import { createCommandHandler } from './chat/commands.js';
+import { buildDigest } from './digest.js';
+import { readStatusFile } from './lib/statusFile.js';
 import { createApp, startServer } from './server.js';
 
 /**
@@ -210,6 +213,15 @@ export async function main() {
       gitInfo: (id) => repos.gitInfo(id),
     })
     : undefined;
+  chat.addHandler(createCommandHandler({
+    getDigest: ({ project = null } = {}) => buildDigest({
+      repos, store, worker,
+      jobsPersisted: Boolean(persistence),
+      listOpenRequests: () => requests.listOpen(),
+      gitInfo: (id) => repos.gitInfo(id),
+      readStatusFile: (repo) => readStatusFile(repo, console),
+    }, { view: 'admin', project }),
+  }));
   const app = createApp({ config, store, worker, repos, requests, adminRouter });
   const ids = repos.ids();
   if (ids.length === 0) {
