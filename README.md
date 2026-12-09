@@ -430,6 +430,8 @@ project folder (the server logs why). The full digest never includes file conten
 | POST | `/admin/api/requests/<id>/answer` | `{text}` (non-empty, ≤ 8 kB) or `{option: n}` (1-based) → `202 {job_id}`; 400 bad input, 404 unknown, 409 if not open, 409 `{error, fallback:"fresh-run"}` if the project is disabled/deleted or its workspace changed (see [Answering a request](#answering-a-request)); audited `job.resume` |
 | POST | `/admin/api/requests/<id>/fresh-run` | same body as `answer` → `202 {job_id}` of a new run (see [Fresh run with context](#fresh-run-with-context)); 400 bad input, 404 unknown, 409 if not open, if the project is disabled/deleted or while another request blocks it; audited `job.create` with `fresh_run_of` |
 | POST | `/admin/api/requests/<id>/abandon` | body `{}` → 200 + the request; 409 if not open, 404 if unknown; audited `request.abandon` |
+| GET | `/admin/api/chat/messages?conversation=web&after=&limit=` | `{messages:[{id, conversation_id, at, role, author, text, meta, action_state}]}` in id order; `limit` 1..200 (default 100) |
+| POST | `/admin/api/chat/messages` | `{text}` (non-empty, ≤ 8 kB) → `202 {id}` of the stored user message; 400 bad text |
 
 **Required headers** on every non-GET request: `Content-Type: application/json` and `X-Admin-Request: 1`. A browser
 `Origin` must match the host, and `Sec-Fetch-Site` must be `same-origin` or absent; otherwise 403. Errors are

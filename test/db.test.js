@@ -301,3 +301,37 @@ test('migration 4 (digest 001 AC1) adds project metadata with defaults and keeps
     assert.throws(() => db.prepare("UPDATE repos SET project_type = 'prod'").run(), /CHECK constraint failed/);
   } finally { closeDb(db); }
 });
+
+test('migration 5 (chat 001 AC1) creates chat_messages with CHECKs and its index and keeps every repo_secrets row', async () => {
+  const { createKeyRing, encryptSecret, originOf } = await import('../src/secrets.js');
+  const { createRepoStore } = await import('../src/repoStore.js');
+  const ring = createKeyRing(Buffer.alloc(32, 9));
+  const db = openDb(':memory:');
+  try {
+    migrate(db, MIGRATIONS.slice(0, 4));
+    for (const id of ['one', 'two']) {
+      const url = `https://github.com/o/${id}.git`;
+      db.prepare("INSERT INTO repos (id,url,kind,created_at,updated_at) VALUES (?,?,'https','t','t')").run(id, url);
+      const e = encryptSecret(ring, `ghp_token_${id}_1234567890`, { repoId: id, name: 'token', origin: originOf(url) });
+      db.prepare('INSERT INTO repo_secrets (repo_id,name,alg,key_id,iv,ciphertext,tag,hint,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(id, 'token', e.alg, e.key_id, e.iv, e.ciphertext, e.tag, e.hint, 't');
+    }
+    assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 5)), { from: 4, to: 5 });
+    assert.equal(count(db, 'repo_secrets'), 2);
+    const cols = db.prepare('PRAGMA table_info(chat_messages)').all().map((c) => [c.name, c.notnull, c.dflt_value]);
+    assert.deepEqual(cols, [
+      ['id', 0, null], ['conversation_id', 1, null], ['at', 1, null], ['role', 1, null], ['author', 0, null],
+      ['text', 1, null], ['meta', 1, "'{}'"], ['action_state', 0, null],
+    ]);
+    const idx = db.prepare('PRAGMA index_info(chat_messages_conv)').all().map((c) => c.name);
+    assert.deepEqual(idx, ['conversation_id', 'id']);
+    const ins = (role, state) => db.prepare("INSERT INTO chat_messages (conversation_id,at,role,text,action_state) VALUES ('web','t',?,'x',?)").run(role, state);
+    ins('user', null);
+    ins('assistant', 'pending');
+    assert.throws(() => ins('bot', null), /CHECK constraint failed/);
+    assert.throws(() => ins('user', 'done'), /CHECK constraint failed/);
+    assert.equal(db.prepare('SELECT meta FROM chat_messages WHERE id = 1').get().meta, '{}');
+    const store = createRepoStore({ db, keyRing: ring });
+    for (const r of store.list()) assert.equal(store.getToken(r.id), `ghp_token_${r.id}_1234567890`);
+  } finally { closeDb(db); }
+});

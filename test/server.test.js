@@ -1339,3 +1339,103 @@ test('admin digest: ?project includes the status file head; the full digest does
     assert.ok(!('status_text' in all));
   });
 });
+
+// ---- orchestrator-chat 001 AC4: chat messages routes ----
+async function withChat(fn) {
+  const { createChatStore } = await import('../src/chatStore.js');
+  const { createChatCore } = await import('../src/chat/core.js');
+  const db = openDb(':memory:');
+  migrate(db);
+  const store = createJobStore();
+  const worker = { enqueue() {}, stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0, poke() {} };
+  const registry = repos();
+  const chatStore = createChatStore({ db });
+  const chat = createChatCore({ chatStore, logger: silent });
+  const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, chat, chatStore, publicDir: ADMIN_FIXTURE });
+  const app = createApp({ config: { apiKey: KEY }, store, worker, repos: registry, logger: silent, adminRouter });
+  const server = await startServer(app, 0, '127.0.0.1');
+  try {
+    await fn({ base: `http://127.0.0.1:${server.address().port}`, chat, chatStore });
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    closeDb(db);
+  }
+}
+
+test('chat routes: Basic auth required (401) and CSRF enforced on POST (403), nothing stored (AC4)', async () => {
+  await withChat(async ({ base, chatStore }) => {
+    assert.equal((await get(base, '/admin/api/chat/messages', {})).status, 401);
+    assert.equal((await get(base, '/admin/api/chat/messages', { 'x-api-key': KEY })).status, 401);
+    assert.equal((await send(base, 'POST', '/admin/api/chat/messages', { text: 'hi' }, W)).status, 401);
+    assert.equal((await send(base, 'POST', '/admin/api/chat/messages', { text: 'hi' }, { ...AUTH, 'content-type': 'application/json' })).status, 403);
+    assert.equal((await send(base, 'POST', '/admin/api/chat/messages', { text: 'hi' }, { ...AUTH, ...W, 'sec-fetch-site': 'cross-site' })).status, 403);
+    assert.deepEqual(chatStore.listAfter('web'), []);
+  });
+});
+
+test('chat POST -> 202 {id}; GET returns the user message (author = admin) then the system reply, in order, with meta parsed (AC4, AC6)', async () => {
+  await withChat(async ({ base }) => {
+    const res = await send(base, 'POST', '/admin/api/chat/messages', { text: '/status' });
+    assert.equal(res.status, 202);
+    const body = await res.json();
+    assert.deepEqual(Object.keys(body), ['id']);
+    assert.equal(typeof body.id, 'number');
+
+    const list = await (await get(base, '/admin/api/chat/messages?conversation=web&after=0', AUTH)).json();
+    assert.deepEqual(list.messages.map((m) => [m.role, m.author, m.conversation_id]), [['user', 'ops', 'web'], ['system', 'system', 'web']]);
+    assert.equal(list.messages[0].id, body.id);
+    assert.ok(list.messages[1].id > body.id);
+    assert.deepEqual(list.messages[0].meta, { pending: false });
+    assert.equal(typeof list.messages[1].meta, 'object');
+
+    const after = await (await get(base, `/admin/api/chat/messages?after=${body.id}`, AUTH)).json();
+    assert.deepEqual(after.messages.map((m) => m.role), ['system']);
+    const lim = await (await get(base, '/admin/api/chat/messages?limit=1', AUTH)).json();
+    assert.equal(lim.messages.length, 1);
+  });
+});
+
+test('chat GET shows meta.pending = true while an async handler has not replied (AC6)', async () => {
+  await withChat(async ({ base, chat }) => {
+    let release;
+    chat.addHandler(async (ctx) => { await new Promise((r) => { release = r; }); ctx.reply({ text: 'done' }); return true; });
+    const { id } = await (await send(base, 'POST', '/admin/api/chat/messages', { text: 'q' })).json();
+    const [m] = (await (await get(base, '/admin/api/chat/messages', AUTH)).json()).messages;
+    assert.equal(m.id, id);
+    assert.equal(m.meta.pending, true);
+    release();
+    await new Promise((r) => setTimeout(r, 20));
+    const msgs = (await (await get(base, '/admin/api/chat/messages', AUTH)).json()).messages;
+    assert.deepEqual(msgs.map((x) => x.meta.pending ?? null), [false, null]);
+  });
+});
+
+test('chat POST validates text: missing, empty, non-string, > 8 kB -> 400 {error}; admin body limit stays 64 kB (AC4)', async () => {
+  await withChat(async ({ base, chatStore }) => {
+    for (const body of [{}, { text: '' }, { text: '  ' }, { text: 5 }, { text: 'x'.repeat(8 * 1024 + 1) }]) {
+      const res = await send(base, 'POST', '/admin/api/chat/messages', body);
+      assert.equal(res.status, 400, JSON.stringify(body).slice(0, 40));
+      assert.equal(typeof (await res.json()).error, 'string');
+    }
+    assert.equal((await send(base, 'POST', '/admin/api/chat/messages', { text: 'x'.repeat(70 * 1024) })).status, 413);
+    assert.deepEqual(chatStore.listAfter('web'), []);
+    assert.equal((await send(base, 'POST', '/admin/api/chat/messages', { text: 'x'.repeat(8 * 1024) })).status, 202);
+  });
+});
+
+test('chat GET validates conversation, after and limit -> 400 (AC4)', async () => {
+  await withChat(async ({ base }) => {
+    for (const q of ['?after=-1', '?after=abc', '?limit=0', '?limit=201', '?limit=x', '?conversation=a%20b', '?after=1&after=2']) {
+      assert.equal((await get(base, `/admin/api/chat/messages${q}`, AUTH)).status, 400, q);
+    }
+    assert.equal((await get(base, '/admin/api/chat/messages?limit=200', AUTH)).status, 200);
+    assert.deepEqual(await (await get(base, '/admin/api/chat/messages?conversation=other', AUTH)).json(), { messages: [] });
+  });
+});
+
+test('chat routes do not exist without a chat core (AC4)', async () => {
+  await withAdmin(async ({ base }) => {
+    assert.equal((await get(base, '/admin/api/chat/messages', AUTH)).status, 404);
+  });
+});

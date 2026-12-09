@@ -16,6 +16,8 @@ import { createAdminRouter, adminConfigFrom } from './admin.js';
 import { createClaudeRunner } from './claudeRunner.js';
 import { createWorker } from './worker.js';
 import { createRequestStore } from './requestStore.js';
+import { createChatStore, startChatPruning } from './chatStore.js';
+import { createChatCore } from './chat/core.js';
 import { createApp, startServer } from './server.js';
 
 /**
@@ -172,6 +174,9 @@ export async function main() {
     console.warn('WARNING: JOBS_FILE is not set: job history and paused job context are lost on restart; input requests still survive');
   }
   const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
+  const chatStore = createChatStore({ db });
+  const chat = createChatCore({ chatStore, logger: console });
+  const stopChatPruning = startChatPruning({ chatStore, logger: console }); // now and every 24 h
   const repos = createRepoRegistry({
     repoStore,
     jobs: store,
@@ -199,6 +204,8 @@ export async function main() {
       repos,
       persistence: Boolean(persistence), // true exactly when JOBS_FILE is set
       requests,
+      chat,
+      chatStore,
       listOpenRequests: () => requests.listOpen(),
       gitInfo: (id) => repos.gitInfo(id),
     })
@@ -220,6 +227,7 @@ export async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log('Shutting down');
+    stopChatPruning();
     server.close();
     try {
       await worker.shutdown(`Service shutting down (${sig})`);
