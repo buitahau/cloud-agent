@@ -229,6 +229,7 @@ test('migration 2 adds source_path + partial unique index and keeps every repo_s
     assert.match(idx.sql, /UNIQUE/i);
     assert.equal(count(db, 'repos'), 2);
     assert.equal(count(db, 'repo_secrets'), 2);
+    migrate(db); // the store expects the current schema
     const store = createRepoStore({ db, keyRing: ring });
     assert.equal(store.getToken('one'), 'ghp_token_one_1234567890');
     assert.equal(store.getToken('two'), 'ghp_token_two_1234567890');
@@ -238,17 +239,21 @@ test('migration 2 adds source_path + partial unique index and keeps every repo_s
 });
 
 test('migration 3 (005 AC1) creates input_requests with CHECKs + one-open index and keeps repo_secrets', async () => {
-  const { createKeyRing } = await import('../src/secrets.js');
+  const { createKeyRing, encryptSecret, originOf } = await import('../src/secrets.js');
   const { createRepoStore } = await import('../src/repoStore.js');
+  const ring = createKeyRing(Buffer.alloc(32, 7));
   const db = openDb(':memory:');
   try {
-    assert.equal(SCHEMA_VERSION, 3);
     migrate(db, MIGRATIONS.slice(0, 2));
-    const store = createRepoStore({ db, keyRing: createKeyRing(Buffer.alloc(32, 7)) });
-    store.insertRepo({ id: 'one', url: 'https://github.com/o/one.git', kind: 'https', defaultBranch: 'main' });
-    store.setToken('one', 'ghp_token_one_1234567890');
+    const url = 'https://github.com/o/one.git'; // raw SQL: the store expects the current schema
+    db.prepare("INSERT INTO repos (id,url,kind,created_at,updated_at) VALUES ('one',?,'https','t','t')").run(url);
+    const e = encryptSecret(ring, 'ghp_token_one_1234567890', { repoId: 'one', name: 'token', origin: originOf(url) });
+    db.prepare('INSERT INTO repo_secrets (repo_id,name,alg,key_id,iv,ciphertext,tag,hint,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run('one', 'token', e.alg, e.key_id, e.iv, e.ciphertext, e.tag, e.hint, 't');
 
-    assert.deepEqual(migrate(db), { from: 2, to: 3 });
+    assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 3)), { from: 2, to: 3 });
+    migrate(db);
+    const store = createRepoStore({ db, keyRing: ring });
     assert.equal(store.getToken('one'), 'ghp_token_one_1234567890');
     assert.deepEqual(store.verifySecrets(), []);
     assert.deepEqual(db.prepare('PRAGMA table_info(input_requests)').all().map((c) => c.name), [
@@ -268,5 +273,31 @@ test('migration 3 (005 AC1) creates input_requests with CHECKs + one-open index 
     ins.run('one', 'failed', 'abandoned');
     ins.run('two', 'asked', 'open');
     assert.equal(db.prepare('SELECT options FROM input_requests WHERE id = 1').get().options, '[]');
+  } finally { closeDb(db); }
+});
+
+test('migration 4 (digest 001 AC1) adds project metadata with defaults and keeps every repo_secrets row', async () => {
+  const { createKeyRing, encryptSecret, originOf } = await import('../src/secrets.js');
+  const { createRepoStore } = await import('../src/repoStore.js');
+  const ring = createKeyRing(Buffer.alloc(32, 7));
+  const db = openDb(':memory:');
+  try {
+    migrate(db, MIGRATIONS.slice(0, 3));
+    for (const id of ['one', 'two']) {
+      const url = `https://github.com/o/${id}.git`;
+      db.prepare("INSERT INTO repos (id,url,kind,created_at,updated_at) VALUES (?,?,'https','t','t')").run(id, url);
+      const e = encryptSecret(ring, `ghp_token_${id}_1234567890`, { repoId: id, name: 'token', origin: originOf(url) });
+      db.prepare('INSERT INTO repo_secrets (repo_id,name,alg,key_id,iv,ciphertext,tag,hint,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(id, 'token', e.alg, e.key_id, e.iv, e.ciphertext, e.tag, e.hint, 't');
+    }
+    assert.deepEqual(migrate(db), { from: 3, to: SCHEMA_VERSION });
+    assert.equal(count(db, 'repo_secrets'), 2);
+    const store = createRepoStore({ db, keyRing: ring });
+    for (const r of store.list()) {
+      assert.deepEqual([r.projectType, r.description, r.statusFile], ['dev', null, null]);
+      assert.equal(store.getToken(r.id), `ghp_token_${r.id}_1234567890`);
+    }
+    assert.deepEqual(store.verifySecrets(), []);
+    assert.throws(() => db.prepare("UPDATE repos SET project_type = 'prod'").run(), /CHECK constraint failed/);
   } finally { closeDb(db); }
 });

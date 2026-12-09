@@ -42,6 +42,9 @@ export class RepoMutationError extends Error {
  * @property {string}      defaultBranch  branch used when a job does not name one
  * @property {string|null} sshKeyPath     absolute (ssh URLs only)
  * @property {string|null} sourcePath     realpath of an in-place project's folder; null = clone project
+ * @property {'dev'|'deploy'} projectType
+ * @property {string|null} description
+ * @property {string|null} statusFile
  * @property {boolean}     enabled
  * @property {string}      workspaceDir   ABSOLUTE: <workspaceRoot>/<id>, or the folder's realpath for in-place projects
  */
@@ -62,6 +65,9 @@ export class RepoMutationError extends Error {
  * @property {string} id
  * @property {string} url_display
  * @property {string} default_branch
+ * @property {'dev'|'deploy'} project_type
+ * @property {string|null} description
+ * @property {string|null} status_file
  * @property {string|null} source_path
  * @property {boolean} in_place
  * @property {string} workspace_dir
@@ -166,6 +172,9 @@ export function createRepoRegistry(opts) {
       defaultBranch: rec.defaultBranch,
       sshKeyPath: rec.sshKeyPath ?? null,
       sourcePath: rec.sourcePath ?? null,
+      projectType: rec.projectType ?? 'dev',
+      description: rec.description ?? null,
+      statusFile: rec.statusFile ?? null,
       enabled: rec.enabled !== false,
       workspaceDir,
     });
@@ -193,8 +202,13 @@ export function createRepoRegistry(opts) {
   const entries = new Map();
   for (const rec of repoStore.list()) entries.set(rec.id, buildEntry(rec));
 
-  const CREATE_FIELDS = new Set(['id', 'url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'token']);
-  const UPDATE_FIELDS = new Set(['url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'enabled', 'token']);
+  const META_FIELDS = /** @type {const} */ (['projectType', 'description', 'statusFile']);
+  const CREATE_FIELDS = new Set(['id', 'url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'token', ...META_FIELDS]);
+  const UPDATE_FIELDS = new Set(['url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'enabled', 'token', ...META_FIELDS]);
+  /** Metadata of a patched repo: the patch value where given, else the current one. @param {Record<string, any>} p @param {RepoConfig} cur */
+  const patchedMeta = (p, cur) => Object.fromEntries(META_FIELDS.map((k) => [k, k in p ? p[k] : cur[k]]));
+  /** Audit rows [field, from, to] of the metadata. @param {RepoConfig} cur @param {Record<string, any>} next */
+  const metaChanges = (cur, next) => META_FIELDS.map((k) => /** @type {[string, unknown, unknown]} */ ([k, cur[k], next[k]]));
   const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
   const given = (v) => v !== undefined && v !== null;
   const tokenNote = (hint) => (hint ? `set …${hint}` : 'set');
@@ -283,7 +297,12 @@ export function createRepoRegistry(opts) {
   function updateInPlace(e, p, ctx) {
     const cur = e.config;
     const v = validateRepoInput(
-      { id: cur.id, sourcePath: 'sourcePath' in p ? p.sourcePath : cur.sourcePath, defaultBranch: 'defaultBranch' in p ? p.defaultBranch : cur.defaultBranch },
+      {
+        id: cur.id,
+        sourcePath: 'sourcePath' in p ? p.sourcePath : cur.sourcePath,
+        defaultBranch: 'defaultBranch' in p ? p.defaultBranch : cur.defaultBranch,
+        ...patchedMeta(p, cur),
+      },
       rules,
     );
     if (!v.ok) throw invalid(v.problems);
@@ -304,6 +323,7 @@ export function createRepoRegistry(opts) {
       ['sourcePath', cur.sourcePath, next.sourcePath],
       ['defaultBranch', cur.defaultBranch, next.defaultBranch],
       ['enabled', cur.enabled, enabled],
+      ...metaChanges(cur, next),
     ])) {
       if (from !== to) details[k] = { from, to };
     }
@@ -355,7 +375,7 @@ export function createRepoRegistry(opts) {
     /**
      * Add a repo (https needs a token). Does not wipe a leftover <workspaceRoot>/<id> dir: gitSync refuses a
      * clone of another remote with an actionable message.
-     * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, token? }
+     * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, token?, sourcePath?, projectType?, description?, statusFile? }
      * @param {MutationContext} ctx
      * @returns {RepoConfig}
      * @throws {RepoMutationError}
@@ -380,6 +400,7 @@ export function createRepoRegistry(opts) {
       /** @type {Record<string, unknown>} */
       const details = { url: repo.url, kind: repo.kind, defaultBranch: repo.defaultBranch, sshKeyPath: repo.sshKeyPath };
       if (repo.sourcePath) details.source_path = repo.sourcePath;
+      for (const k of META_FIELDS) if (repo[k] != null) details[k] = repo[k];
       repoStore.tx(() => {
         repoStore.insertRepo(repo);
         if (token !== null) details.token = tokenNote(repoStore.setToken(repo.id, token).hint);
@@ -395,7 +416,7 @@ export function createRepoRegistry(opts) {
      * wipes the workspace after the commit. Moving to another https origin (or to https from ssh/local) needs
      * `token` in the same patch because the stored token is bound to the old origin; leaving https drops it.
      * @param {string} id
-     * @param {unknown} patch  { url?, defaultBranch?, sshKeyPath?, enabled?, token?, sourcePath? } (sourcePath only for in-place projects;
+     * @param {unknown} patch  { url?, defaultBranch?, sshKeyPath?, enabled?, token?, sourcePath?, projectType?, description?, statusFile? } (sourcePath only for in-place projects;
      *   url/sshKeyPath/token on an in-place project, or sourcePath on a clone project, is a 400: mode cannot be changed)
      * @param {MutationContext} ctx
      * @returns {RepoConfig}
@@ -426,7 +447,7 @@ export function createRepoRegistry(opts) {
         if (u.ok && u.kind !== 'ssh') sshKeyPath = null;
       }
       const v = validateRepoInput(
-        { id, url, defaultBranch: 'defaultBranch' in p ? p.defaultBranch : cur.defaultBranch, sshKeyPath },
+        { id, url, defaultBranch: 'defaultBranch' in p ? p.defaultBranch : cur.defaultBranch, sshKeyPath, ...patchedMeta(p, cur) },
         { ...rules, checkKeyFile: given(p.sshKeyPath) },
       );
       if (!v.ok) throw invalid(v.problems);
@@ -453,6 +474,7 @@ export function createRepoRegistry(opts) {
         ['defaultBranch', cur.defaultBranch, next.defaultBranch],
         ['sshKeyPath', cur.sshKeyPath, next.sshKeyPath],
         ['enabled', cur.enabled, enabled],
+        ...metaChanges(cur, next),
       ])) {
         if (from !== to) details[k] = { from, to };
       }
@@ -577,6 +599,9 @@ export function createRepoRegistry(opts) {
         id,
         url_display: e.config.url,
         default_branch: e.config.defaultBranch,
+        project_type: e.config.projectType,
+        description: e.config.description,
+        status_file: e.config.statusFile,
         source_path: e.config.sourcePath,
         in_place: e.config.sourcePath != null,
         workspace_dir: e.workspaceDir,

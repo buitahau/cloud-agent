@@ -1,16 +1,16 @@
-import { Alert, App, Button, Checkbox, Form, Input, Modal, Tooltip } from 'antd';
+import { Alert, App, Button, Checkbox, Form, Input, Modal, Select, Tooltip } from 'antd';
 import { useNavigate } from 'react-router';
 import { useCreateRepo, useSummary, useUpdateRepo } from '../api/queries';
 import { ApiError } from '../api/client';
 import type { RepoCreate, RepoKind, RepoPatch, RepoStatus } from '../api/types';
 import {
-  hasCredentials, httpsOrigin, isAbsPath, MAX_TOKEN_LENGTH, REPO_ID_RE, RESERVED_REPO_IDS, TOKEN_BAD, tokenHint, tokenRequirement,
-  tokenWillDrop, urlKind,
+  descriptionProblem, hasCredentials, httpsOrigin, isAbsPath, MAX_DESCRIPTION_LENGTH, MAX_TOKEN_LENGTH, metaChanges, REPO_ID_RE,
+  RESERVED_REPO_IDS, statusFileProblem, TOKEN_BAD, tokenHint, tokenRequirement, tokenWillDrop, urlKind, type MetaValues,
 } from '../lib/repoRules';
 import { ApiErrorAlert } from './QueryError';
 
 const enc = encodeURIComponent;
-type Values = { id?: string; url: string; defaultBranch: string; sshKeyPath?: string; token?: string; inPlace?: boolean; sourcePath?: string };
+type Values = MetaValues & { id?: string; url: string; defaultBranch: string; sshKeyPath?: string; token?: string; inPlace?: boolean; sourcePath?: string };
 
 const urlRules = [
   { required: true, whitespace: true, message: 'Enter the git URL' },
@@ -66,6 +66,10 @@ const pathRules = [
 /** Server `problems` of a rejected write, to show on the path field. */
 const problemsOf = (e: unknown) => (e instanceof ApiError ? (e.problems.length ? e.problems : [e.message]) : []);
 
+/** A 400 whose problems are about the folder (metadata problems stay in the general alert). */
+const isPathError = (e: unknown) => e instanceof ApiError && e.status === 400 && e.problems.length > 0
+  && !e.problems.some((p) => /^(projectType|description|statusFile) /.test(p));
+
 function SourcePathField({ roots, serverError }: { roots: string[]; serverError: string[] }) {
   return (
     <Form.Item name="sourcePath" label="Folder path on the server" rules={pathRules}
@@ -111,6 +115,34 @@ function TokenField({ required, label, extra }: { required: boolean; label: stri
   );
 }
 
+const ruleOf = (problem: (v: string) => string | null) => [
+  {
+    validator: (_: unknown, v?: string) => {
+      const p = problem(v ?? '');
+      return p ? Promise.reject(new Error(p)) : Promise.resolve();
+    },
+  },
+];
+
+function MetaFields() {
+  return (
+    <>
+      <Form.Item name="projectType" label="Project type">
+        <Select options={[{ value: 'dev', label: 'Development' }, { value: 'deploy', label: 'Deployment' }]} />
+      </Form.Item>
+      <Form.Item name="description" label="Description" rules={ruleOf(descriptionProblem)} extra="Helps the chat assistant recognise this project.">
+        <Input.TextArea autoSize={{ minRows: 2, maxRows: 6 }} count={{ show: true, max: MAX_DESCRIPTION_LENGTH }} />
+      </Form.Item>
+      <Form.Item name="statusFile" label="Status file" rules={ruleOf(statusFileProblem)} extra="Relative path, e.g. STATUS.md">
+        <Input className="mono" autoComplete="off" spellCheck={false} placeholder="STATUS.md" />
+      </Form.Item>
+    </>
+  );
+}
+
+const metaInitial = (r: RepoStatus): MetaValues =>
+  ({ projectType: r.project_type, description: r.description ?? '', statusFile: r.status_file ?? '' });
+
 export function FormActions({ pending, okText, onCancel }: { pending: boolean; okText: string; onCancel: () => void }) {
   return (
     <div className="form-actions">
@@ -143,17 +175,17 @@ function CreateForm({ onDone }: { onDone: () => void }) {
   const roots = summary.data?.existing_source_roots ?? [];
   const inPlace = Boolean(Form.useWatch('inPlace', form));
   // In-place validation problems (HTTP 400) go on the path field; other errors stay in the general alert.
-  const pathProblems = inPlace && create.error instanceof ApiError && create.error.status === 400 && create.error.problems.length > 0;
+  const pathProblems = inPlace && isPathError(create.error);
 
   const submit = (v: Values) => {
     if (v.inPlace) {
-      const body: RepoCreate = { id: (v.id ?? '').trim(), sourcePath: (v.sourcePath ?? '').trim() };
+      const body: RepoCreate = { id: (v.id ?? '').trim(), sourcePath: (v.sourcePath ?? '').trim(), ...metaChanges(v) };
       create.mutate(body, { onSuccess: (r) => { form.resetFields(); message.success(`Added ${r.id}`); onDone(); nav(`/repos/${enc(r.id)}`); } });
       return;
     }
     const url = v.url.trim();
     const k = urlKind(url);
-    const body: RepoCreate = { id: (v.id ?? '').trim(), url, defaultBranch: v.defaultBranch.trim() || 'main' };
+    const body: RepoCreate = { id: (v.id ?? '').trim(), url, defaultBranch: v.defaultBranch.trim() || 'main', ...metaChanges(v) };
     if (k === 'ssh') body.sshKeyPath = (v.sshKeyPath ?? '').trim();
     if (k === 'https') body.token = v.token;
     create.mutate(body, {
@@ -168,7 +200,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
 
   return (
     <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
-      initialValues={{ defaultBranch: 'main' }} disabled={create.isPending}
+      initialValues={{ defaultBranch: 'main', projectType: 'dev' }} disabled={create.isPending}
       onValuesChange={() => { if (create.error) create.reset(); }} onFinish={submit}>
       {!pathProblems && <ApiErrorAlert error={create.error} />}
       <Form.Item name="id" label="Repo id" rules={[
@@ -197,6 +229,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
           extra="Stored encrypted on the server and never shown again; only the last 4 characters are kept as a hint." />
       )}
       {!inPlace && kind === 'local' && <Alert type="info" showIcon style={{ marginBottom: 16 }} title="Clone from a local path is only accepted when the server runs with ALLOW_LOCAL_REPOS=true." />}
+      <MetaFields />
       <FormActions pending={create.isPending} okText="Add repository" onCancel={onDone} />
     </Form>
   );
@@ -211,16 +244,18 @@ function InPlaceEditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => 
 
   const submit = (v: Values) => {
     const next = (v.sourcePath ?? '').trim();
-    if (next === (r.source_path ?? '')) { message.info('No changes to save'); onDone(); return; }
-    update.mutate({ sourcePath: next }, { onSuccess: () => { form.resetFields(); message.success(`Saved ${r.id}`); onDone(); } });
+    const patch: RepoPatch = metaChanges(v, r);
+    if (next !== (r.source_path ?? '')) patch.sourcePath = next;
+    if (!Object.keys(patch).length) { message.info('No changes to save'); onDone(); return; }
+    update.mutate(patch, { onSuccess: () => { form.resetFields(); message.success(`Saved ${r.id}`); onDone(); } });
   };
 
   const err = update.error;
   // Validation problems (HTTP 400) go on the path field; other errors (409, 403, 5xx) stay in the alert.
-  const pathProblems = err instanceof ApiError && err.status === 400 && err.problems.length > 0;
+  const pathProblems = isPathError(err);
   return (
     <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
-      initialValues={{ inPlace: true, sourcePath: r.source_path ?? '' }}
+      initialValues={{ inPlace: true, sourcePath: r.source_path ?? '', ...metaInitial(r) }}
       disabled={update.isPending} onValuesChange={() => { if (err) update.reset(); }} onFinish={submit}>
       {err && !pathProblems && <ApiErrorAlert error={err} />}
       <Form.Item name="inPlace" valuePropName="checked" style={{ marginBottom: 12 }}>
@@ -228,6 +263,7 @@ function InPlaceEditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => 
       </Form.Item>
       <SourcePathField roots={roots} serverError={pathProblems ? problemsOf(err) : []} />
       <InPlaceWarning mode={summary.data?.claude_permission_mode} />
+      <MetaFields />
       <FormActions pending={update.isPending} okText="Save changes" onCancel={onDone} />
     </Form>
   );
@@ -256,6 +292,7 @@ function EditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void })
       if (p !== (r.auth.ssh_key_path ?? '')) patch.sshKeyPath = p; // only when changed: the server checks the file
     }
     if (k === 'https' && v.token) patch.token = v.token;
+    Object.assign(patch, metaChanges(v, r));
     if (!Object.keys(patch).length) { message.info('No changes to save'); onDone(); return; }
     update.mutate(patch, { onSuccess: () => { form.resetFields(); message.success(`Saved ${r.id}`); onDone(); } });
   };
@@ -271,7 +308,7 @@ function EditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void })
 
   return (
     <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
-      initialValues={{ url: r.url_display, defaultBranch: r.default_branch, sshKeyPath: r.auth.ssh_key_path ?? '' }}
+      initialValues={{ url: r.url_display, defaultBranch: r.default_branch, sshKeyPath: r.auth.ssh_key_path ?? '', ...metaInitial(r) }}
       disabled={update.isPending} onValuesChange={() => { if (update.error) update.reset(); }} onFinish={submit}>
       <ApiErrorAlert error={update.error} />
       <UrlField kind={kind} />
@@ -288,6 +325,7 @@ function EditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void })
       <BranchField />
       {kind === 'ssh' && <SshKeyField />}
       {need !== 'none' && <TokenField required={need === 'required'} label={tokenLabel} extra={tokenExtra} />}
+      <MetaFields />
       <FormActions pending={update.isPending} okText="Save changes" onCancel={onDone} />
     </Form>
   );

@@ -2,7 +2,7 @@ import {
   BranchesOutlined, CheckCircleOutlined, CloudSyncOutlined, DeleteOutlined, EditOutlined, FolderOutlined, KeyOutlined,
   PlayCircleOutlined, SendOutlined, WarningOutlined,
 } from '@ant-design/icons';
-import { Alert, Button, Col, Row, Skeleton, Tabs, theme, Tooltip } from 'antd';
+import { Alert, Button, Col, Row, Skeleton, Tabs, Tag, theme, Tooltip } from 'antd';
 import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useRepo } from '../api/queries';
@@ -39,7 +39,7 @@ export function RepoPage() {
     <>
       <PageHeader
         crumbs={[{ to: '/', label: 'Overview' }, { label: 'Repositories' }, { label: r.id }]}
-        title={<>{r.id} {!r.enabled && <DisabledTag large />} <HealthTag health={r.health} large /></>}
+        title={<>{r.id} {!r.enabled && <DisabledTag large />} <HealthTag health={r.health} large />{r.project_type === 'deploy' && <> <Tag color="purple">deploy</Tag></>}</>}
         sub={
           <>
             {r.in_place ? <InPlaceInfo repo={r} /> : (
@@ -65,6 +65,8 @@ export function RepoPage() {
           </>
         }
       />
+
+      {r.description && <p className="muted" style={{ margin: '0 0 16px', whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{r.description}</p>}
 
       {!r.enabled && (
         <Alert

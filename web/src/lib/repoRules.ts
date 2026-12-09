@@ -1,6 +1,6 @@
-// Client-side mirror of src/lib/validate.js (validateRepoUrl, isValidRepoId) and of the token rule in
-// src/repoRegistry.js update(). Hints only: the server re-validates everything.
-import type { RepoKind, RepoStatus } from '../api/types';
+// Client-side mirror of src/lib/validate.js (validateRepoUrl, isValidRepoId), the project metadata rules of
+// src/lib/repoValidate.js and the token rule in src/repoRegistry.js update(). Hints only: the server re-validates everything.
+import type { ProjectMeta, ProjectType, RepoKind, RepoStatus } from '../api/types';
 
 export const REPO_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 export const RESERVED_REPO_IDS = ['admin', 'health', 'repos', 'run-agent'];
@@ -66,3 +66,35 @@ export const dirtyText = (git: RepoStatus['git']) =>
   !git ? 'not a git folder' : changesText(git.dirty);
 
 export const tokenHint = (hint: string) => (hint ? `…${hint}` : '(short token)');
+
+export const MAX_DESCRIPTION_LENGTH = 500;
+export const MAX_STATUS_FILE_LENGTH = 200;
+
+/** Why the server would reject this description, or null. */
+export function descriptionProblem(raw: string): string | null {
+  const d = raw.replace(/\r\n/g, '\n').trim();
+  if (d.length > MAX_DESCRIPTION_LENGTH) return `At most ${MAX_DESCRIPTION_LENGTH} characters`;
+  return /[\x00-\x09\x0b-\x1f\x7f]/.test(d) ? 'No control characters (such as tabs) other than newlines' : null;
+}
+
+/** Why the server would reject this status file path, or null. */
+export function statusFileProblem(raw: string): string | null {
+  if (/[\x00-\x1f\x7f]/.test(raw)) return 'No control characters';
+  const f = raw.trim();
+  if (f.length > MAX_STATUS_FILE_LENGTH) return `At most ${MAX_STATUS_FILE_LENGTH} characters`;
+  return f.startsWith('/') || f.split(/[\\/]/).includes('..') ? 'The status file must be a relative path inside the project' : null;
+}
+
+export interface MetaValues { projectType?: ProjectType; description?: string; statusFile?: string }
+
+/** The metadata fields that differ from `cur` (omit `cur` for a new project). */
+export function metaChanges(v: MetaValues, cur?: Pick<RepoStatus, 'project_type' | 'description' | 'status_file'>): ProjectMeta {
+  const out: ProjectMeta = {};
+  const type = v.projectType ?? 'dev';
+  const description = (v.description ?? '').replace(/\r\n/g, '\n').trim();
+  const statusFile = (v.statusFile ?? '').trim();
+  if (type !== (cur?.project_type ?? 'dev')) out.projectType = type;
+  if (description !== (cur?.description ?? '')) out.description = description;
+  if (statusFile !== (cur?.status_file ?? '')) out.statusFile = statusFile;
+  return out;
+}

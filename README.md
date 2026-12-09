@@ -408,8 +408,8 @@ under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/admin/api/repos` | `{id,url,defaultBranch?,sshKeyPath?,token?}` → 201 + repo status (https needs `token`) |
-| PATCH | `/admin/api/repos/<id>` | `{url?,defaultBranch?,sshKeyPath?,enabled?,token?}` → 200 |
+| POST | `/admin/api/repos` | `{id,url,defaultBranch?,sshKeyPath?,token?,projectType?,description?,statusFile?}` → 201 + repo status (https needs `token`) |
+| PATCH | `/admin/api/repos/<id>` | `{url?,defaultBranch?,sshKeyPath?,enabled?,token?,projectType?,description?,statusFile?}` → 200 |
 | PUT | `/admin/api/repos/<id>/token` | `{token}` → 204, never echoed back |
 | DELETE | `/admin/api/repos/<id>` | 204, or 409 |
 | GET | `/admin/api/audit?repo=&limit=&before=` | `{entries, next}` |
@@ -433,6 +433,10 @@ through the proxy alone (compose binds 127.0.0.1).
 - While a project has an open input request (blocking or advisory), a URL or `sourcePath` change and a delete return
   `409 {"error":"project waits for an answer to #12; abandon it first"}`; answer or abandon the request first. Other
   edits (enable/disable, default branch, SSH key, token) still work.
+- Project metadata: `projectType` is `dev` (default) or `deploy` (shown as a "deploy" tag); `description` is at most
+  500 characters (newlines allowed, no other control characters); `statusFile` is a relative path inside the project,
+  at most 200 characters, without `..`. An empty string clears `description` or `statusFile`. Repo status returns
+  them as `project_type`, `description`, `status_file`.
 - Delete needs no queued or running jobs (disable first). It removes the repo, its token and its clone; job history
   stays.
 - A URL change is refused while a job runs or a resume job (an answered request) is queued. A different remote wipes the clone (re-cloned by the next job). Moving to
