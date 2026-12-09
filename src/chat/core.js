@@ -6,7 +6,7 @@
 
 export const CAPABILITIES = Object.freeze(['chat', 'answer', 'run', 'confirm', 'confirm_deploy']);
 export const MAX_TEXT_BYTES = 8 * 1024;
-export const STUB_REPLY = 'commands are not available yet';
+export const STUB_REPLY = 'the assistant is not enabled yet; see /help';
 
 /** Thrown for a rejected inbound message; `status` is the HTTP status. */
 export class ChatError extends Error {
@@ -45,7 +45,7 @@ export function defaultAuthorize(channel, _author, capability) {
  * @property {string|null} [actionState]
  *
  * A handler is `(ctx: InboundContext) => boolean | Promise<boolean>`: truthy = it took the message (it replies now
- * or later; until it does the message stays pending), falsy = try the next handler.
+ * or later; until it does the message stays pending), falsy = try the next handler unless it already replied.
  */
 
 /**
@@ -94,7 +94,7 @@ export function createChatCore({ chatStore, authorize = defaultAuthorize, handle
   async function dispatch(ctx, hasReplied) {
     try {
       for (const handler of chain) {
-        if (await handler(ctx)) return;
+        if (await handler(ctx) || hasReplied()) return; // a reply ends the chain even if the handler returned falsy
       }
       if (!hasReplied()) ctx.reply({ role: 'system', text: STUB_REPLY, author: 'system' });
     } catch (err) {

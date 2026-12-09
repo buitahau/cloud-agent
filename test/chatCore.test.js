@@ -127,15 +127,18 @@ test('a handler that throws leaves a system error reply and clears pending (AC3,
 test('a handler that replies then returns falsy or throws gets no second reply (AC3)', async () => {
   for (const mode of ['falsy', 'throw']) {
     await withCore({}, async ({ core, chatStore }) => {
+      let laterCalled = false;
       core.addHandler((ctx) => {
         ctx.reply({ role: 'assistant', text: 'done' });
         if (mode === 'throw') throw new Error('boom');
         return false;
       });
+      core.addHandler((ctx) => { laterCalled = true; ctx.reply({ text: 'second' }); return true; });
       const { id, done } = await core.handleInbound(inbound('hi'));
       await done;
       const msgs = chatStore.listAfter('web', id);
       assert.deepEqual(msgs.map((m) => m.text), ['done']);
+      assert.equal(laterCalled, false, 'a later handler must not run once a reply exists');
       assert.equal(chatStore.get(id).meta.pending, false);
     });
   }
