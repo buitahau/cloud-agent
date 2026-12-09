@@ -130,3 +130,8 @@ export function shownActionState(state: ActionState, action: ChatAction, at: str
   if (action.type !== 'run' && requestState !== undefined && requestState !== 'open') return 'expired';
   return 'pending';
 }
+
+/** The composer text once `sent` was accepted: whatever was typed after it while the request was in flight stays. */
+export function remainingAfterSend(current: string, sent: string): string {
+  return current.startsWith(sent) ? current.slice(sent.length) : current;
+}

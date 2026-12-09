@@ -3,7 +3,7 @@
 //
 // How it runs: starts service instances (child processes, temp DB/JOBS/WORKSPACE folders, never the project .env or DB)
 // on ephemeral ports, then drives /admin/chat in headless Chrome over the DevTools protocol. No claude CLI run and no
-// network: the chat core answers with the task-001 stub reply. Needs the dashboard build (npm run build).
+// network: the chat core answers with the task-001 limit reply. Needs the dashboard build (npm run build).
 //
 // Knobs (env):
 //   CHROME_BIN=/usr/bin/google-chrome        browser binary
@@ -24,7 +24,8 @@ const API_KEY = 'e2e-api-key-0123';
 const ADMIN_USER = 'admin';
 const ADMIN_PASS = 'e2e-admin-password-0123';
 const BASIC = `Basic ${Buffer.from(`${ADMIN_USER}:${ADMIN_PASS}`).toString('base64')}`;
-const STUB_REPLY = 'the assistant is not enabled yet; see /help'; // src/chat/core.js STUB_REPLY
+// The instances run with ORCHESTRATOR_DAILY_TURNS=0, so free text gets this fixed reply and no claude process starts.
+const LIMIT_REPLY = 'daily assistant limit reached; slash commands still work'; // src/orchestrator.js LIMIT_REPLY
 const EMPTY_HINT = 'Type /help for commands';
 const MAX_BYTES = 8 * 1024;
 const SCROLL_SLACK = 48; // src/lib/chat.ts isNearBottom default
@@ -93,6 +94,7 @@ async function startService(name) {
     JOBS_FILE: path.join(dir, 'jobs.jsonl'),
     WORKSPACE_ROOT: path.join(dir, 'ws'),
     PORT: '0',
+    ORCHESTRATOR_DAILY_TURNS: '0',
   };
   const proc = spawn(process.execPath, [path.join(ROOT, 'src', 'index.js')], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
@@ -196,6 +198,8 @@ async function openChat(origin) {
 
 /** Types into the composer with real key events, so React sees the change. */
 async function typeInChat(p, value) {
+  // Enter is ignored while the previous send is in flight, and its reply can show before that send returns.
+  await until(() => p.eval(`document.querySelector('[data-testid="chat-send"]:not(.ant-btn-loading)') !== null`), { what: 'composer idle' });
   await until(() => p.eval(`(() => { const el = document.querySelector('[data-testid="chat-input"]'); if (!el) return false; el.focus(); return true; })()`),
     { what: 'chat composer focus' });
   await p.send('Input.insertText', { text: value });
@@ -281,7 +285,7 @@ describe('chat page in headless Chrome (orchestrator-chat 002)', { skip: SKIP },
       assert.match(user, /admin/, 'user message shows its author');
       const reply = await until(async () => { const a = await messagesOf(p, 'assistant'); return a.length > before ? a.at(-1) : undefined; }, { what: 'command reply to follow' });
       assert.match(reply, /running \d+ \| queued \d+/, '/status gets a digest reply from the command handler');
-      assert.ok(!reply.includes(STUB_REPLY), 'the reply is not the stub');
+      assert.ok(!reply.includes(LIMIT_REPLY), 'the reply is not the free-text reply');
       assert.equal(await composerValue(p), '', 'the composer clears after the 202');
       assert.equal(await p.eval('window.__sameDocument'), 'yes', 'the page was not reloaded');
     }));
@@ -367,13 +371,13 @@ describe('chat page in headless Chrome (orchestrator-chat 002)', { skip: SKIP },
     const sys = await messagesOf(p, 'system');
     const usr = await messagesOf(p, 'user');
     assert.equal(sys.length, sysBefore + 1, 'exactly one reply was added, none duplicated by polling');
-    assert.ok(sys.at(-1).endsWith(STUB_REPLY), 'the new reply is the stub reply');
+    assert.ok(sys.at(-1).endsWith(LIMIT_REPLY), 'the new reply is the limit reply');
     assert.equal(usr.filter((t) => t.includes(token)).length, 1, 'the user message is shown once');
   }));
 
   test('AC2 (gap): the list follows new messages only while the reader is at the bottom', { timeout: 120000 }, withShot('AC2-scroll', async () => {
     const origin = await startService('instance-scroll');
-    for (let i = 0; i < 30; i++) await postChat(origin, `history ${i}`); // 60 messages with their stub replies
+    for (let i = 0; i < 30; i++) await postChat(origin, `history ${i}`); // 60 messages with their limit replies
     const p = await openChat(origin);
     const box = '[data-testid="chat-messages"]';
     const dist = () => p.eval(`(() => { const b = document.querySelector('${box}'); return b.scrollHeight - b.scrollTop - b.clientHeight; })()`);

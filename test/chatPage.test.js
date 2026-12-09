@@ -35,6 +35,9 @@ test('chat page (AC3): size counter in bytes blocks text over 8 kB', () => {
   assert.deepEqual(C.checkSend('a'.repeat(8193)), { ok: false, reason: 'too_long' });
   assert.equal(C.byteLength('é'), 2);
   assert.deepEqual(C.checkSend('é'.repeat(4097)), { ok: false, reason: 'too_long' });
+  assert.equal(C.remainingAfterSend('/stuck', '/stuck'), '');
+  assert.equal(C.remainingAfterSend('/stuck#2 9', '/stuck'), '#2 9', 'text typed while sending is kept');
+  assert.equal(C.remainingAfterSend('edited', '/stuck'), 'edited');
   const composer = read('components/chat/Composer.tsx');
   assert.equal(C.shouldSubmitOnKey({ key: 'Enter', shiftKey: false }), true);
   assert.equal(C.shouldSubmitOnKey({ key: 'Enter', shiftKey: true }), false);

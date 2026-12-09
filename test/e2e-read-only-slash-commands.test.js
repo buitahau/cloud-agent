@@ -28,7 +28,6 @@ const API_KEY = 'e2e-api-key-0123';
 const ADMIN_USER = 'admin';
 const ADMIN_PASS = 'e2e-admin-password-0123';
 const BASIC = `Basic ${Buffer.from(`${ADMIN_USER}:${ADMIN_PASS}`).toString('base64')}`;
-const FREE_TEXT_STUB = 'the assistant is not enabled yet; see /help'; // src/chat/core.js STUB_REPLY
 const PROJ_IDLE = 'chat-idle';
 const PROJ_ASKED = 'chat-asked';
 const JOB_WAIT_MS = 60000;
@@ -236,6 +235,8 @@ async function openChat(origin) {
 
 /** Types into the composer with real key events, so React sees the change. */
 async function typeInChat(p, value) {
+  // Enter is ignored while the previous send is in flight, and its reply can show before that send returns.
+  await until(() => p.eval(`document.querySelector('[data-testid="chat-send"]:not(.ant-btn-loading)') !== null`), { what: 'composer idle' });
   await until(() => p.eval(`(() => { const el = document.querySelector('[data-testid="chat-input"]'); if (!el) return false; el.focus(); return true; })()`),
     { what: 'chat composer focus' });
   await p.send('Input.insertText', { text: value });
@@ -369,9 +370,9 @@ describe('read-only slash commands in headless Chrome (orchestrator-chat 003)', 
       assert.ok(reply.includes(askedRequest.code), 'an upper-case /STUCK is answered like /stuck');
     }));
 
-  test('AC6 (gap): free text gets the stub reply "the assistant is not enabled yet; see /help"',
+  test('AC6 (gap): free text is not taken by a command; it goes to the assistant (fake claude)',
     { timeout: 90000 }, withShot('AC6-free-text', async () => {
       const p = await openChat(base);
-      assert.equal((await ask(p, 'how is the project doing?')).trim(), FREE_TEXT_STUB);
+      assert.equal((await ask(p, 'how is the project doing?')).trim(), 'fake reply: [user (admin)] how is the project doing?');
     }));
 });

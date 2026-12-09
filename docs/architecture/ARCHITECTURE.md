@@ -75,6 +75,12 @@ flowchart LR
 | `src/lib/processRunner.js` | The only place that spawns processes: timeout, abort, process-group kill, output capture. |
 | `src/claudeAuth.js` | Startup check that the machine is logged in to a Claude subscription. |
 | `src/claudeFlags.js` | Startup check, after the auth check, that `claude --help` lists the required flags ([contract](claude-cli-contract.md#required-flags)). |
+| `src/chatStore.js` | Chat messages (SQLite `chat_messages`), pending-reply flag, action state, pruning to the newest 5000 per conversation (startup and daily). |
+| `src/chat/core.js` | Channel-agnostic chat core: authorize, store, run the handler chain, pass replies to outbound listeners. |
+| `src/chat/commands.js` | Slash commands and `#<code>` answers, no claude process. |
+| `src/chat/actions.js` | Pending action cards (`run`, `answer`, `abandon`): proposal validation, confirm/cancel, 24 h expiry, `chat.confirm` / `chat.cancel` audit. |
+| `src/notifier.js` | Templated chat messages from live job transitions (needs input, failed, timed out, resolved). |
+| `src/orchestrator.js` | Free-text lane: one tool-less `claude -p` turn at a time over the digest, with a daily cap ([ADR-0003](../adr/0003-stateless-tool-less-orchestrator.md)). |
 
 ## Sync modes
 
@@ -185,6 +191,15 @@ flowchart LR
 - Run: the repo page's "Run" modal posts to `POST /admin/api/repos/:id/run`. It reads the project's open request to warn
   about it and to offer "Force (abandon #N)" for a blocking one; the server guard in `submitJob()` stays authoritative.
 
+## Chat
+
+`/admin/chat` posts to `POST /admin/api/chat/messages` and polls for new messages. The core hands each message to the
+command handler first; anything it does not take goes to the orchestrator lane, which never takes a job slot. Replies,
+notifications and action cards are all rows of `chat_messages`. The LLM has no tools: it can only reply and propose one
+action, which is validated and stored as a pending card. A human Confirm re-validates it and runs it through the same
+`submitJob()` / `answerRequest()` / abandon paths as the REST routes. On `deploy` projects, typed commands also need a
+card. Channels other than `web` are refused by the default `authorize` hook.
+
 ## Key design decisions
 
 | Decision | Reason |
@@ -205,4 +220,5 @@ flowchart LR
 See `.env.example`. Repos and their encrypted tokens live in `DB_FILE` (admin API/dashboard, or
 `node src/cli.js import`); `MASTER_KEY`, `WORKSPACE_ROOT`, `SSH_KEYS_DIR`, `ALLOW_LOCAL_REPOS`,
 `MAX_CONCURRENT_JOBS`, `JOBS_FILE`, `JOB_RETENTION_MAX`, `ADMIN_USER` / `ADMIN_PASSWORD`,
-`CLAUDE_PERMISSION_MODE`, `CLAUDE_MAX_TURNS`, `JOB_TIMEOUT_SECONDS`, `PORT`, `API_KEY`.
+`CLAUDE_PERMISSION_MODE`, `CLAUDE_MAX_TURNS`, `JOB_TIMEOUT_SECONDS`, `PORT`, `API_KEY`,
+`ORCHESTRATOR_MODEL`, `ORCHESTRATOR_TIMEOUT_SECONDS`, `ORCHESTRATOR_DAILY_TURNS`.
