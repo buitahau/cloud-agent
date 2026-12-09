@@ -404,6 +404,13 @@ under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit
 `jobs/<id>/events`, `audit?repo=&limit=&before=`). Job rows there add `needs_input`; `jobs/<id>` adds `input_request`
 (the request that job opened, else `null`) and `resumed_by`.
 
+`GET /admin/api/digest[?project=<id>]` (404 for an unknown project) returns `{view, global, projects}`. `global` has
+`running`, `queued`, `cost_today_usd`, `jobs_persisted` and `orchestrator_turns_left` (`null` for now). Each project has
+`id`, `type`, `description`, `enabled`, `health`, `run` (`state`: `idle`, `queued` with `count`, or `running` with
+`job_id`, `elapsed_seconds`, `silent_seconds`, plus `queued` when more jobs wait), `last_job` (the most recently finished job, with `edited_tree: true` when
+an in-place job failed or timed out leaving uncommitted changes), `cost_today_usd`, `open_request`, `started`, and `git`
+for in-place projects. "Today" starts at UTC midnight; costs cover only jobs still in the job store.
+
 ### Managing repos (admin API)
 
 | Method | Path | Notes |

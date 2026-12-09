@@ -197,8 +197,10 @@ export async function main() {
       store,
       worker,
       repos,
-      persistence: Boolean(persistence),
+      persistence: Boolean(persistence), // true exactly when JOBS_FILE is set
       requests,
+      listOpenRequests: () => requests.listOpen(),
+      gitInfo: (id) => repos.gitInfo(id),
     })
     : undefined;
   const app = createApp({ config, store, worker, repos, requests, adminRouter });

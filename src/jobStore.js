@@ -141,6 +141,8 @@ export class IllegalTransitionError extends Error {
  *           subscribers. Unknown id -> null. Never throws. appendLog / transition also emit 'log' / 'status' (+ 'result').
  * @property {(id: string, afterSeq?: number) => { events: JobEvent[], dropped: number }|null} readEvents
  *           Buffered events with seq > afterSeq, plus how many were already evicted from the ring. null if no such job.
+ * @property {(id: string) => string|null} lastEventAt
+ *           ISO time of the job's newest event (status changes and log lines included); null if none or no such job. O(1).
  * @property {(id: string, fn: (evt: JobEvent) => void) => (() => void)|null} subscribe
  *           Live events appended after this call. Returns an unsubscribe fn (null if no such job).
  * @property {(job: Job) => PublicJob} toPublic
@@ -224,6 +226,7 @@ export function createJobStore(opts = {}) {
     // wall clock, not the injected now(): job timestamps stay deterministic under test clocks
     const evt = { seq: st.nextSeq++, type, at: new Date().toISOString(), data };
     st.events.push(evt);
+    st.lastEventAt = evt.at;
     if (st.events.length > eventCapacity) st.events.shift();
     for (const fn of [...st.subs]) {
       try { fn(evt); } catch { /* a bad subscriber must never break the job */ }
@@ -399,6 +402,10 @@ export function createJobStore(opts = {}) {
         events: st.events.filter((e) => e.seq > after),
         dropped: Math.max(0, firstSeq - after - 1),
       };
+    },
+
+    lastEventAt(id) {
+      return streams.get(id)?.lastEventAt ?? null;
     },
 
     subscribe(id, fn) {
