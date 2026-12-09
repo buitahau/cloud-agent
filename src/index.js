@@ -15,7 +15,8 @@ import { createJobPersistence } from './jobPersistence.js';
 import { createAdminRouter, adminConfigFrom } from './admin.js';
 import { createClaudeRunner } from './claudeRunner.js';
 import { createWorker } from './worker.js';
-import { createRequestStore } from './requestStore.js';
+import { createRequestStore, abandonRequest } from './requestStore.js';
+import { answerRequest } from './jobs.js';
 import { createChatStore, startChatPruning } from './chatStore.js';
 import { createChatCore } from './chat/core.js';
 import { createCommandHandler } from './chat/commands.js';
@@ -214,6 +215,9 @@ export async function main() {
     })
     : undefined;
   chat.addHandler(createCommandHandler({
+    requests,
+    answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
+    abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: console }),
     getDigest: ({ project = null } = {}) => buildDigest({
       repos, store, worker,
       jobsPersisted: Boolean(persistence),

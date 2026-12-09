@@ -88,3 +88,16 @@ export function checkSend(text: string): SendCheck {
   if (byteLength(text) > MAX_CHAT_BYTES) return { ok: false, reason: 'too_long' };
   return { ok: true };
 }
+
+/** Ids of the input requests a message shows as cards: `meta.request_id` (notifications) or `meta.request_ids` (/stuck). */
+export function requestIdsOf(meta: Record<string, unknown>): number[] {
+  const ids: unknown[] = [];
+  if (meta.request_id !== undefined) ids.push(meta.request_id);
+  if (Array.isArray(meta.request_ids)) ids.push(...meta.request_ids);
+  return [...new Set(ids.filter((n): n is number => Number.isInteger(n) && (n as number) > 0))];
+}
+
+/** The chat commands a request card sends, so a button and the typed command behave identically. */
+export const answerCommand = (id: number, answer: string) => `#${id} ${answer.trim()}`;
+export const optionCommand = (id: number, n: number) => `#${id} ${n}`;
+export const abandonCommand = (id: number) => `/abandon ${id}`;

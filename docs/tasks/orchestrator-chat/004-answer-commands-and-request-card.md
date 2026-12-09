@@ -1,7 +1,7 @@
 # 004. Answer and abandon from chat; request cards
 
 - **Feature:** [orchestrator-chat](../../features/orchestrator-chat.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 003; [agent-resume-needs-input](../../features/agent-resume-needs-input.md) task 007
 - **Branch / PR:** `feat/chat-answer-commands` (PR not opened yet)
@@ -10,11 +10,11 @@
 Let the admin answer or abandon input requests from the chat by command or by clicking a request card.
 
 ## Acceptance criteria
-- [ ] AC1: For a request of a `dev` project, `/answer <code> <text>`, `#<code> <text>` and `#<code> <n>` (n = option number) call `answerRequest` with actor = message author; success replies "#12 answered; resume job <id> queued" with a job link.
-- [ ] AC2: `/abandon <code>` abandons the request (actor recorded) and replies "#12 abandoned".
-- [ ] AC3: Errors are replied in chat: unknown code, already answered/abandoned (409), option out of range, project disabled or cwd changed (409 with "use fresh run on the job page").
-- [ ] AC4: `/stuck` results and request messages render as `RequestCard` (project, `#code`, reason tag, question, option buttons, free-text answer, Abandon, "Open job"); buttons post the equivalent command so behaviour is identical.
-- [ ] AC5: The capability check `authorize(channel, author, 'answer')` runs before any answer or abandon.
+- [x] AC1: For a request of a `dev` project, `/answer <code> <text>`, `#<code> <text>` and `#<code> <n>` (n = option number) call `answerRequest` with actor = message author; success replies "#12 answered; resume job <id> queued" with a job link.
+- [x] AC2: `/abandon <code>` abandons the request (actor recorded) and replies "#12 abandoned".
+- [x] AC3: Errors are replied in chat: unknown code, already answered/abandoned (409), option out of range, project disabled or cwd changed (409 with "use fresh run on the job page").
+- [x] AC4: `/stuck` results and request messages render as `RequestCard` (project, `#code`, reason tag, question, option buttons, free-text answer, Abandon, "Open job"); buttons post the equivalent command so behaviour is identical.
+- [x] AC5: The capability check `authorize(channel, author, 'answer')` runs before any answer or abandon.
 
 ## Implementation notes
 - `src/chat/commands.js` handlers; `web/src/components/chat/RequestCard.tsx`; card data comes from `meta.request_id` + `meta.options`; fetch current request state with the existing requests query so stale cards show "answered".
@@ -31,8 +31,8 @@ Let the admin answer or abandon input requests from the chat by command or by cl
 - **E2E-3** (AC2): As an admin, I want to type `/abandon N`, so that the card shows abandoned and `/stuck` no longer lists it.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [tester] Every E2E scenario passing in a real browser driven by the tester agent's browser tool against the running service ([existing-source-folder](../../features/existing-source-folder.md) Q7), with evidence recorded in the task
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria` — AC1-AC5 implemented in `src/chat/commands.js`, `web/src/components/chat/RequestCard.tsx` · 2026-12-09
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — pass · `npm test` (540/540), plus `E2E=1` chat suites 9/9 and 5/5 · 2026-12-09 (re-verified cycle 1: 540/540)
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — pass · `npm run test:web`, `npm run build` · 2026-12-09
+- [x] [tester] Every E2E scenario passing in a real browser driven by the tester agent's browser tool against the running service ([existing-source-folder](../../features/existing-source-folder.md) Q7), with evidence recorded in the task — 3/3 passed (E2E-1..3, 3/3 tests in `test/e2e-chat-answer-commands.test.js`; chat suites `test/e2e-chat-page.test.js` 9/9 and `test/e2e-orchestrator-chat.test.js` 5/5 in the same run) · `E2E=1 node --test test/e2e-chat-answer-commands.test.js test/e2e-chat-page.test.js test/e2e-orchestrator-chat.test.js` · 2026-12-09
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

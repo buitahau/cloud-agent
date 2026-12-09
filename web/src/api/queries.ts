@@ -159,6 +159,15 @@ export const useOpenRequests = (repoId: string) =>
     refetchInterval: POLL_MS,
   });
 
+/** Every request, newest first, polled; chat cards pick theirs by id so a stale card shows its current state. */
+export const useAllRequests = (enabled = true) =>
+  useQuery({
+    queryKey: ['requests', 'all'] as const,
+    queryFn: () => getJson<RequestList>('/requests?state=all'),
+    refetchInterval: POLL_MS,
+    enabled,
+  });
+
 /** Manual run. Refetches also after a refusal: a 409 means a request opened (or changed) under the modal. */
 export function useRunRepo(id: string) {
   const qc = useQueryClient();
