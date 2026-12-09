@@ -27,6 +27,7 @@ import { isValidRepoId, validateJobListQuery, MAX_LIST_LIMIT } from './lib/valid
 import { csrfGuard } from './lib/csrf.js';
 import { RepoMutationError } from './repoRegistry.js';
 import { abandonRequest } from './requestStore.js';
+import { buildDigest } from './digest.js';
 import { submitJob, answerRequest, freshRunFromRequest, freshRunPromptPrefix } from './jobs.js';
 
 /** Prompt size limit of POST /admin/api/repos/:id/run. */
@@ -44,6 +45,8 @@ const DEFAULT_PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)
  * @param {import('./requestStore.js').RequestStore} [deps.requests]   input requests; omitted = no /api/requests routes, no run guard
  * @param {{ info: Function, error: Function }} [deps.logger=console]   [audit] lines
  * @param {() => number} [deps.now]            ms clock (tests)
+ * @param {() => object[]} [deps.listOpenRequests]  open input requests of the digest (default none)
+ * @param {(id: string) => object|null} [deps.gitInfo]  cached git info of the digest (default null)
  * @param {string} [deps.publicDir]            built SPA directory (default web/dist)
  * @returns {(makeSse: (findJob: (req: import('express').Request) => any) => import('express').RequestHandler) => import('express').Router}
  */
@@ -118,6 +121,23 @@ export function createAdminRouter(deps) {
         existing_source_roots: config.existingSourceRoots ?? [],
         claude_permission_mode: config.claudePermissionMode ?? null,
       });
+    });
+
+    api.get('/digest', (req, res) => {
+      const { project = '' } = req.query;
+      if (project !== '' && !(isValidRepoId(project) && repos.has(project))) {
+        res.status(404).json({ error: 'repo not found' });
+        return;
+      }
+      res.json(buildDigest(
+        {
+          repos, store, worker, now,
+          jobsPersisted: Boolean(deps.persistence),
+          listOpenRequests: deps.listOpenRequests,
+          gitInfo: deps.gitInfo,
+        },
+        { view: 'admin', project: project || null },
+      ));
     });
 
     api.get('/repos', (_req, res) => {

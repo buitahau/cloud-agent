@@ -545,6 +545,18 @@ export function createRepoRegistry(opts) {
       announce(ctx, 'repo.delete', id, details);
     },
 
+    /** Whether the project's status file exists as a file inside its workspace (a symlink leading out does not count). @param {string} id */
+    hasStatusFile(id) {
+      const e = entries.get(id);
+      if (!e?.config.statusFile) return false;
+      try {
+        const real = fs.realpathSync(path.join(e.workspaceDir, e.config.statusFile));
+        return isSameOrInside(real, fs.realpathSync(e.workspaceDir)) && fs.statSync(real).isFile();
+      } catch {
+        return false;
+      }
+    },
+
     /** Cached {branch, head, dirty} of an in-place project, or null (clone, unknown id, not a git repo, not read yet). At most one git read per project per 30 s. */
     gitInfo,
     /** Re-reads git now and replaces the cache entry (the worker calls it after an in-place job ends). Never rejects. */

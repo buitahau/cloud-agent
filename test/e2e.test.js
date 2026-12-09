@@ -1960,3 +1960,199 @@ describe('agent-resume-needs-input 009: open-request guard on repo edits and del
     assert.equal(detail.source_path, fs.realpathSync(moved));
   });
 });
+
+// ---- project-status-digest 002: GET /admin/api/digest against the real claude CLI -----------------------------------
+// Instance A (temp DB, temp JOBS_FILE, temp WORKSPACE_ROOT) runs the E2E-1 jobs; instance B runs the E2E-2 timeout job
+// with JOB_TIMEOUT_SECONDS=$E2E_TIMEOUT_SECONDS. Both use in-place git fixtures under EXISTING_SOURCE_ROOTS
+// (= $E2E_SOURCE_ROOT, or a temp dir). No .env. Runs claude (subscription). Named "digest E2E-n" like the blocks above.
+
+/** Polls fn (1 s apart) until it returns a truthy value; throws after timeoutMs. */
+async function digestPoll(fn, what, timeoutMs) {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+describe('project-status-digest 002: admin digest against the real claude CLI', { skip: SKIP, timeout: JOB_WAIT_MS + 900_000 }, () => {
+  const IDLE_ID = 'e2e-dg-idle';
+  const BUSY_ID = 'e2e-dg-busy';
+  const TIMEOUT_ID = 'e2e-dg-timeout';
+  const BUSY_PROMPT = 'Run the shell command "sleep 25", then reply with exactly: DONE';
+  const TIMEOUT_PROMPT = process.env.E2E_TIMEOUT_PROMPT
+    || 'Create the file e2e-timeout.txt with the text x, then run the shell command "sleep 600".';
+  const TIMEOUT_SECONDS = Number(process.env.E2E_TIMEOUT_SECONDS || 20);
+  /** @type {{ dir: string, roots: string, apiKey: string, adminPassword: string, svcA: any, svcB: any, fixtures: string[] }|null} */
+  let fx = null;
+
+  const adminCall = (svc, method, p, body) => fetch(`${svc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${fx.adminPassword}`).toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const submitTo = (svc, repoId, body) => fetch(`${svc.base}/${repoId}/run-agent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': fx.apiKey },
+    body: JSON.stringify(body),
+  });
+  const jobOf = async (svc, repoId, id) => {
+    const res = await fetch(`${svc.base}/${repoId}/run-agent/${id}`, { headers: { 'x-api-key': fx.apiKey } });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const waitDone = (svc, repoId, id) => digestPoll(async () => {
+    const job = await jobOf(svc, repoId, id);
+    return ['succeeded', 'failed', 'timeout'].includes(job.status) ? job : null;
+  }, `job ${id} to finish`, JOB_WAIT_MS);
+  async function digestOf(svc, query = '') {
+    const res = await adminCall(svc, 'GET', `/admin/api/digest${query}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text);
+  }
+  const findProject = (digest, id) => digest.projects.find((p) => p.id === id);
+
+  function makeGitFixture(d) {
+    fs.mkdirSync(d, { recursive: true });
+    const env = { ...process.env, GIT_AUTHOR_NAME: 'e2e', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'e2e', GIT_COMMITTER_EMAIL: 'e2e@example.invalid' };
+    execFileSync('git', ['init', '--initial-branch=main'], { cwd: d, env, stdio: 'ignore' });
+    fs.writeFileSync(path.join(d, 'README.md'), 'digest fixture\n');
+    execFileSync('git', ['add', '-A'], { cwd: d, env, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: d, env, stdio: 'ignore' });
+    return d;
+  }
+
+  async function startInstance(dir, name, extra = {}) {
+    return spawnIsolatedService({
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, name, 'db', 'cloud-agent.db'),
+      JOBS_FILE: path.join(dir, name, 'jobs.jsonl'),
+      WORKSPACE_ROOT: path.join(dir, name, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: fx.roots,
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: fx.apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: fx.adminPassword,
+      ...extra,
+    });
+  }
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-dg-'));
+    const rootBase = process.env.E2E_SOURCE_ROOT || path.join(dir, 'projects');
+    fs.mkdirSync(rootBase, { recursive: true });
+    const roots = fs.realpathSync(rootBase);
+    const suffix = crypto.randomBytes(4).toString('hex');
+    fx = {
+      dir, roots,
+      apiKey: crypto.randomBytes(24).toString('base64url'),
+      adminPassword: crypto.randomBytes(24).toString('base64url'),
+      svcA: null, svcB: null, fixtures: [],
+    };
+    const folders = { [IDLE_ID]: `${IDLE_ID}-${suffix}`, [BUSY_ID]: `${BUSY_ID}-${suffix}`, [TIMEOUT_ID]: `${TIMEOUT_ID}-${suffix}` };
+    fx.folders = folders;
+    for (const f of Object.values(folders)) fx.fixtures.push(makeGitFixture(path.join(roots, f)));
+    fx.svcA = await startInstance(dir, 'a');
+    fx.svcB = await startInstance(dir, 'b', { JOB_TIMEOUT_SECONDS: String(TIMEOUT_SECONDS) });
+    for (const [id, folder] of [[IDLE_ID, folders[IDLE_ID]], [BUSY_ID, folders[BUSY_ID]]]) {
+      const res = await adminCall(fx.svcA, 'POST', '/admin/api/repos', { id, sourcePath: path.join(roots, folder) });
+      assert.equal(res.status, 201, await res.text());
+    }
+    const res = await adminCall(fx.svcB, 'POST', '/admin/api/repos', { id: TIMEOUT_ID, sourcePath: path.join(roots, folders[TIMEOUT_ID]) });
+    assert.equal(res.status, 201, await res.text());
+  });
+
+  after(async () => {
+    if (!fx) return;
+    await stopIsolatedService(fx.svcA);
+    await stopIsolatedService(fx.svcB);
+    fs.rmSync(fx.dir, { recursive: true, force: true });
+    if (process.env.E2E_SOURCE_ROOT) for (const d of fx.fixtures) fs.rmSync(d, { recursive: true, force: true });
+  });
+
+  test('digest E2E-1 / AC1, AC3, AC6: while a job runs the digest shows elapsed and silent seconds; the idle project shows its last job; unknown project -> 404', T, async () => {
+    // The idle project gets one finished job first, so its digest entry has a last_job.
+    const idleRes = await submitTo(fx.svcA, IDLE_ID, { prompt: 'Reply with exactly: OK' });
+    assert.equal(idleRes.status, 202);
+    const idleJob = await waitDone(fx.svcA, IDLE_ID, (await idleRes.json()).id);
+    assert.equal(idleJob.status, 'succeeded', explain(idleJob));
+
+    const busyRes = await submitTo(fx.svcA, BUSY_ID, { prompt: BUSY_PROMPT });
+    assert.equal(busyRes.status, 202);
+    const busyId = (await busyRes.json()).id;
+
+    const running = await digestPoll(async () => {
+      const d = await digestOf(fx.svcA);
+      const p = findProject(d, BUSY_ID);
+      return p?.run?.state === 'running' && p.run.job_id === busyId ? d : null;
+    }, 'the busy project to show a running job', 120_000);
+    const busy = findProject(running, BUSY_ID);
+    assert.ok(Number.isInteger(busy.run.elapsed_seconds) && busy.run.elapsed_seconds >= 0, JSON.stringify(busy.run));
+    assert.ok(Number.isInteger(busy.run.silent_seconds) && busy.run.silent_seconds >= 0, JSON.stringify(busy.run));
+    assert.ok(busy.run.silent_seconds <= busy.run.elapsed_seconds + 2, JSON.stringify(busy.run));
+    assert.ok(running.global.running >= 1, JSON.stringify(running.global));
+
+    const idle = findProject(running, IDLE_ID);
+    assert.equal(idle.run.state, 'idle', JSON.stringify(idle.run));
+    assert.equal(idle.last_job.status, 'succeeded', JSON.stringify(idle.last_job));
+    assert.equal(idle.last_job.edited_tree, false);
+    assert.ok(idle.last_job.result && idle.last_job.result.trim().length > 0, 'admin view keeps last_job.result');
+    assert.equal(idle.started, true);
+
+    const busyJob = await waitDone(fx.svcA, BUSY_ID, busyId);
+    assert.equal(busyJob.status, 'succeeded', explain(busyJob));
+    const after = await digestOf(fx.svcA);
+    const done = findProject(after, BUSY_ID);
+    assert.equal(done.run.state, 'idle');
+    assert.equal(done.last_job.status, 'succeeded');
+    const perProjectSum = after.projects.reduce((sum, p) => sum + p.cost_today_usd, 0);
+    assert.ok(after.global.cost_today_usd + 1e-9 >= perProjectSum, `global ${after.global.cost_today_usd} < per-project sum ${perProjectSum}`);
+    assert.equal(after.global.jobs_persisted, true, 'JOBS_FILE is set on this instance');
+
+    const { renderDigestText } = await import('../src/digest.js');
+    const text = renderDigestText(after);
+    assert.ok(text.split('\n').some((l) => l.startsWith(`${IDLE_ID}:`) && l.includes('idle')), text);
+
+    const one = await digestOf(fx.svcA, `?project=${IDLE_ID}`);
+    assert.deepEqual(one.projects.map((p) => p.id), [IDLE_ID]);
+    const unknown = await adminCall(fx.svcA, 'GET', '/admin/api/digest?project=e2e-dg-nope');
+    assert.equal(unknown.status, 404);
+    const anon = await fetch(`${fx.svcA.base}/admin/api/digest`);
+    assert.equal(anon.status, 401, 'the digest needs admin Basic auth');
+  });
+
+  test('digest E2E-2 / AC1, AC4, AC5: after an in-place job timed out having written a file, edited_tree is true, the text line says "edited tree, check it", and the external view has no result or dirty counts', T, async () => {
+    const res = await submitTo(fx.svcB, TIMEOUT_ID, { prompt: TIMEOUT_PROMPT });
+    assert.equal(res.status, 202);
+    const job = await waitDone(fx.svcB, TIMEOUT_ID, (await res.json()).id);
+    assert.equal(job.status, 'timeout', explain(job));
+    assert.ok(job.workspace?.dirty_after >= 1, JSON.stringify(job.workspace));
+
+    const digest = await digestOf(fx.svcB);
+    const p = findProject(digest, TIMEOUT_ID);
+    assert.equal(p.last_job.status, 'timeout', JSON.stringify(p.last_job));
+    assert.equal(p.last_job.edited_tree, true, JSON.stringify(p.last_job));
+
+    const { renderDigestText, redactExternal } = await import('../src/digest.js');
+    const line = renderDigestText(digest).split('\n').find((l) => l.startsWith(`${TIMEOUT_ID}:`));
+    assert.ok(line && line.includes('edited tree, check it'), `text digest line: ${line}`);
+
+    const ext = redactExternal(digest);
+    const ep = findProject(ext, TIMEOUT_ID);
+    assert.equal(ep.last_job.edited_tree, true, 'the external view keeps the edited_tree flag');
+    assert.equal(ep.last_job.result, undefined, 'the external view drops last_job.result');
+    assert.equal(ep.git?.dirty, undefined, 'the external view drops dirty counts');
+    const wire = JSON.stringify(ext);
+    assert.ok(!wire.includes(fx.roots), 'the external view has no server paths');
+    assert.ok(!/"dirty_after"|"dirty_before"/.test(wire), 'the external view has no workspace counts');
+  });
+});

@@ -23,7 +23,7 @@ A single, deterministic, LLM-free summary of every project: what is running, wha
 - **Project fields** (appended migration): `project_type TEXT NOT NULL DEFAULT 'dev' CHECK (project_type IN ('dev','deploy'))`, `description TEXT` (≤ 500 chars), `status_file TEXT` (relative path inside the workspace, ≤ 200 chars, no `..`, not absolute). Editable through `POST`/`PATCH /admin/api/repos` and `RepoForm`.
 - **`buildDigest(deps, {view: 'admin'|'external', project?})`** in `src/digest.js`, pure (inputs: repos, job store, worker stats, open requests, git info cache, clock). Per project:
   - `id`, `type`, `description`, `enabled`, `health` (existing repo health);
-  - `run`: `idle`, `queued` (count), or `running` with job id, elapsed seconds and seconds since the last event;
+  - `run`: `idle`, `queued` (count), or `running` with job id, elapsed seconds and seconds since the last event (plus `queued` when more jobs wait behind it);
   - `last_job`: status, finished-at, cost (`total_cost_usd`), one-line result clipped to 200 chars, and `edited_tree: true` when the job ran in place, ended `failed` or `timeout`, and `workspace.dirty_after > 0` (rendered as "edited tree, check it");
   - `cost_today_usd`: sum of `total_cost_usd` of this project's jobs finished since UTC midnight (same source as the global total);
   - `open_request`: code, reason, `blocking`, question, options (or null);

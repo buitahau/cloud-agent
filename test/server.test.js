@@ -1278,3 +1278,47 @@ test('admin write: project metadata round-trips over POST/PATCH/GET; violations 
     assert.deepEqual(JSON.parse(row.details), { description: { from: 'Prod', to: 'New' } });
   });
 });
+
+test('admin digest: Basic auth required; returns the admin view; ?project filters; unknown project -> 404 (AC6)', async () => {
+  const store = createJobStore();
+  const worker = { enqueue() {}, stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0 };
+  const registry = repos();
+  const done = store.create({ prompt: 'p', branch: 'dev', repoId: 'web' });
+  store.transition(done.id, 'pulling');
+  store.transition(done.id, 'running');
+  store.transition(done.id, 'succeeded', { result: 'see /srv/web' });
+  const adminRouter = createAdminRouter({
+    config: ADMIN, store, worker, repos: registry, persistence: false, publicDir: ADMIN_FIXTURE,
+    listOpenRequests: () => [{ repo_id: 'api', code: '#1', reason: 'asked', blocking: true, question: 'q?', options: [] }],
+  });
+  const app = createApp({ config: { apiKey: KEY }, store, worker, repos: registry, logger: silent, adminRouter });
+  const server = await startServer(app, 0, '127.0.0.1');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const auth = { authorization: `Basic ${Buffer.from(`${ADMIN.adminUser}:${ADMIN.adminPassword}`).toString('base64')}` };
+  const digest = (query = '', headers = auth) => fetch(`${base}/admin/api/digest${query}`, { headers });
+  try {
+    assert.equal((await digest('', {})).status, 401);
+    assert.equal((await digest('', { 'x-api-key': KEY })).status, 401);
+
+    const res = await digest();
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.view, 'admin');
+    assert.equal(body.global.jobs_persisted, false);
+    assert.deepEqual(body.projects.map((p) => p.id), ['web', 'api']);
+    assert.equal(body.projects[0].last_job.result, 'see /srv/web');
+    assert.equal(body.projects[1].open_request.code, '#1');
+
+    const one = await (await digest('?project=api')).json();
+    assert.deepEqual(one.projects.map((p) => p.id), ['api']);
+
+    for (const q of ['?project=unknown', '?project=..%2Fx', '?project=web&project=api']) {
+      const r = await digest(q);
+      assert.equal(r.status, 404, q);
+      assert.deepEqual(await r.json(), { error: 'repo not found' });
+    }
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+  }
+});
