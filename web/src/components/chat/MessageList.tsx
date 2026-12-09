@@ -1,0 +1,62 @@
+import { useEffect, useLayoutEffect, useRef } from 'react';
+import { Empty, Spin, theme, Tooltip, Typography } from 'antd';
+import type { ChatMessage } from '../../api/types';
+import { clock, stamp } from '../../lib/format';
+import { EMPTY_HINT, isNearBottom, showEmptyHint } from '../../lib/chat';
+
+const ROLE_LABEL = { user: 'You', assistant: 'Assistant', system: 'System' } as const;
+
+/** Messages are rendered as plain text (React-escaped); unknown `meta` is not rendered at all yet. */
+export function MessageList({ messages, loaded }: { messages: ChatMessage[]; loaded: boolean }) {
+  const { token } = theme.useToken();
+  const box = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+  const count = messages.length;
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const onScroll = () => { stick.current = isNearBottom(el); };
+    el.addEventListener('scroll', onScroll, { passive: true });
+    return () => el.removeEventListener('scroll', onScroll);
+  }, []);
+
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  }, [count]);
+
+  return (
+    <div ref={box} data-testid="chat-messages" role="log" aria-live="polite" aria-label="Chat messages" style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 16 }}>
+      {!loaded && count === 0 ? (
+        <div style={{ textAlign: 'center', padding: 24 }}><Spin data-testid="chat-loading" /></div>
+      ) : showEmptyHint(loaded, count) ? (
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span data-testid="chat-empty">{EMPTY_HINT}</span>} />
+      ) : (
+        messages.map((m) => {
+          const mine = m.role === 'user';
+          return (
+            <div key={m.id} data-testid={`chat-message-${m.role}`} style={{ display: 'flex', justifyContent: mine ? 'flex-end' : 'flex-start', marginBottom: 12 }}>
+              <div
+                style={{
+                  maxWidth: 'min(720px, 90%)',
+                  padding: '8px 12px',
+                  borderRadius: token.borderRadiusLG,
+                  background: mine ? token.colorPrimaryBg : m.role === 'system' ? token.colorWarningBg : token.colorFillQuaternary,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                }}
+              >
+                <div style={{ fontSize: 12, color: token.colorTextSecondary, marginBottom: 2 }}>
+                  <strong>{m.author ?? ROLE_LABEL[m.role]}</strong>
+                  {' · '}
+                  <Tooltip title={stamp(m.at)}><time dateTime={m.at}>{clock(m.at)}</time></Tooltip>
+                </div>
+                <Typography.Text style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', display: 'block' }}>{m.text}</Typography.Text>
+              </div>
+            </div>
+          );
+        })
+      )}
+    </div>
+  );
+}

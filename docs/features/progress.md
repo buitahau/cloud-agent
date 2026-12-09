@@ -11,7 +11,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
 | agent-resume-needs-input | Done | 11 / 11 | | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Done | 4 / 4 | | [spec](project-status-digest.md) |
-| orchestrator-chat | In progress | 1 / 8 | | [spec](orchestrator-chat.md) |
+| orchestrator-chat | In progress | 2 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 
 Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
@@ -58,7 +58,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | # | Task | Status | Assignee | Notes |
 |---|---|---|---|---|
 | 001 | [Chat storage, channel-agnostic core and messages API](../tasks/orchestrator-chat/001-chat-store-and-core-seam.md) | Done | | Branch `feat/chat-core`; review approved (cycle 1); E2E 5/5 passed (`test/e2e-orchestrator-chat.test.js`) |
-| 002 | [Chat page in the dashboard](../tasks/orchestrator-chat/002-chat-page-ui.md) | Todo | | Depends on 001 |
+| 002 | [Chat page in the dashboard](../tasks/orchestrator-chat/002-chat-page-ui.md) | Done | | Branch `feat/chat-page`; depends on 001; review approved (cycle 1); E2E 3/3 scenarios passed (9/9 tests, `test/e2e-chat-page.test.js`) |
 | 003 | [Read-only slash commands](../tasks/orchestrator-chat/003-read-only-slash-commands.md) | Todo | | Depends on 001, project-status-digest 002/003 |
 | 004 | [Answer and abandon from chat; request cards](../tasks/orchestrator-chat/004-answer-commands-and-request-card.md) | Todo | | Depends on 003, agent-resume-needs-input 007 |
 | 005 | [`/run` command and confirmable action cards](../tasks/orchestrator-chat/005-run-command-and-action-cards.md) | Todo | | Depends on 004, agent-resume-needs-input 006, project-status-digest 001; deploy answers via cards |

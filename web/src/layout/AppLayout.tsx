@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { DashboardOutlined, MenuOutlined, SearchOutlined, ThunderboltFilled, UnorderedListOutlined } from '@ant-design/icons';
+import { DashboardOutlined, MessageOutlined, MenuOutlined, SearchOutlined, ThunderboltFilled, UnorderedListOutlined } from '@ant-design/icons';
 import { Badge, Button, Drawer, Grid, Input, Layout, Menu, theme, Tooltip } from 'antd';
 import type { MenuProps } from 'antd';
 import { useIsFetching, useQueryClient } from '@tanstack/react-query';
@@ -66,7 +66,7 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
   const summary = useSummary();
   const running = summary.data?.running.length ?? 0;
 
-  const selected = pathname === '/' ? 'overview' : pathname.startsWith('/jobs') ? 'jobs' : pathname.startsWith('/repos/') ? `repo:${decodeURIComponent(pathname.slice(7))}` : '';
+  const selected = pathname === '/' ? 'overview' : pathname.startsWith('/jobs') ? 'jobs' : pathname === '/chat' ? 'chat' : pathname.startsWith('/repos/') ? `repo:${decodeURIComponent(pathname.slice(7))}` : '';
 
   const items: MenuProps['items'] = useMemo(
     () => [
@@ -85,6 +85,7 @@ function Nav({ onNavigate }: { onNavigate?: () => void }) {
           </Link>
         ),
       },
+      { key: 'chat', icon: <MessageOutlined />, label: <Link to="/chat" onClick={onNavigate}>Chat</Link> },
       {
         type: 'group',
         key: 'repos',

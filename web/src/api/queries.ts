@@ -1,7 +1,8 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { enc, getJson, sendJson } from './client';
+import { CHAT_PAGE_SIZE } from '../lib/chat';
 import type {
-  AnswerBody, AuditPage, Digest, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, RequestList, RunRepoRequest, RunRepoResponse, Summary,
+  AnswerBody, AuditPage, ChatMessage, Digest, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, RequestList, RunRepoRequest, RunRepoResponse, Summary,
 } from './types';
 
 export const POLL_MS = 5000;
@@ -196,3 +197,12 @@ export const useFreshRun = (jobId: string, requestId: number) =>
 
 export const useAbandonRequest = (jobId: string, requestId: number) =>
   useRequestMutation(jobId, () => sendJson('POST', `/requests/${requestId}/abandon`, {}));
+
+// ---- chat ----
+
+export const chatKey = ['chat', 'web'] as const;
+
+export const fetchChatAfter = (after: number) =>
+  getJson<{ messages: ChatMessage[] }>(`/chat/messages?${new URLSearchParams({ conversation: 'web', after: String(after), limit: String(CHAT_PAGE_SIZE) })}`).then((r) => r.messages);
+
+export const sendChatMessage = (text: string) => sendJson<{ id: number }>('POST', '/chat/messages', { text });
