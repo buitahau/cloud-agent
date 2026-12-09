@@ -4,7 +4,7 @@
 - **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 002
-- **Branch / PR:** `feat/digest-status-file` (PR not opened yet)
+- **Branch / PR:** `feat/digest-status-file` ([#42](https://github.com/buitahau/cloud-agent/pull/42))
 
 ## Description
 When the digest is built for one project, read the head of its `status_file` safely and include it, so "feature status of project B" can be answered from a file the project's agents maintain.
