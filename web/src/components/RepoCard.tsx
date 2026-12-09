@@ -1,5 +1,5 @@
 import { BranchesOutlined, LoadingOutlined } from '@ant-design/icons';
-import { theme, Tooltip } from 'antd';
+import { Tag, theme, Tooltip, Typography } from 'antd';
 import { Link } from 'react-router';
 import type { RepoStatus } from '../api/types';
 import { dur, shortId } from '../lib/format';
@@ -20,6 +20,7 @@ export function RepoCard({ repo: r }: { repo: RepoStatus }) {
       <div className="repo-card-head">
         <Link className="repo-card-name" to={`/repos/${enc(r.id)}`}>{r.id}</Link>
         <HealthTag health={r.health} />
+        {r.project_type === 'deploy' && <Tag color="purple">deploy</Tag>}
         {!r.enabled && <DisabledTag />}
         <span style={{ marginLeft: 'auto' }} className="muted nowrap">
           <BranchesOutlined /> {r.default_branch}
@@ -35,6 +36,12 @@ export function RepoCard({ repo: r }: { repo: RepoStatus }) {
           </>
         )}
       </div>
+
+      {r.description && (
+        <Typography.Paragraph type="secondary" ellipsis={{ rows: 2, tooltip: r.description }} style={{ margin: 0, fontSize: 13 }}>
+          {r.description}
+        </Typography.Paragraph>
+      )}
 
       {ls && !ls.ok && (
         <div className="codebox err" style={{ maxHeight: 80 }}>

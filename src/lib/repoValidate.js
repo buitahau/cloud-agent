@@ -1,5 +1,5 @@
 // src/lib/repoValidate.js
-// Validation of one repo definition (id, url, defaultBranch, sshKeyPath) and of a repo token. Shared by the
+// Validation of one repo definition (id, url, defaultBranch, sshKeyPath, project metadata) and of a repo token. Shared by the
 // repos.json importer, the startup check of stored repos and the admin API. Pure apart from
 // fs.existsSync for the ssh key file. Never puts token values in error messages.
 
@@ -9,6 +9,45 @@ import { isValidBranchName, isValidRepoId, validateRepoUrl, RESERVED_REPO_IDS } 
 
 /** Max accepted token length in characters. */
 export const MAX_TOKEN_LENGTH = 1000;
+export const PROJECT_TYPES = Object.freeze(['dev', 'deploy']);
+export const MAX_DESCRIPTION_LENGTH = 500;
+export const MAX_STATUS_FILE_LENGTH = 200;
+
+/**
+ * Project metadata. Only keys present in the input appear in the result (absent = keep the stored / default value);
+ * a null or blank description / statusFile means "none".
+ * @param {Record<string, unknown>} r
+ * @param {string[]} problems  appended to
+ * @returns {Pick<ValidRepo, 'projectType'|'description'|'statusFile'>}
+ */
+function validateMeta(r, problems) {
+  /** @type {Pick<ValidRepo, 'projectType'|'description'|'statusFile'>} */
+  const meta = {};
+  if (r.projectType !== undefined) {
+    if (PROJECT_TYPES.includes(/** @type {string} */ (r.projectType))) meta.projectType = /** @type {'dev'|'deploy'} */ (r.projectType);
+    else problems.push(`projectType must be one of ${PROJECT_TYPES.join(', ')}`);
+  }
+  if (r.description !== undefined) {
+    const raw = r.description ?? '';
+    const d = typeof raw === 'string' ? raw.replace(/\r\n/g, '\n').trim() : null;
+    if (d === null) problems.push('description must be a string');
+    else if (d.length > MAX_DESCRIPTION_LENGTH) problems.push(`description must be at most ${MAX_DESCRIPTION_LENGTH} characters`);
+    // eslint-disable-next-line no-control-regex
+    else if (/[\x00-\x09\x0b-\x1f\x7f]/.test(d)) problems.push('description must not contain control characters other than newlines');
+    else meta.description = d || null;
+  }
+  if (r.statusFile !== undefined) {
+    const raw = r.statusFile ?? '';
+    const f = typeof raw === 'string' ? raw.trim() : null;
+    if (f === null) problems.push('statusFile must be a string');
+    // eslint-disable-next-line no-control-regex
+    else if (/[\x00-\x1f\x7f]/.test(/** @type {string} */ (raw))) problems.push('statusFile must not contain control characters');
+    else if (f.length > MAX_STATUS_FILE_LENGTH) problems.push(`statusFile must be at most ${MAX_STATUS_FILE_LENGTH} characters`);
+    else if (path.isAbsolute(f) || f.split(/[\\/]/).includes('..')) problems.push('statusFile must be a relative path inside the project');
+    else meta.statusFile = f || null;
+  }
+  return meta;
+}
 
 /**
  * True iff `child` is `parent` or lies inside it. Both absolute.
@@ -29,11 +68,14 @@ export function isSameOrInside(child, parent) {
  * @property {string} defaultBranch
  * @property {string|null} sshKeyPath  absolute (ssh only)
  * @property {string} [sourcePath]  realpath of the folder (in-place projects only; then url === sourcePath, kind 'local')
+ * @property {'dev'|'deploy'} [projectType]  only when given
+ * @property {string|null} [description]  only when given
+ * @property {string|null} [statusFile]  only when given
  */
 
 /**
  * Validate a repo definition. Collects every problem. Extra input fields are ignored.
- * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath? }
+ * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, projectType?, description?, statusFile? }
  * @param {{ allowLocal?: boolean, sshKeysDir?: string|null, checkKeyFile?: boolean, existingRoots?: string[], workspaceRoot?: string|null }} [opts]
  *   existingRoots = EXISTING_SOURCE_ROOTS (realpaths); empty = in-place projects are off.
  * @returns {{ ok: true, repo: ValidRepo } | { ok: false, problems: string[] }}
@@ -48,8 +90,10 @@ export function validateRepoInput(input, { allowLocal = false, sshKeysDir = null
     problems.push(`id must be 1-40 chars of a-z, 0-9 and "-" (not at the ends), and not one of ${RESERVED_REPO_IDS.join(', ')}`);
   }
 
+  const meta = validateMeta(r, problems);
+
   if (r.sourcePath !== undefined && r.sourcePath !== null) {
-    return validateInPlace(r, problems, { existingRoots, workspaceRoot });
+    return validateInPlace(r, problems, meta, { existingRoots, workspaceRoot });
   }
 
   const urlCheck = validateRepoUrl(r.url);
@@ -96,6 +140,7 @@ export function validateRepoInput(input, { allowLocal = false, sshKeysDir = null
       kind: /** @type {'https'|'ssh'|'local'} */ (urlCheck.ok && urlCheck.kind),
       defaultBranch: /** @type {string} */ (defaultBranch),
       sshKeyPath,
+      ...meta,
     },
   };
 }
@@ -104,11 +149,12 @@ export function validateRepoInput(input, { allowLocal = false, sshKeysDir = null
  * In-place branch of validateRepoInput: `sourcePath` names an existing folder that claude works in directly.
  * Checks the realpath (not the typed string) against the roots. Never reaches the ALLOW_LOCAL_REPOS rule.
  * @param {Record<string, unknown>} r
- * @param {string[]} problems  already holds the id problem, if any
+ * @param {string[]} problems  already holds the id and metadata problems, if any
+ * @param {ReturnType<typeof validateMeta>} meta
  * @param {{ existingRoots: string[], workspaceRoot: string|null }} rules
  * @returns {{ ok: true, repo: ValidRepo } | { ok: false, problems: string[] }}
  */
-function validateInPlace(r, problems, { existingRoots, workspaceRoot }) {
+function validateInPlace(r, problems, meta, { existingRoots, workspaceRoot }) {
   const defaultBranch = r.defaultBranch ?? 'main';
   if (!isValidBranchName(defaultBranch)) problems.push('defaultBranch is not a valid branch name');
   for (const f of ['url', 'sshKeyPath', 'token']) {
@@ -151,7 +197,7 @@ function validateInPlace(r, problems, { existingRoots, workspaceRoot }) {
   return {
     ok: true,
     repo: {
-      id: /** @type {string} */ (r.id), url: real, kind: 'local', defaultBranch: /** @type {string} */ (defaultBranch), sshKeyPath: null, sourcePath: real,
+      id: /** @type {string} */ (r.id), url: real, kind: 'local', defaultBranch: /** @type {string} */ (defaultBranch), sshKeyPath: null, sourcePath: real, ...meta,
     },
   };
 }

@@ -1254,3 +1254,27 @@ test('admin fresh-run: auth + CSRF, 202 {job_id}, 400, 404, 409 on a second call
     assert.equal(store.list().length, 1);
   });
 });
+
+test('admin write: project metadata round-trips over POST/PATCH/GET; violations -> 400 problems (digest 001 AC2, AC3)', async () => {
+  await withAdminDb(async ({ base, db }) => {
+    let res = await send(base, 'POST', '/admin/api/repos', { ...LOCAL, projectType: 'deploy', description: 'Prod', statusFile: 'STATUS.md' });
+    assert.equal(res.status, 201);
+    const pick = (b) => [b.project_type, b.description, b.status_file];
+    assert.deepEqual(pick(await res.json()), ['deploy', 'Prod', 'STATUS.md']);
+
+    for (const bad of [{ statusFile: '../x' }, { statusFile: '/etc/passwd' }, { description: 'a'.repeat(600) }, { projectType: 'x' }]) {
+      res = await send(base, 'PATCH', '/admin/api/repos/loc', bad);
+      assert.equal(res.status, 400, JSON.stringify(bad));
+      assert.equal((await res.json()).problems.length, 1);
+    }
+    res = await send(base, 'POST', '/admin/api/repos', { id: 'l2', url: '/srv/l2.git', statusFile: '../x' });
+    assert.equal(res.status, 400);
+
+    res = await send(base, 'PATCH', '/admin/api/repos/loc', { description: 'New' });
+    assert.equal(res.status, 200);
+    assert.deepEqual(pick(await res.json()), ['deploy', 'New', 'STATUS.md']);
+    assert.deepEqual(pick(await (await get(base, '/admin/api/repos/loc', AUTH)).json()), ['deploy', 'New', 'STATUS.md']);
+    const row = db.prepare("SELECT details FROM audit_log WHERE action = 'repo.update'").get();
+    assert.deepEqual(JSON.parse(row.details), { description: { from: 'Prod', to: 'New' } });
+  });
+});

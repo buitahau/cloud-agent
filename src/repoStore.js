@@ -21,6 +21,9 @@ export const TOKEN = 'token';
  * @property {string} defaultBranch
  * @property {string|null} sshKeyPath
  * @property {string|null} sourcePath  absolute folder of an in-place project; null = clone project
+ * @property {'dev'|'deploy'} projectType
+ * @property {string|null} description
+ * @property {string|null} statusFile  path relative to the project workspace
  * @property {boolean} enabled
  * @property {string} createdAt  ISO timestamp
  * @property {string} updatedAt  ISO timestamp
@@ -48,6 +51,9 @@ function toRecord(row) {
     defaultBranch: row.default_branch,
     sshKeyPath: row.ssh_key_path ?? null,
     sourcePath: row.source_path ?? null,
+    projectType: row.project_type,
+    description: row.description ?? null,
+    statusFile: row.status_file ?? null,
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -64,7 +70,8 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     list: db.prepare('SELECT * FROM repos ORDER BY rowid'),
     get: db.prepare('SELECT * FROM repos WHERE id = ?'),
     insertRepo: db.prepare(
-      'INSERT INTO repos (id,url,kind,default_branch,ssh_key_path,source_path,enabled,created_at,updated_at) VALUES (?,?,?,?,?,?,1,?,?)',
+      `INSERT INTO repos (id,url,kind,default_branch,ssh_key_path,source_path,project_type,description,status_file,enabled,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,1,?,?)`,
     ),
     secret: db.prepare('SELECT s.*, r.url FROM repo_secrets s JOIN repos r ON r.id = s.repo_id WHERE s.repo_id = ? AND s.name = ?'),
     upsertSecret: db.prepare(
@@ -77,7 +84,7 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
     setMeta: db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'),
     insertAudit: db.prepare('INSERT INTO audit_log (at,actor,ip,action,repo_id,details) VALUES (?,?,?,?,?,?)'),
-    updateRepo: db.prepare('UPDATE repos SET url=?, kind=?, default_branch=?, ssh_key_path=?, source_path=?, updated_at=? WHERE id=?'),
+    updateRepo: db.prepare('UPDATE repos SET url=?, kind=?, default_branch=?, ssh_key_path=?, source_path=?, project_type=?, description=?, status_file=?, updated_at=? WHERE id=?'),
     setEnabled: db.prepare('UPDATE repos SET enabled=?, updated_at=? WHERE id=?'),
     deleteRepo: db.prepare('DELETE FROM repos WHERE id=?'),
     deleteSecret: db.prepare('DELETE FROM repo_secrets WHERE repo_id=? AND name=?'),
@@ -124,7 +131,8 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     /** @param {import('./lib/repoValidate.js').ValidRepo} repo  validated; no transaction opened */
     insertRepo(repo) {
       const t = now();
-      q.insertRepo.run(repo.id, repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, repo.sourcePath ?? null, t, t);
+      q.insertRepo.run(repo.id, repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, repo.sourcePath ?? null,
+        repo.projectType ?? 'dev', repo.description ?? null, repo.statusFile ?? null, t, t);
     },
     /**
      * Encrypt and store (or replace) the https token of a repo. No transaction opened.
@@ -146,9 +154,12 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     },
     /** @param {string} id @param {import('./lib/repoValidate.js').ValidRepo} repo  validated; no transaction opened */
     updateRepo(id, repo) {
-      // A repo object without a `sourcePath` key keeps the stored value; pass `sourcePath: null` to clear it explicitly.
-      const sp = 'sourcePath' in repo ? (repo.sourcePath ?? null) : (q.get.get(id)?.source_path ?? null);
-      q.updateRepo.run(repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, sp, now(), id);
+      // A repo object without a `sourcePath` / `projectType` / `description` / `statusFile` key keeps the stored value;
+      // pass `null` to clear one explicitly.
+      const row = q.get.get(id);
+      const keep = (key, column) => (key in repo ? (repo[key] ?? null) : (row?.[column] ?? null));
+      q.updateRepo.run(repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, keep('sourcePath', 'source_path'),
+        keep('projectType', 'project_type'), keep('description', 'description'), keep('statusFile', 'status_file'), now(), id);
     },
     /** @param {string} id @param {boolean} enabled */
     setEnabled(id, enabled) {

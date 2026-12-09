@@ -1,7 +1,7 @@
 # Project status digest
 
 - **Slug:** `project-status-digest`
-- **Status:** Todo
+- **Status:** In progress
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/project-status-digest/`)
 - **Tasks:** [docs/tasks/project-status-digest/](../tasks/project-status-digest/)
 - **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [agent-resume-needs-input](agent-resume-needs-input.md) (input requests); [existing-source-folder](existing-source-folder.md) (git info cache, task 005; dirty counts, task 004); [ARCHITECTURE.md](../architecture/ARCHITECTURE.md)
@@ -90,5 +90,5 @@ E2E setup: E2E-3 needs an open request (made with `E2E_NEEDS_INPUT_PROMPT`, afte
 - [ ] [developer] All tasks in [docs/tasks/project-status-digest/](../tasks/project-status-digest/) are `Done`
 - [ ] [developer] Every acceptance criterion (AC1–AC10) is met and ticked
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-5) pass against the real service (`npm run test:e2e`; dashboard flows with the tester agent's browser tool)
-- [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:`
+- [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` — Q1–Q4 each record an `Assumption:` default in `## Open questions` · 2026-12-09
 - [ ] [developer] `progress.md`, README and `docs/architecture/ARCHITECTURE.md` are up to date

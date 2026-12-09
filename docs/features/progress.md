@@ -1,6 +1,6 @@
 # Feature progress
 
-_Last updated: 2026-12-08_
+_Last updated: 2026-12-09_
 
 Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
@@ -10,7 +10,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 |---|---|---|---|---|
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
 | agent-resume-needs-input | Done | 11 / 11 | | [spec](agent-resume-needs-input.md) |
-| project-status-digest | Todo | 0 / 4 | | [spec](project-status-digest.md) |
+| project-status-digest | In progress | 1 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Todo | 0 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 
@@ -48,7 +48,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 
 | # | Task | Status | Assignee | Notes |
 |---|---|---|---|---|
-| 001 | [Project type, description and status file fields](../tasks/project-status-digest/001-project-metadata-fields.md) | Todo | | |
+| 001 | [Project type, description and status file fields](../tasks/project-status-digest/001-project-metadata-fields.md) | Done | `feat/project-metadata-fields` | Review approved (cycle 2); E2E 6/6 passed (2 runs) |
 | 002 | [Build the digest and expose `GET /admin/api/digest`](../tasks/project-status-digest/002-build-digest-and-api.md) | Todo | | Depends on 001; open requests and git info injected (empty until those features land); E2E-2 needs existing-source-folder 004 |
 | 003 | [Include the status file in single-project digests](../tasks/project-status-digest/003-status-file-in-digest.md) | Todo | | Depends on 002 |
 | 004 | [Overview banner for projects that need an answer](../tasks/project-status-digest/004-overview-stuck-banner.md) | Todo | | Depends on 002; E2E-1 needs agent-resume-needs-input 005 |

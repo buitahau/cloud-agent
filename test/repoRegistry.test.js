@@ -740,3 +740,57 @@ for (const [how, close] of [
     assert.deepEqual(f.reg.ids(), []);
   });
 }
+
+test('project metadata: create/patch round-trip through status(), audited; invalid patch writes nothing (digest 001 AC2, AC3)', () => {
+  const f = fixture();
+  const meta = () => {
+    const s = f.reg.status('loc', f.jobs, NO_WORKER);
+    return [s.project_type, s.description, s.status_file];
+  };
+  f.reg.create({ id: 'loc', url: '/x/a.git' }, CTX);
+  assert.deepEqual(meta(), ['dev', null, null]);
+
+  f.reg.update('loc', { projectType: 'deploy', description: ' Prod box ', statusFile: 'STATUS.md' }, CTX);
+  assert.deepEqual(meta(), ['deploy', 'Prod box', 'STATUS.md']);
+  assert.equal(f.audits().at(-1).action, 'repo.update');
+  assert.deepEqual(f.audits().at(-1).details, {
+    projectType: { from: 'dev', to: 'deploy' },
+    description: { from: null, to: 'Prod box' },
+    statusFile: { from: null, to: 'STATUS.md' },
+  });
+
+  const n = f.audits().length;
+  f.reg.update('loc', { description: 'Prod box' }, CTX);
+  const e = mutErr(() => f.reg.update('loc', { statusFile: '../x' }, CTX), 400);
+  assert.deepEqual(e.problems, ['statusFile must be a relative path inside the project']);
+  assert.equal(f.audits().length, n);
+  f.reg.update('loc', { defaultBranch: 'dev' }, CTX); // unrelated patch keeps the metadata
+  f.reg.setEnabled('loc', false, CTX);
+  assert.deepEqual(meta(), ['deploy', 'Prod box', 'STATUS.md']);
+
+  f.reg.update('loc', { description: '', statusFile: null }, CTX);
+  assert.deepEqual(meta(), ['deploy', null, null]);
+
+  f.reg.create({ id: 'two', url: '/x/b.git', projectType: 'deploy', description: 'd', statusFile: 's.md' }, CTX);
+  const a = f.audits().at(-1);
+  assert.deepEqual([a.details.projectType, a.details.description, a.details.statusFile], ['deploy', 'd', 's.md']);
+  assert.equal(f.store.get('two').statusFile, 's.md');
+});
+
+test('project metadata on an in-place project: create and patch (digest 001 AC2, AC3)', () => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'roots-')));
+  fs.mkdirSync(path.join(root, 'p'));
+  const db = openDb(':memory:');
+  after(() => closeDb(db));
+  migrate(db);
+  const store = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+  const reg = createRepoRegistry({
+    repoStore: store, workspaceRoot: ROOT, gitTimeoutMs: 1000, existingSourceRoots: [root],
+    readGitInfo: async () => null, log: { info() {}, error() {} },
+  });
+  reg.create({ id: 'p', sourcePath: path.join(root, 'p'), description: 'mine' }, CTX);
+  reg.update('p', { projectType: 'deploy' }, CTX);
+  const s = reg.status('p', createJobStore(), NO_WORKER);
+  assert.deepEqual([s.project_type, s.description, s.status_file], ['deploy', 'mine', null]);
+  assert.deepEqual(store.listAudit().entries[0].details, { projectType: { from: 'dev', to: 'deploy' } });
+});

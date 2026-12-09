@@ -72,6 +72,12 @@ CREATE TABLE input_requests (
 );
 CREATE UNIQUE INDEX input_requests_open ON input_requests(repo_id) WHERE state = 'open';
 `,
+  // 4: project metadata (docs/features/project-status-digest.md). Plain ALTER, no table rebuild (see ADR-0001).
+  `
+ALTER TABLE repos ADD COLUMN project_type TEXT NOT NULL DEFAULT 'dev' CHECK (project_type IN ('dev','deploy'));
+ALTER TABLE repos ADD COLUMN description TEXT;
+ALTER TABLE repos ADD COLUMN status_file TEXT;
+`,
 ]);
 
 /** Schema version this code expects (= number of migrations). */

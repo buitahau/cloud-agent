@@ -9,13 +9,16 @@ export type StatusCounts = Record<JobStatus, number>;
 export type RepoHealth = 'ok' | 'syncing' | 'sync_error' | 'never_synced';
 
 export type RepoKind = 'https' | 'ssh' | 'local';
+export type ProjectType = 'dev' | 'deploy';
+/** Editable project metadata; an empty description / statusFile clears it. */
+export interface ProjectMeta { projectType?: ProjectType; description?: string; statusFile?: string }
 export interface TokenInfo { set: true; hint: string; updated_at: string }
 export interface RepoAuth { kind: RepoKind; token: TokenInfo | null; ssh_key_path: string | null }
 
 /** POST /admin/api/repos */
-export interface RepoCreate { id: string; url?: string; defaultBranch?: string; sshKeyPath?: string; token?: string; sourcePath?: string }
+export interface RepoCreate extends ProjectMeta { id: string; url?: string; defaultBranch?: string; sshKeyPath?: string; token?: string; sourcePath?: string }
 /** PATCH /admin/api/repos/:id */
-export interface RepoPatch { url?: string; defaultBranch?: string; sshKeyPath?: string; enabled?: boolean; token?: string; sourcePath?: string }
+export interface RepoPatch extends ProjectMeta { url?: string; defaultBranch?: string; sshKeyPath?: string; enabled?: boolean; token?: string; sourcePath?: string }
 
 export type AuditAction = 'repo.create' | 'repo.update' | 'repo.enable' | 'repo.disable' | 'repo.delete' | 'token.set' | 'key.rotate' | 'import';
 export interface AuditEntry {
@@ -59,6 +62,9 @@ export interface RepoStatus {
   id: string;
   url_display: string;
   default_branch: string;
+  project_type: ProjectType;
+  description: string | null;
+  status_file: string | null;
   source_path: string | null;
   in_place: boolean;
   git?: RepoGit | null;
