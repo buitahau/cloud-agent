@@ -21,6 +21,7 @@ import { createChatStore, startChatPruning } from './chatStore.js';
 import { createChatCore } from './chat/core.js';
 import { createCommandHandler } from './chat/commands.js';
 import { createChatActions } from './chat/actions.js';
+import { createNotifier } from './notifier.js';
 import { buildDigest } from './digest.js';
 import { readStatusFile } from './lib/statusFile.js';
 import { createApp, startServer } from './server.js';
@@ -159,6 +160,8 @@ export async function main() {
   let persistence = null;
   /** @type {ReturnType<typeof createJobStore>} */
   let store;
+  /** @type {ReturnType<typeof createNotifier>|null} */
+  let notifier = null;
   if (config.jobsFile) {
     persistence = createJobPersistence({
       file: config.jobsFile,
@@ -170,6 +173,8 @@ export async function main() {
     logsTailLines: config.logsTailLines,
     retentionMax: config.jobRetentionMax,
     onPersist: persistence ? (snap) => persistence.append(snap) : undefined,
+    // The notifier is attached after hydrate(), so jobs interrupted by a restart do not notify (live transitions only).
+    onTransition: (job, from, to) => notifier?.onTransition(job, from, to),
   });
   if (persistence) {
     const { loaded, interrupted } = store.hydrate(persistence.load());
@@ -181,6 +186,7 @@ export async function main() {
   const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
   const chatStore = createChatStore({ db });
   const chat = createChatCore({ chatStore, logger: console });
+  notifier = createNotifier({ chat, requests, logger: console });
   const stopChatPruning = startChatPruning({ chatStore, logger: console }); // now and every 24 h
   const repos = createRepoRegistry({
     repoStore,

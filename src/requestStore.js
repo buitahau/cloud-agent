@@ -59,6 +59,7 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
     list: db.prepare(
       'SELECT * FROM input_requests WHERE (? IS NULL OR state = ?) AND (? IS NULL OR repo_id = ?) ORDER BY id DESC',
     ),
+    byJob: db.prepare('SELECT * FROM input_requests WHERE job_id = ? ORDER BY id DESC LIMIT 1'),
     openAny: db.prepare("SELECT * FROM input_requests WHERE repo_id = ? AND state = 'open'"),
     pendingResume: db.prepare(
       "SELECT id, answer_job_id FROM input_requests WHERE repo_id = ? AND state = 'answered' AND updated_at >= ? ORDER BY id",
@@ -96,6 +97,11 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
     /** @param {number} id @returns {InputRequest|null} */
     get(id) {
       const row = q.get.get(id);
+      return row ? toRequest(row) : null;
+    },
+    /** The request the job created (the job that "needs attention"), whatever its state; null if it created none. */
+    getByJob(jobId) {
+      const row = q.byJob.get(jobId);
       return row ? toRequest(row) : null;
     },
     /** Newest first; null filters match everything. */
