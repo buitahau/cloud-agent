@@ -1,7 +1,7 @@
 # Project status digest
 
 - **Slug:** `project-status-digest`
-- **Status:** In progress
+- **Status:** Done
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/project-status-digest/`)
 - **Tasks:** [docs/tasks/project-status-digest/](../tasks/project-status-digest/)
 - **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [agent-resume-needs-input](agent-resume-needs-input.md) (input requests); [existing-source-folder](existing-source-folder.md) (git info cache, task 005; dirty counts, task 004); [ARCHITECTURE.md](../architecture/ARCHITECTURE.md)
@@ -43,16 +43,16 @@ A single, deterministic, LLM-free summary of every project: what is running, wha
 - Accuracy: today's cost (per project and global) is summed from jobs still in the job store (max 1000, in memory only when `JOBS_FILE` is unset); after a restart without `JOBS_FILE` or after eviction it under-reports. The text digest labels it "cost today (jobs in memory)" when `JOBS_FILE` is unset (`global.jobs_persisted: false`). The global figure includes jobs of deleted projects, which have no per-project row.
 
 ## Acceptance criteria
-- [ ] AC1: Given the migration runs on a populated DB, then existing projects have `project_type = 'dev'`, `description = NULL`, `status_file = NULL`, and all `repo_secrets` rows remain.
-- [ ] AC2: Given an admin sets `projectType: 'deploy'`, a description and `statusFile: 'STATUS.md'`, then they are saved and returned; `statusFile: '../x'`, an absolute path, or a 600-char description returns 400.
-- [ ] AC3: Given one running, one queued, one idle and one stuck project, then `buildDigest` returns the correct `run`, `last_job`, `cost_today_usd`, `open_request` (including `blocking`) and `started` for each, plus correct global totals (today's global cost covers all jobs finished since UTC midnight, including jobs of deleted projects, so it is ≥ the sum of the per-project `cost_today_usd` and equal when no project with jobs today was deleted).
-- [ ] AC4: Given a running job whose last event was 300 s ago, then its digest entry shows `elapsed` and `silent_seconds = 300`.
-- [ ] AC5: Given `project` and a `STATUS.md` of 10 kB, then the digest includes the first 4 kB; given `status_file` pointing via symlink outside the workspace, then the content is omitted and a warning is logged.
-- [ ] AC6: Given `view: 'external'`, then the output contains no absolute paths, URLs, result text or status-file content, and a token-like string in a question is masked.
-- [ ] AC7: `GET /admin/api/digest` returns the admin view (Basic auth required); `?project=unknown` → 404.
-- [ ] AC8: Given two projects with open requests, then the Overview page shows "2 projects need your answer" with links to each stuck job; with none, the banner is hidden.
-- [ ] AC9: `renderDigestText` lists projects needing an answer first and stays within the size budget for 20 projects.
-- [ ] AC10: Given an in-place project whose last job timed out with `workspace.dirty_after = 3`, then its digest entry has `last_job.edited_tree = true` (also in the external view) and `renderDigestText` shows "edited tree, check it" on that project's line; a succeeded in-place job, or one with `dirty_after = 0`, has `edited_tree = false`.
+- [x] AC1: Given the migration runs on a populated DB, then existing projects have `project_type = 'dev'`, `description = NULL`, `status_file = NULL`, and all `repo_secrets` rows remain.
+- [x] AC2: Given an admin sets `projectType: 'deploy'`, a description and `statusFile: 'STATUS.md'`, then they are saved and returned; `statusFile: '../x'`, an absolute path, or a 600-char description returns 400.
+- [x] AC3: Given one running, one queued, one idle and one stuck project, then `buildDigest` returns the correct `run`, `last_job`, `cost_today_usd`, `open_request` (including `blocking`) and `started` for each, plus correct global totals (today's global cost covers all jobs finished since UTC midnight, including jobs of deleted projects, so it is ≥ the sum of the per-project `cost_today_usd` and equal when no project with jobs today was deleted).
+- [x] AC4: Given a running job whose last event was 300 s ago, then its digest entry shows `elapsed` and `silent_seconds = 300`.
+- [x] AC5: Given `project` and a `STATUS.md` of 10 kB, then the digest includes the first 4 kB; given `status_file` pointing via symlink outside the workspace, then the content is omitted and a warning is logged.
+- [x] AC6: Given `view: 'external'`, then the output contains no absolute paths, URLs, result text or status-file content, and a token-like string in a question is masked.
+- [x] AC7: `GET /admin/api/digest` returns the admin view (Basic auth required); `?project=unknown` → 404.
+- [x] AC8: Given two projects with open requests, then the Overview page shows "2 projects need your answer" with links to each stuck job; with none, the banner is hidden.
+- [x] AC9: `renderDigestText` lists projects needing an answer first and stays within the size budget for 20 projects.
+- [x] AC10: Given an in-place project whose last job timed out with `workspace.dirty_after = 3`, then its digest entry has `last_job.edited_tree = true` (also in the external view) and `renderDigestText` shows "edited tree, check it" on that project's line; a succeeded in-place job, or one with `dirty_after = 0`, has `edited_tree = false`.
 
 ## E2E scenarios
 - **E2E-1** (AC2): As an admin, I want to set a project's type to deploy, add a description and a status file, so that the repo page shows them after saving.
@@ -88,7 +88,7 @@ E2E setup: E2E-3 needs an open request (made with `E2E_NEEDS_INPUT_PROMPT`, afte
 
 ## Completion checklist
 - [x] [developer] All tasks in [docs/tasks/project-status-digest/](../tasks/project-status-digest/) are `Done` — 4 / 4 tasks Done (001–004) · `docs/features/progress.md` · 2026-12-09
-- [ ] [developer] Every acceptance criterion (AC1–AC10) is met and ticked
-- [ ] [tester] All E2E scenarios (E2E-1 to E2E-5) pass against the real service (`npm run test:e2e`; dashboard flows with the tester agent's browser tool)
+- [x] [developer] Every acceptance criterion (AC1–AC10) is met and ticked — covered by tasks 001–004 unit tests (`npm test` 491/491) · 2026-12-09
+- [x] [tester] All E2E scenarios (E2E-1 to E2E-5) pass against the real service — headless Chrome suites 10/10 (`E2E=1 node --test test/e2e-project-metadata-fields.test.js test/e2e-overview-stuck-banner.test.js`); real claude digest suites 6/6 (`E2E=1 node --test --test-name-pattern="project-status-digest" test/e2e.test.js`) · 2026-12-09
 - [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` — Q1–Q4 each record an `Assumption:` default in `## Open questions` · 2026-12-09
 - [x] [developer] `progress.md`, README and `docs/architecture/ARCHITECTURE.md` are up to date — progress rows 4 / 4; README covers project fields, digest API and Overview banner; ARCHITECTURE covers `src/digest.js` and the dashboard · docs check · 2026-12-09
