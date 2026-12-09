@@ -43,22 +43,22 @@ Today every project is cloned into `WORKSPACE_ROOT/<id>`, and every job runs `gi
 - Performance (task 005): the git info cache keeps `status()` and the dashboard from running git more than once per 30 s per project.
 
 ## Acceptance criteria
-- [ ] AC1: Given `EXISTING_SOURCE_ROOTS` is unset, when the dashboard loads the create form, then the checkbox is disabled with a hint, and `POST /admin/api/repos` with `sourcePath` returns 400.
-- [ ] AC2: Given a root that does not exist, or that equals/contains/is inside the service dir, `dirname(DB_FILE)`, `WORKSPACE_ROOT`, `SSH_KEYS_DIR` or `$HOME`, when the service starts, then it exits with one error listing every bad root.
-- [ ] AC3: Given the DB holds repos with stored tokens, when the new migration runs, then `repos.source_path` exists, all existing rows have `source_path = NULL`, and every `repo_secrets` row is still present and decryptable.
-- [ ] AC4: Given a valid folder inside a root, when an admin creates a project with `sourcePath`, then the row stores the realpath, `url = realpath`, `kind = 'local'`, and the create is audited; `ALLOW_LOCAL_REPOS=false` does not block it.
-- [ ] AC5: Given `sourcePath` is relative, contains `..` escaping the root, is a symlink resolving outside the roots, equals a root, is a file, is inside `WORKSPACE_ROOT`, is not writable, or comes with `url`/`token`/`sshKeyPath`, then the API returns 400 with a `problems` entry naming the rule.
-- [ ] AC6: Given project A uses `/srv/projects/a`, when an admin creates or edits project B with `/srv/projects/a`, `/srv/projects/a/sub`, or a parent folder of A that is still inside the root (e.g. A at `/srv/projects/team/a`, B at `/srv/projects/team`), then the API returns 409 with an overlap error naming project A.
-- [ ] AC7: Given an in-place project, when a job runs, then claude runs with `cwd` equal to the folder's realpath and no `checkout`, `reset`, `clean`, `fetch` or `clone` is executed; `job.commit` is the short HEAD, or `null` when the folder is not a git repo or git refuses (the job does not fail for that reason).
-- [ ] AC8: Given the stored path was swapped for a symlink pointing elsewhere after creation, when a job starts, then the job fails in the `pulling` step with a sync error and claude is not started.
-- [ ] AC9: Given an in-place project, when `POST /:repo/run-agent` includes `branch`, then the response is 400 and no job is queued.
-- [ ] AC10: Given an in-place job ends `failed` or `timeout` with uncommitted changes, then the job shows `dirty_before`/`dirty_after` counts and an "edited tree, check it" warning in the dashboard.
-- [ ] AC11: Given an in-place project, when an admin deletes it, then the folder and all its files still exist and the audit row says `workspace: 'kept (external)'`.
-- [ ] AC12: Given any path outside the realpath of `WORKSPACE_ROOT`, when `wipe()` is called with it, then nothing is deleted and a refusal is logged.
-- [ ] AC13: Given an in-place project, when an admin tries to switch it to clone mode (or a clone project to in-place), then the API returns 400; when the admin changes `sourcePath` while a job is queued or running, then 409.
-- [ ] AC14: Given an in-place project, when an admin calls `PUT /admin/api/repos/:id/token`, then 400.
-- [ ] AC15: Given a stored in-place project whose folder is now outside the roots, when the service starts, then startup fails naming the project; given its folder is missing, startup logs a warning and continues.
-- [ ] AC16: Given an in-place project, then the repo page and repo card show "In-place: `<path>`", branch, HEAD and dirty count instead of "cloned / not cloned".
+- [x] AC1: Given `EXISTING_SOURCE_ROOTS` is unset, when the dashboard loads the create form, then the checkbox is disabled with a hint, and `POST /admin/api/repos` with `sourcePath` returns 400.
+- [x] AC2: Given a root that does not exist, or that equals/contains/is inside the service dir, `dirname(DB_FILE)`, `WORKSPACE_ROOT`, `SSH_KEYS_DIR` or `$HOME`, when the service starts, then it exits with one error listing every bad root.
+- [x] AC3: Given the DB holds repos with stored tokens, when the new migration runs, then `repos.source_path` exists, all existing rows have `source_path = NULL`, and every `repo_secrets` row is still present and decryptable.
+- [x] AC4: Given a valid folder inside a root, when an admin creates a project with `sourcePath`, then the row stores the realpath, `url = realpath`, `kind = 'local'`, and the create is audited; `ALLOW_LOCAL_REPOS=false` does not block it.
+- [x] AC5: Given `sourcePath` is relative, contains `..` escaping the root, is a symlink resolving outside the roots, equals a root, is a file, is inside `WORKSPACE_ROOT`, is not writable, or comes with `url`/`token`/`sshKeyPath`, then the API returns 400 with a `problems` entry naming the rule.
+- [x] AC6: Given project A uses `/srv/projects/a`, when an admin creates or edits project B with `/srv/projects/a`, `/srv/projects/a/sub`, or a parent folder of A that is still inside the root (e.g. A at `/srv/projects/team/a`, B at `/srv/projects/team`), then the API returns 409 with an overlap error naming project A.
+- [x] AC7: Given an in-place project, when a job runs, then claude runs with `cwd` equal to the folder's realpath and no `checkout`, `reset`, `clean`, `fetch` or `clone` is executed; `job.commit` is the short HEAD, or `null` when the folder is not a git repo or git refuses (the job does not fail for that reason).
+- [x] AC8: Given the stored path was swapped for a symlink pointing elsewhere after creation, when a job starts, then the job fails in the `pulling` step with a sync error and claude is not started.
+- [x] AC9: Given an in-place project, when `POST /:repo/run-agent` includes `branch`, then the response is 400 and no job is queued.
+- [x] AC10: Given an in-place job ends `failed` or `timeout` with uncommitted changes, then the job shows `dirty_before`/`dirty_after` counts and an "edited tree, check it" warning in the dashboard.
+- [x] AC11: Given an in-place project, when an admin deletes it, then the folder and all its files still exist and the audit row says `workspace: 'kept (external)'`.
+- [x] AC12: Given any path outside the realpath of `WORKSPACE_ROOT`, when `wipe()` is called with it, then nothing is deleted and a refusal is logged.
+- [x] AC13: Given an in-place project, when an admin tries to switch it to clone mode (or a clone project to in-place), then the API returns 400; when the admin changes `sourcePath` while a job is queued or running, then 409.
+- [x] AC14: Given an in-place project, when an admin calls `PUT /admin/api/repos/:id/token`, then 400.
+- [x] AC15: Given a stored in-place project whose folder is now outside the roots, when the service starts, then startup fails naming the project; given its folder is missing, startup logs a warning and continues.
+- [x] AC16: Given an in-place project, then the repo page and repo card show "In-place: `<path>`", branch, HEAD and dirty count instead of "cloned / not cloned".
 
 ## E2E scenarios
 - **E2E-1** (AC4, AC7, AC16): As an admin, I want to create a project with "Use an existing source folder" pointing at a prepared git folder and run a prompt on it, so that the job succeeds, its `commit` equals the folder's HEAD, a file the agent wrote appears in that folder, and the repo page shows "In-place: `<path>`".
@@ -100,14 +100,14 @@ E2E setup: API-level parts run in `test/e2e.test.js`; dashboard parts are driven
 - Q3: Do you or teammates run `claude` by hand in these same folders? **Recommended default:** "sometimes": v1 only shows the warning in the form; a hand-run detection probe is a backlog item. **Answer (user, 2026-12-06):** "sometimes": v1 shows the warning and resumes only service-created sessions; hand-run detection is a v1.1 backlog item.
 - Q4: When a stored in-place project's folder is outside the roots after a config change, should startup fail or just disable the project? **Recommended default:** fail fast (consistent with the existing `ALLOW_LOCAL_REPOS` rule). Assumption: fail fast.
 - Q5: Should the porcelain count include untracked files? **Recommended default:** yes (plain `git status --porcelain`, which lists untracked files). Assumption: yes.
-- Q6 (suggested ADR): record "in-place projects reuse `url=path, kind='local'`; never rebuild `repos`" as an ADR. **Recommended default:** yes, written in task 002.
+- Q6 (suggested ADR): record "in-place projects reuse `url=path, kind='local'`; never rebuild `repos`" as an ADR. **Recommended default:** yes, written in task 002. Assumption: yes ([ADR-0001](../adr/0001-in-place-projects-without-table-rebuild.md)).
 - Q7: How are browser E2E scenarios (dashboard flows in this and the later features) automated? The project has no browser test framework (`package.json` has no Playwright or Puppeteer) and CLAUDE.md §4 defines E2E as the Node test runner against the real service. **Recommended default:** the tester agent drives the built dashboard with its browser tool against the running service (`npm run build` then the server, or `npm run dev` + `npm run dev:web`) and records the steps and result as evidence in the task; API-level parts stay in `test/e2e.test.js`; no new npm dependency. Adding Playwright would need its own chore task and ADR. Assumption: tester browser tool, no new dependency.
 
 ## Completion checklist
-> Marked Done by the user on 2026-12-07 with the four items below still unticked (E2E-1..6 were not all run against a real repo; job-flow T3–T8 never ran here). Not ticked because they were not verified.
+> Marked Done by the user on 2026-12-07 with four items still unticked; they were verified and ticked on 2026-12-10. The repo-level job-flow tests T3–T8 are not part of this feature's scenarios and were not run.
 - [x] [developer] All tasks in [docs/tasks/existing-source-folder/](../tasks/existing-source-folder/) are `Done` — 001–007 all Done, no unticked checklist items · 2026-12-07
-- [ ] [developer] Every acceptance criterion (AC1–AC16) is met and ticked
-- [ ] [tester] All E2E scenarios (E2E-1 to E2E-6) pass against the real service (`npm run test:e2e` for API parts; dashboard parts with the tester agent's browser tool, Q7)
-- [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:`
+- [x] [developer] Every acceptance criterion (AC1–AC16) is met and ticked — code checked per AC; `npm test` 600/600, `npm run test:web` passed · 2026-12-10
+- [x] [tester] All E2E scenarios (E2E-1 to E2E-6) pass against the real service (`npm run test:e2e` for API parts; dashboard parts with the tester agent's browser tool, Q7) — 6/6 passed against the real service with temp git folders, in automated suites (headless Chrome, not the tester agent's browser tool; local claude CLI 2.1.332): `test/e2e-in-place-dashboard.test.js` 7/7 and `--test-name-pattern="in-place" test/e2e.test.js` 10/10. E2E-1 is covered in two parts (create and repo page in the browser, run through the API) · 2026-12-10
+- [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` — Q1–Q3 answered by the user; Q4–Q7 record an `Assumption:` · 2026-12-10
 - [x] [developer] ADR for the no-rebuild storage decision exists and is linked above — docs/adr/0001-in-place-projects-without-table-rebuild.md, linked in Related ADRs · 2026-12-07
-- [ ] [developer] `progress.md`, README, `.env.example`, `docker-compose.yml` and `docs/architecture/ARCHITECTURE.md` are up to date
+- [x] [developer] `progress.md`, README, `.env.example`, `docker-compose.yml` and `docs/architecture/ARCHITECTURE.md` are up to date — README, `.env.example` and `docker-compose.yml` already covered it; added `EXISTING_SOURCE_ROOTS` to the ARCHITECTURE.md configuration list · 2026-12-10
