@@ -4,11 +4,12 @@ import {
 import { Alert, Button, Col, Progress, Row, Skeleton, theme } from 'antd';
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { useRecentJobs, useRepos, useSummary } from '../api/queries';
+import { useDigest, useRecentJobs, useRepos, useSummary } from '../api/queries';
 import { JobListItem } from '../components/JobListItem';
 import { QueryError } from '../components/QueryError';
 import { RepoCard } from '../components/RepoCard';
 import { RepoFormModal } from '../components/RepoForm';
+import { StuckBanner } from '../components/StuckBanner';
 import { PageHeader, Panel, StatTile, StatusDistribution } from '../components/ui';
 import { plural, upt } from '../lib/format';
 
@@ -37,6 +38,7 @@ export function OverviewPage() {
   const { token } = theme.useToken();
   const summary = useSummary();
   const repos = useRepos();
+  const digest = useDigest();
   const [adding, setAdding] = useState(false);
 
   if (summary.error) return <QueryError error={summary.error} what="summary" />;
@@ -57,6 +59,7 @@ export function OverviewPage() {
   const rate = finished ? Math.round((d.succeeded / finished) * 100) : null;
   const running = s.running.length;
   const util = s.max_concurrent ? Math.round((running / s.max_concurrent) * 100) : 0;
+  const runs = new Map(digest.data?.projects.map((p) => [p.id, p.run]));
 
   return (
     <>
@@ -71,6 +74,8 @@ export function OverviewPage() {
         }
         extra={<Button type="primary" icon={<PlusOutlined />} onClick={() => setAdding(true)}>Add repo</Button>}
       />
+      {/* A failed first load must not look like "nothing is waiting". */}
+      {digest.data ? <StuckBanner digest={digest.data} /> : digest.error && <QueryError error={digest.error} what="digest" />}
       {!s.persistence && (
         <Alert
           type="warning"
@@ -176,7 +181,7 @@ export function OverviewPage() {
         <Row gutter={[16, 16]}>
           {repos.data.map((r) => (
             <Col key={r.id} xs={24} md={12} xxl={8}>
-              <RepoCard repo={r} />
+              <RepoCard repo={r} run={runs.get(r.id)} />
             </Col>
           ))}
         </Row>

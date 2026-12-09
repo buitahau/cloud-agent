@@ -22,7 +22,7 @@ const repoStatus = (extra = {}) => ({
   project_type: 'dev', description: null, enabled: true, health: 'ok', queued: 0, in_place: false, ...extra,
 });
 const request = (repo_id, extra = {}) => ({
-  repo_id, id: 3, code: '#3', reason: 'asked', blocking: true, question: 'Which DB?', options: ['pg', 'sqlite'],
+  repo_id, id: 3, code: '#3', job_id: `job_${repo_id}`, reason: 'asked', blocking: true, question: 'Which DB?', options: ['pg', 'sqlite'],
   cwd: '/srv/x', prompt: 'secret prompt', ...extra,
 });
 
@@ -79,7 +79,7 @@ test('AC1: running / queued / idle / stuck / in-place projects get the full per-
   assert.ok(p.idle.last_job.result.startsWith('line one line two'));
   assert.equal(p.idle.cost_today_usd, 0.75);
   assert.equal(p.idle.started, true);
-  assert.deepEqual(p.stuck.open_request, { code: '#3', reason: 'asked', blocking: true, question: 'Which DB?', options: ['pg', 'sqlite'] });
+  assert.deepEqual(p.stuck.open_request, { code: '#3', job_id: 'job_stuck', reason: 'asked', blocking: true, question: 'Which DB?', options: ['pg', 'sqlite'] });
   assert.deepEqual(p.place.git, { branch: 'main', head: 'abc1234', dirty: 2 });
   assert.equal(p.place.started, true, 'a commit counts for in-place projects');
   assert.ok(!('git' in p.fresh));

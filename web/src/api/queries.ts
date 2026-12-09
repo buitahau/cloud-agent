@@ -1,7 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { enc, getJson, sendJson } from './client';
 import type {
-  AnswerBody, AuditPage, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, RequestList, RunRepoRequest, RunRepoResponse, Summary,
+  AnswerBody, AuditPage, Digest, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, RequestList, RunRepoRequest, RunRepoResponse, Summary,
 } from './types';
 
 export const POLL_MS = 5000;
@@ -10,6 +10,7 @@ const PAGE_SIZE = 50;
 export const keys = {
   summary: ['summary'] as const,
   repos: ['repos'] as const,
+  digest: ['digest'] as const,
   repo: (id: string) => ['repo', id] as const,
   jobs: (repo: string, statuses: string[]) => ['jobs', repo, statuses.join(',')] as const,
   job: (id: string) => ['job', id] as const,
@@ -22,6 +23,9 @@ export const useSummary = () =>
 
 export const useRepos = (poll = true) =>
   useQuery({ queryKey: keys.repos, queryFn: () => getJson<RepoStatus[]>('/repos'), refetchInterval: poll ? POLL_MS : false });
+
+export const useDigest = () =>
+  useQuery({ queryKey: keys.digest, queryFn: () => getJson<Digest>('/digest'), refetchInterval: POLL_MS });
 
 export const useRepo = (id: string) =>
   useQuery({

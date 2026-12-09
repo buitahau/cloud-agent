@@ -26,7 +26,7 @@ A single, deterministic, LLM-free summary of every project: what is running, wha
   - `run`: `idle`, `queued` (count), or `running` with job id, elapsed seconds and seconds since the last event (plus `queued` when more jobs wait behind it);
   - `last_job`: status, finished-at, cost (`total_cost_usd`), one-line result clipped to 200 chars, and `edited_tree: true` when the job ran in place, ended `failed` or `timeout`, and `workspace.dirty_after > 0` (rendered as "edited tree, check it");
   - `cost_today_usd`: sum of `total_cost_usd` of this project's jobs finished since UTC midnight (same source as the global total);
-  - `open_request`: code, reason, `blocking`, question, options (or null);
+  - `open_request`: code, job id (of the job that asked), reason, `blocking`, question, options (or null);
   - `started`: true if the project has any job, any commit, or its status file exists;
   - in-place only: `git` (branch, head, dirty) from the 30 s cache.
 - **Global section:** running and queued totals, today's total cost (UTC day, all jobs in the job store including deleted projects), `jobs_persisted` (whether `JOBS_FILE` is set), orchestrator turns left today (null until the orchestrator exists).
@@ -87,8 +87,8 @@ E2E setup: E2E-3 needs an open request (made with `E2E_NEEDS_INPUT_PROMPT`, afte
 - Q4: Should `started` consider a commit made by hand (not by the service)? **Recommended default:** yes for in-place projects (HEAD exists); clone projects count only jobs. Assumption: as stated.
 
 ## Completion checklist
-- [ ] [developer] All tasks in [docs/tasks/project-status-digest/](../tasks/project-status-digest/) are `Done`
+- [x] [developer] All tasks in [docs/tasks/project-status-digest/](../tasks/project-status-digest/) are `Done` — 4 / 4 tasks Done (001–004) · `docs/features/progress.md` · 2026-12-09
 - [ ] [developer] Every acceptance criterion (AC1–AC10) is met and ticked
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-5) pass against the real service (`npm run test:e2e`; dashboard flows with the tester agent's browser tool)
 - [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` — Q1–Q4 each record an `Assumption:` default in `## Open questions` · 2026-12-09
-- [ ] [developer] `progress.md`, README and `docs/architecture/ARCHITECTURE.md` are up to date
+- [x] [developer] `progress.md`, README and `docs/architecture/ARCHITECTURE.md` are up to date — progress rows 4 / 4; README covers project fields, digest API and Overview banner; ARCHITECTURE covers `src/digest.js` and the dashboard · docs check · 2026-12-09

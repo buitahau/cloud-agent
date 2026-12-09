@@ -383,7 +383,8 @@ For UI development, run the server (`npm run dev`) and, in another terminal, `np
 
 - **Overview:** running/queued jobs, 24h outcome counts, and a card per repo: health (`ok`, `sync error`,
   `syncing`, `never synced`), last sync (branch, commit, duration, error), whether it's cloned, what's running now,
-  job counts.
+  job counts. A warning banner lists the projects waiting for an answer (code, question, link to the job), and the
+  card of a running project shows "running Xm, silent Ym", highlighted from 10 silent minutes.
 - **Repo** and **Jobs:** job tables filterable by repo and status, with queue/sync/run times, cost and turns. The
   repo page also has enable/disable, token status and an audit log.
 - **Run** (on a repo page; disabled for a disabled project): submit a prompt (≤ 8 kB) on the default branch and jump
@@ -408,7 +409,8 @@ under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit
 `running`, `queued`, `cost_today_usd`, `jobs_persisted` and `orchestrator_turns_left` (`null` for now). Each project has
 `id`, `type`, `description`, `enabled`, `health`, `run` (`state`: `idle`, `queued` with `count`, or `running` with
 `job_id`, `elapsed_seconds`, `silent_seconds`, plus `queued` when more jobs wait), `last_job` (the most recently finished job, with `edited_tree: true` when
-an in-place job failed or timed out leaving uncommitted changes), `cost_today_usd`, `open_request`, `started`, and `git`
+an in-place job failed or timed out leaving uncommitted changes), `cost_today_usd`, `open_request` (with the `job_id`
+of the job that asked), `started`, and `git`
 for in-place projects. "Today" starts at UTC midnight; costs cover only jobs still in the job store.
 With `?project=<id>` and a configured `statusFile`, the entry also has `status_text` (the first 4 kB of the file, UTF-8)
 and `status_truncated`. `status_text` is `null` when the file is missing, is not a regular file or resolves outside the
