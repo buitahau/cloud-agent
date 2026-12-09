@@ -78,8 +78,40 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
     };
   }
 
+  /**
+   * Validate an LLM proposal (orchestrator-chat 008 AC2). Unknown fields are dropped. Nothing is executed or stored.
+   * @param {unknown} raw
+   * @returns {{ ok: true, action: { type: 'run'|'answer'|'abandon', project: string, text: string, request_id?: number } } | { ok: false, reason: string }}
+   */
+  function validateProposal(raw) {
+    const a = /** @type {any} */ (raw);
+    if (a === null || typeof a !== 'object' || Array.isArray(a)) return { ok: false, reason: 'not an object' };
+    if (!ACTION_TYPES.includes(a.type)) return { ok: false, reason: 'unknown action type' };
+    if (typeof a.project !== 'string') return { ok: false, reason: 'missing project' };
+    const id = a.project.trim().toLowerCase();
+    const project = projectOf(id);
+    if (!project) return { ok: false, reason: `unknown project ${id.slice(0, 40)}` };
+    if (project.enabled === false) return { ok: false, reason: `${id} is disabled` };
+    const action = { type: a.type, project: id };
+    if (a.type !== 'run') {
+      const req = Number.isInteger(a.request_id) ? requests.get(a.request_id) : null;
+      if (!req || req.repo_id !== id) return { ok: false, reason: `request #${Number.isInteger(a.request_id) ? a.request_id : '?'} not found on ${id}` };
+      if (req.state !== 'open') return { ok: false, reason: `request #${a.request_id} is ${NOT_OPEN}` };
+      action.request_id = a.request_id;
+    }
+    // An abandon card carries a fixed text, like task 005's /abandon, because the dashboard's ActionCard needs a string `text`.
+    if (a.type === 'abandon') action.text = `abandon #${a.request_id}`;
+    else {
+      if (typeof a.text !== 'string' || a.text.trim() === '') return { ok: false, reason: 'text is empty' };
+      if (Buffer.byteLength(a.text) > MAX_TEXT_BYTES) return { ok: false, reason: `text exceeds ${MAX_TEXT_BYTES} bytes` };
+      action.text = a.text;
+    }
+    return { ok: true, action };
+  }
+
   return {
     card,
+    validateProposal,
     /** 'dev' | 'deploy' of a project, null when it does not exist. */
     projectType: (id) => projectOf(id)?.projectType ?? null,
 

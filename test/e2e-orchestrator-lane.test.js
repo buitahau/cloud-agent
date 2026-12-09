@@ -33,9 +33,9 @@ const ADMIN_PASS = 'e2e-admin-password-0123';
 const BASIC = `Basic ${Buffer.from(`${ADMIN_USER}:${ADMIN_PASS}`).toString('base64')}`;
 const LIMIT_REPLY = 'daily assistant limit reached; slash commands still work'; // src/orchestrator.js LIMIT_REPLY
 const TURN_QUESTION = 'Dự án nào đang chạy?'; // "Which projects are running right now?"
-// A single-word id: in one run the model shortened the hyphenated id "orch-lane-running" to "orch-lane", so the
-// "reply contains P's id" check (AC5) would fail on wording, not on behaviour.
-const PROJECT = 'lanerunning';
+// A hyphenated id: the prompt tells the model to copy ids exactly and in full; the reply must contain the whole id
+// (an earlier run shortened it to "orch-lane"; the instructions were tightened in task 007 and the run is repeated).
+const PROJECT = 'orch-lane-running';
 const DIACRITIC = /[ăâđêôơưàáạảãầấậẩẫằắặẳẵèéẹẻẽềếệểễìíịỉĩòóọỏõồốộổỗờớợởỡùúụủũừứựửữỳýỵỷỹ]/i;
 const TEST_TIMEOUT = 420000;
 const TURN_TIMEOUT = 240000; // ORCHESTRATOR_TIMEOUT_SECONDS defaults to 120; allow for the queue and a slow CLI
