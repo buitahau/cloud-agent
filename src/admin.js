@@ -28,6 +28,8 @@ import { csrfGuard } from './lib/csrf.js';
 import { RepoMutationError } from './repoRegistry.js';
 import { abandonRequest } from './requestStore.js';
 import { buildDigest } from './digest.js';
+import { ChatError } from './chat/core.js';
+import { MAX_LIST_LIMIT as CHAT_MAX_LIMIT } from './chatStore.js';
 import { readStatusFile } from './lib/statusFile.js';
 import { submitJob, answerRequest, freshRunFromRequest, freshRunPromptPrefix } from './jobs.js';
 
@@ -44,6 +46,8 @@ const DEFAULT_PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)
  * @param {import('./repoRegistry.js').RepoRegistry} deps.repos
  * @param {boolean} [deps.persistence=false]   whether JOBS_FILE is on (shown on the overview)
  * @param {import('./requestStore.js').RequestStore} [deps.requests]   input requests; omitted = no /api/requests routes, no run guard
+ * @param {import('./chat/core.js').ChatCore} [deps.chat]   chat core; omitted = no /api/chat routes
+ * @param {import('./chatStore.js').ChatStore} [deps.chatStore]   chat message store (with deps.chat)
  * @param {{ info: Function, error: Function }} [deps.logger=console]   [audit] lines
  * @param {() => number} [deps.now]            ms clock (tests)
  * @param {() => object[]} [deps.listOpenRequests]  open input requests of the digest (default none)
@@ -291,6 +295,41 @@ export function createAdminRouter(deps) {
           return;
         }
         res.json(requests.get(id));
+      });
+    }
+
+    // ---- chat ----
+    if (deps.chat && deps.chatStore) {
+      const { chat, chatStore } = deps;
+
+      api.post('/chat/messages', async (req, res, next) => {
+        try {
+          const { id } = await chat.handleInbound({ conversationId: 'web', channel: 'web', author: config.adminUser, text: req.body?.text });
+          res.status(202).json({ id });
+        } catch (err) {
+          if (err instanceof ChatError) {
+            res.status(err.status).json({ error: err.message });
+            return;
+          }
+          next(err);
+        }
+      });
+
+      api.get('/chat/messages', (req, res) => {
+        const { conversation = 'web', after = '0', limit = '100' } = /** @type {Record<string, any>} */ (req.query);
+        if (typeof conversation !== 'string' || !/^[A-Za-z0-9:_-]{1,128}$/.test(conversation)) {
+          res.status(400).json({ error: 'conversation is invalid' });
+          return;
+        }
+        if (typeof after !== 'string' || !/^\d{1,15}$/.test(after)) {
+          res.status(400).json({ error: 'after must be a non-negative integer' });
+          return;
+        }
+        if (typeof limit !== 'string' || !/^[1-9]\d{0,5}$/.test(limit) || Number(limit) > CHAT_MAX_LIMIT) {
+          res.status(400).json({ error: `limit must be an integer 1..${CHAT_MAX_LIMIT}` });
+          return;
+        }
+        res.json({ messages: chatStore.listAfter(conversation, Number(after), Number(limit)) });
       });
     }
 

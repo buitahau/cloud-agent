@@ -78,6 +78,20 @@ ALTER TABLE repos ADD COLUMN project_type TEXT NOT NULL DEFAULT 'dev' CHECK (pro
 ALTER TABLE repos ADD COLUMN description TEXT;
 ALTER TABLE repos ADD COLUMN status_file TEXT;
 `,
+  // 5: orchestrator chat messages (docs/features/orchestrator-chat.md). conversation_id: 'web' now, 'zalo:<group>' later.
+  `
+CREATE TABLE chat_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  conversation_id TEXT NOT NULL,
+  at TEXT NOT NULL,
+  role TEXT NOT NULL CHECK (role IN ('user','assistant','system')),
+  author TEXT,
+  text TEXT NOT NULL,
+  meta TEXT NOT NULL DEFAULT '{}',
+  action_state TEXT CHECK (action_state IN ('pending','confirmed','cancelled','expired','failed'))
+);
+CREATE INDEX chat_messages_conv ON chat_messages(conversation_id, id);
+`,
 ]);
 
 /** Schema version this code expects (= number of migrations). */

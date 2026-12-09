@@ -1,7 +1,7 @@
 # Orchestrator chat
 
 - **Slug:** `orchestrator-chat`
-- **Status:** Todo
+- **Status:** In progress
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/orchestrator-chat/`)
 - **Tasks:** [docs/tasks/orchestrator-chat/](../tasks/orchestrator-chat/)
 - **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [needs-input-resume-flow diagram](../diagram/needs-input-resume-flow.md); [agent-resume-needs-input](agent-resume-needs-input.md); [project-status-digest](project-status-digest.md); `docs/architecture/claude-cli-contract.md`; suggested ADR "Stateless, tool-less orchestrator that only proposes actions" (written in task 007)
