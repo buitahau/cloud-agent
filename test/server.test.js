@@ -447,7 +447,7 @@ test('admin: Basic auth required; wrong creds / API key alone -> 401 + WWW-Authe
 
 test('admin: SPA serving — client routes fall back to index.html, assets cached, unknown files/API 404', async () => {
   await withAdmin(async ({ base }) => {
-    for (const p of ['/admin/', '/admin/jobs', '/admin/jobs/job_abc', '/admin/repos/web?status=failed']) {
+    for (const p of ['/admin/', '/admin/jobs', '/admin/jobs/job_abc', '/admin/chat', '/admin/repos/web?status=failed']) {
       const res = await get(base, p, AUTH);
       assert.equal(res.status, 200, p);
       assert.match(res.headers.get('content-type'), /text\/html/, p);

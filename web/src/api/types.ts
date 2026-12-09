@@ -216,3 +216,17 @@ export const EVENT_TYPES: EventType[] = ['status', 'init', 'assistant_text', 'th
 export type JobEvent = {
   [K in EventType]: { key: string; seq: number | null; type: K; data: EventDataMap[K] };
 }[EventType];
+
+// ---- chat (src/chatStore.js, src/admin.js /chat/messages) ----
+export type ChatRole = 'user' | 'assistant' | 'system';
+export interface ChatMessage {
+  id: number;
+  conversation_id: string;
+  at: string;
+  role: ChatRole;
+  author: string | null;
+  text: string;
+  /** Small JSON, never secrets. `pending: true` on a user message means its reply is still being produced. */
+  meta: Record<string, unknown>;
+  action_state: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'failed' | null;
+}
