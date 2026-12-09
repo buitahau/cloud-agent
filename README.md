@@ -406,7 +406,7 @@ under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit
 (the request that job opened, else `null`) and `resumed_by`.
 
 `GET /admin/api/digest[?project=<id>]` (404 for an unknown project) returns `{view, global, projects}`. `global` has
-`running`, `queued`, `cost_today_usd`, `jobs_persisted` and `orchestrator_turns_left` (`null` for now). Each project has
+`running`, `queued`, `cost_today_usd`, `jobs_persisted` and `orchestrator_turns_left` (chat assistant turns left today). Each project has
 `id`, `type`, `description`, `enabled`, `health`, `run` (`state`: `idle`, `queued` with `count`, or `running` with
 `job_id`, `elapsed_seconds`, `silent_seconds`, plus `queued` when more jobs wait), `last_job` (the most recently finished job, with `edited_tree: true` when
 an in-place job failed or timed out leaving uncommitted changes), `cost_today_usd`, `open_request` (with the `job_id`
@@ -480,14 +480,32 @@ curl -s -u "$A" "$U/audit?repo=web&limit=20"
 
 (`printf` is a shell builtin, so the token never appears in `ps`.)
 
+### Chat commands
+
+`/admin/chat` takes slash commands, answered from the project digest without starting claude:
+
+| Command | Effect |
+|---|---|
+| `/status [project]` | status of every project, or one project with its status file |
+| `/running` | running and queued jobs with elapsed and silent time |
+| `/stuck` | projects waiting for an answer, with the request codes |
+| `/answer <code> <text>`, `#<code> <text>`, `#<code> <n>` | answer an open request (a number picks option n) |
+| `/abandon <code>` | abandon an open request |
+| `/run <project> <prompt>` | start a run |
+| `/help` | list the commands |
+
+On a `deploy` project, `/run`, answers and abandons make an action card, and nothing runs until you click Confirm. The
+chat also posts a message when a job asks for input, fails or times out, or a resume job succeeds. The newest 5000
+messages per conversation are kept.
+
 ### Chat assistant (free text)
 
 Free-text messages in `/admin/chat` (anything that is not a slash command or `#<code>`) are answered by one stateless,
 tool-less `claude -p` call per message: `--tools "" --safe-mode --restricted --strict-mcp-config --no-session-persistence
 --permission-mode dontAsk --output-format json --json-schema <schema> --model <ORCHESTRATOR_MODEL>`, run in the empty
 folder `<dir of DB_FILE>/orchestrator/` with the prompt on stdin. The prompt holds the project digest (never log tails;
-one project's digest when the message names exactly one project id) and the last 12 messages. The assistant only
-answers; it cannot act. Turns run one at a time and never take a job slot (`MAX_CONCURRENT_JOBS`).
+one project's digest when the message names exactly one project id) and the last 12 messages. The assistant cannot
+act itself: it can propose one `answer`, `run` or `abandon`, shown as an action card that runs only on Confirm. Turns run one at a time and never take a job slot (`MAX_CONCURRENT_JOBS`).
 
 | Variable | Default | Meaning |
 |---|---|---|

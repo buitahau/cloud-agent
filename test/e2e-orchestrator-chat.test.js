@@ -3,7 +3,7 @@
 //
 // How it runs: spawns the real service (node src/index.js) on an ephemeral port with a temp DB/JOBS/WORKSPACE folder,
 // never the project .env or DB, then drives it over HTTP exactly like the admin dashboard would (Basic auth,
-// X-Admin-Request, JSON). No claude CLI run and no network: the chat core answers with the stub reply of task 001.
+// X-Admin-Request, JSON). No claude CLI run and no network: the chat core answers with the limit reply of task 001.
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -19,7 +19,8 @@ const API_KEY = 'e2e-api-key-0123';
 const ADMIN_USER = 'admin';
 const ADMIN_PASS = 'e2e-admin-password-0123';
 const BASIC = `Basic ${Buffer.from(`${ADMIN_USER}:${ADMIN_PASS}`).toString('base64')}`;
-const STUB_REPLY = 'the assistant is not enabled yet; see /help'; // src/chat/core.js STUB_REPLY
+// The instances run with ORCHESTRATOR_DAILY_TURNS=0, so free text gets this fixed reply and no claude process starts.
+const LIMIT_REPLY = 'daily assistant limit reached; slash commands still work'; // src/orchestrator.js LIMIT_REPLY
 const WAIT_MS = 15000;
 
 let tmp = '';
@@ -74,6 +75,7 @@ describe('orchestrator chat API (task 001)', { skip: SKIP }, () => {
         JOBS_FILE: path.join(tmp, 'jobs.jsonl'),
         WORKSPACE_ROOT: path.join(tmp, 'ws'),
         PORT: '0',
+        ORCHESTRATOR_DAILY_TURNS: '0',
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -95,11 +97,11 @@ describe('orchestrator chat API (task 001)', { skip: SKIP }, () => {
     const { id } = await res.json();
     assert.equal(typeof id, 'number', 'POST returns {id: number}');
 
-    // Poll for messages after the posted id: the stub system reply must show up.
+    // Poll for messages after the posted id: the command reply must show up.
     const reply = await until(async () => (await listAfter(id)).find((m) => m.role === 'assistant'), { what: 'command reply after the message id' });
     assert.equal(reply.author, 'commands');
     assert.equal(reply.meta.command, 'status');
-    assert.notEqual(reply.text, STUB_REPLY, '/status is answered by the command handler, not the stub');
+    assert.notEqual(reply.text, LIMIT_REPLY, '/status is answered by the command handler, not the free-text reply');
     assert.ok(reply.id > id, 'reply id is after the user message id');
     assert.equal(reply.conversation_id, 'web');
 
@@ -117,9 +119,9 @@ describe('orchestrator chat API (task 001)', { skip: SKIP }, () => {
   });
 
   test('AC6 (gap): the user message is pending until the reply is stored, then meta.pending is cleared on GET', async () => {
-    const { id } = await (await postMessage('hello after the stub')).json();
-    const stub = await until(async () => (await listAfter(id)).find((m) => m.role === 'system'), { what: 'stub reply to free text' });
-    assert.equal(stub.text, STUB_REPLY);
+    const { id } = await (await postMessage('hello after the limit')).json();
+    const limit = await until(async () => (await listAfter(id)).find((m) => m.role === 'system'), { what: 'limit reply to free text' });
+    assert.equal(limit.text, LIMIT_REPLY);
     const cleared = await until(async () => {
       const msg = (await listAfter(0)).find((m) => m.id === id);
       return msg && msg.meta && msg.meta.pending === false ? msg : null;

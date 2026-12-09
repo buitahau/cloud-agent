@@ -1,6 +1,6 @@
 # Feature progress
 
-_Last updated: 2026-12-09_
+_Last updated: 2026-12-10_
 
 Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
@@ -11,7 +11,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
 | agent-resume-needs-input | Done | 11 / 11 | | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Done | 4 / 4 | | [spec](project-status-digest.md) |
-| orchestrator-chat | In progress | 8 / 8 | | [spec](orchestrator-chat.md) |
+| orchestrator-chat | Done | 8 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 
 Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).

@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { Alert, Button, Input, theme } from 'antd';
 import { SendOutlined } from '@ant-design/icons';
 import { errorMessage } from '../../api/client';
-import { byteLength, checkSend, MAX_CHAT_BYTES, shouldSubmitOnKey } from '../../lib/chat';
+import { byteLength, checkSend, MAX_CHAT_BYTES, remainingAfterSend, shouldSubmitOnKey } from '../../lib/chat';
 
-/** Enter sends, Shift+Enter inserts a newline. Over 8 kB the send is blocked; the input clears only after a 202. */
+/** Enter sends, Shift+Enter inserts a newline. Over 8 kB the send is blocked; the sent text clears only after a 202. */
 export function Composer({ onSend }: { onSend: (text: string) => Promise<void> }) {
   const { token } = theme.useToken();
   const [text, setText] = useState('');
@@ -20,7 +20,7 @@ export function Composer({ onSend }: { onSend: (text: string) => Promise<void> }
     setError(null);
     try {
       await onSend(text);
-      setText('');
+      setText((current) => remainingAfterSend(current, text));
     } catch (e) {
       setError(errorMessage(e));
     } finally {

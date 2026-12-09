@@ -242,6 +242,8 @@ async function openChat(origin) {
 
 /** Types into the composer with real key events, then sends with Enter. */
 async function sendChat(p, value) {
+  // Enter is ignored while the previous send is in flight, and its reply can show before that send returns.
+  await until(() => p.eval(`document.querySelector('[data-testid="chat-send"]:not(.ant-btn-loading)') !== null`), { what: 'composer idle' });
   await until(() => p.eval(`(() => { const el = document.querySelector('[data-testid="chat-input"]'); if (!el) return false; el.focus(); return true; })()`),
     { what: 'chat composer focus' });
   await p.send('Input.insertText', { text: value });
