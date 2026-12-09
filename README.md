@@ -480,6 +480,24 @@ curl -s -u "$A" "$U/audit?repo=web&limit=20"
 
 (`printf` is a shell builtin, so the token never appears in `ps`.)
 
+### Chat assistant (free text)
+
+Free-text messages in `/admin/chat` (anything that is not a slash command or `#<code>`) are answered by one stateless,
+tool-less `claude -p` call per message: `--tools "" --safe-mode --restricted --strict-mcp-config --no-session-persistence
+--permission-mode dontAsk --output-format json --json-schema <schema> --model <ORCHESTRATOR_MODEL>`, run in the empty
+folder `<dir of DB_FILE>/orchestrator/` with the prompt on stdin. The prompt holds the project digest (never log tails;
+one project's digest when the message names exactly one project id) and the last 12 messages. The assistant only
+answers; it cannot act. Turns run one at a time and never take a job slot (`MAX_CONCURRENT_JOBS`).
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `ORCHESTRATOR_MODEL` | `sonnet` | model alias or id |
+| `ORCHESTRATOR_TIMEOUT_SECONDS` | `120` | per turn, 10..600; on expiry the chat shows "assistant unavailable (timed out ...)" |
+| `ORCHESTRATOR_DAILY_TURNS` | `200` | turns per UTC day (counter in the `meta` table); above it free text gets "daily assistant limit reached; slash commands still work" and no process starts; `0` turns the assistant off |
+
+A message still waiting for its reply when the service restarts is marked failed at startup with a system message.
+See [ADR-0003](docs/adr/0003-stateless-tool-less-orchestrator.md).
+
 ## API
 
 Every job route names the repo: `/<repo>/run-agent...`, where `<repo>` is a repo `id` (see `GET /repos`). All API
@@ -633,6 +651,9 @@ the resume job after answering with `{option: 2}`; the scenarios also check that
 In-place scenarios start a second service instance (child process on `E2E_SECOND_PORT`, default `3901`) with a copy of
 `DB_FILE`, temp `JOBS_FILE` and `WORKSPACE_ROOT`, and `EXISTING_SOURCE_ROOTS=$E2E_SOURCE_ROOT`. `E2E_SOURCE_ROOT` is the
 folder the test creates its fixture projects in (default: a temp dir under `os.tmpdir()`; it must not be inside `$HOME`).
+
+The assistant-cap scenario runs on a second instance with `ORCHESTRATOR_DAILY_TURNS=$E2E_ORCHESTRATOR_DAILY_TURNS`
+(default `1`); the free-text scenarios assert structure (author `orchestrator`, project id present, no job created), never wording.
 
 Timeout scenarios run on a second instance with `JOB_TIMEOUT_SECONDS=$E2E_TIMEOUT_SECONDS` (default `20`) and submit
 `E2E_TIMEOUT_PROMPT=<prompt that edits the tree, then runs past the timeout>` (default:

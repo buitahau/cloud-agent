@@ -35,7 +35,8 @@
 //   --session-id <id> / --resume <id> (or -r <id>)   <id> is reported as session_id (init and result), and the result line
 //                    carries fake_session_flags { session_id, resume, append_system_prompt } (value or null).
 //                    Like the real CLI, --resume works from any cwd.
-//   --json-schema <s>  success mode only: structured_output = $FAKE_CLAUDE_STRUCTURED (JSON, default {}),
+//   --json-schema <s>  success mode only: structured_output = $FAKE_CLAUDE_STRUCTURED (JSON, default {}; for a schema with a
+//                    `reply` field, {reply: "fake reply: <last prompt line>"}),
 //                    result = the same object as a JSON string. The schema is not validated.
 //   Headless claude has no AskUserQuestion tool, so no mode emits it.
 // If $FAKE_CLAUDE_RECORD is set, appends one JSON line per invocation:
@@ -146,9 +147,16 @@ async function runPrint() {
   const [mode, arg] = directive.split('=');
 
   switch (mode) {
+    case 'slow': // slow=<sec>: wait in-process, then behave like success
+      await sleepMs(Number(arg || '1') * 1000);
+    // falls through
     case 'success': {
       if (!argv.includes('--json-schema')) return emit({ result: `echo: ${prompt}` }, 0);
-      const structured = JSON.parse(process.env.FAKE_CLAUDE_STRUCTURED || '{}');
+      // Orchestrator turns (schema with a `reply` field): default to a reply echoing the last prompt line.
+      const orchestrator = /"reply"/.test(flagValue('--json-schema') ?? '');
+      const structured = process.env.FAKE_CLAUDE_STRUCTURED
+        ? JSON.parse(process.env.FAKE_CLAUDE_STRUCTURED)
+        : orchestrator ? { reply: `fake reply: ${prompt.trim().split('\n').pop()}` } : {};
       return emit({ result: JSON.stringify(structured), structured_output: structured, num_turns: 2 }, 0);
     }
     case 'needs_input': {

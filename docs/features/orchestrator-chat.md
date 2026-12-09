@@ -4,7 +4,7 @@
 - **Status:** In progress
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/orchestrator-chat/`)
 - **Tasks:** [docs/tasks/orchestrator-chat/](../tasks/orchestrator-chat/)
-- **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [needs-input-resume-flow diagram](../diagram/needs-input-resume-flow.md); [agent-resume-needs-input](agent-resume-needs-input.md); [project-status-digest](project-status-digest.md); `docs/architecture/claude-cli-contract.md`; suggested ADR "Stateless, tool-less orchestrator that only proposes actions" (written in task 007)
+- **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [needs-input-resume-flow diagram](../diagram/needs-input-resume-flow.md); [agent-resume-needs-input](agent-resume-needs-input.md); [project-status-digest](project-status-digest.md); `docs/architecture/claude-cli-contract.md`; [ADR-0003 Stateless, tool-less orchestrator that only proposes actions](../adr/0003-stateless-tool-less-orchestrator.md)
 
 ## Summary
 A chat page in the admin dashboard where the admin can ask about all projects ("status of all projects", "is any agent running in project C", "what do you need to get project A unstuck"), get told proactively when a project needs an answer, answer it, and start runs. Deterministic slash commands answer from the project digest without any LLM call; free text goes to a stateless `claude -p` "orchestrator" with no tools, which reads the digest and can only propose actions that a human confirms with a click. The chat core is channel-agnostic, so a Zalo (or other) bot can plug in later as an adapter.
@@ -129,5 +129,5 @@ E2E setup: chat flows are driven by the tester agent's browser tool ([existing-s
 - [ ] [developer] Every acceptance criterion (AC1–AC12) is met and ticked
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-8) pass against the real service and claude CLI (chat page with the tester agent's browser tool)
 - [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:`
-- [ ] [developer] ADR for the orchestrator design exists and is linked above
+- [x] [developer] ADR for the orchestrator design exists and is linked above — ADR-0003 `docs/adr/0003-stateless-tool-less-orchestrator.md`, linked in Related ADRs · 2026-12-09
 - [ ] [developer] `progress.md`, README (chat commands, env vars), `.env.example` and `docs/architecture/ARCHITECTURE.md` are up to date

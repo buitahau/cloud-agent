@@ -46,6 +46,10 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {number}      maxConcurrentJobs    MAX_CONCURRENT_JOBS (default 1, 1..32). Never more than one job per repo.
  * @property {string|null} jobsFile             JOBS_FILE resolved to an absolute path; null = in-memory only
  * @property {number}      jobRetentionMax      JOB_RETENTION_MAX (default 1000): finished jobs kept
+ * @property {string}      orchestratorModel    ORCHESTRATOR_MODEL (default "sonnet")
+ * @property {number}      orchestratorTimeoutMs ORCHESTRATOR_TIMEOUT_SECONDS (default 120, 10..600) * 1000
+ * @property {number}      orchestratorDailyTurns ORCHESTRATOR_DAILY_TURNS (default 200), integer >= 0 (0 = LLM lane off)
+ * @property {string}      orchestratorDir      directory of the orchestrator's claude runs: <dirname of dbFile>/orchestrator
  * @property {string}      adminUser            ADMIN_USER (default "admin")
  * @property {string|null} adminPassword        ADMIN_PASSWORD; null = admin dashboard disabled
  */
@@ -151,6 +155,10 @@ export function loadConfig(env, opts = {}) {
   const claudeAuthProbe = bool('CLAUDE_AUTH_PROBE', true);
   const maxConcurrentJobs = int('MAX_CONCURRENT_JOBS', 1, 1, 32);
   const jobRetentionMax = int('JOB_RETENTION_MAX', 1000, 1, 1_000_000);
+  const orchestratorTimeoutSeconds = int('ORCHESTRATOR_TIMEOUT_SECONDS', 120, 10, 600);
+  const orchestratorDailyTurns = int('ORCHESTRATOR_DAILY_TURNS', 200, 0);
+  const orchestratorModel = get('ORCHESTRATOR_MODEL') ?? 'sonnet';
+  if (/^-|\s/.test(orchestratorModel)) problems.push(`ORCHESTRATOR_MODEL must be a model name or alias without spaces, not starting with "-" (got "${orchestratorModel}")`);
   const jobsFileRaw = get('JOBS_FILE');
   const jobsFile = jobsFileRaw === null ? null : path.resolve(cwd, jobsFileRaw);
 
@@ -213,6 +221,10 @@ export function loadConfig(env, opts = {}) {
     port,
     apiKey: /** @type {string} */ (apiKey),
     maxConcurrentJobs,
+    orchestratorModel,
+    orchestratorTimeoutMs: orchestratorTimeoutSeconds * 1000,
+    orchestratorDailyTurns,
+    orchestratorDir: path.join(path.dirname(dbFile), 'orchestrator'),
     jobsFile,
     jobRetentionMax,
     adminUser,

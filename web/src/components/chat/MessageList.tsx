@@ -7,7 +7,7 @@ import { ActionCard } from './ActionCard';
 import { RequestCard } from './RequestCard';
 import type { ActionState, ChatMessage } from '../../api/types';
 import { clock, stamp } from '../../lib/format';
-import { actionOf, EMPTY_HINT, isNearBottom, requestIdsOf, showEmptyHint } from '../../lib/chat';
+import { actionOf, EMPTY_HINT, hasPending, isNearBottom, requestIdsOf, showEmptyHint } from '../../lib/chat';
 
 const ROLE_LABEL = { user: 'You', assistant: 'Assistant', system: 'System' } as const;
 
@@ -90,6 +90,9 @@ export function MessageList({ messages, loaded, onSend, onRefresh, onActionState
             </div>
           );
         })
+      )}
+      {hasPending(messages) && (
+        <Typography.Text type="secondary" data-testid="chat-thinking" style={{ display: 'block', marginBottom: 12 }}>Assistant is thinking…</Typography.Text>
       )}
     </div>
   );

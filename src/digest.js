@@ -196,7 +196,7 @@ export function buildDigest(deps, { view = 'admin', project = null } = {}) {
       queued: stats.queued,
       cost_today_usd: costToday / 1e6,
       jobs_persisted: Boolean(deps.jobsPersisted),
-      orchestrator_turns_left: null,
+      orchestrator_turns_left: deps.orchestratorTurnsLeft ? deps.orchestratorTurnsLeft() : null,
     },
     projects,
   };
