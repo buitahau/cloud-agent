@@ -4,7 +4,7 @@
 - **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 001; [existing-source-folder](../../features/existing-source-folder.md) 004 (for E2E-2 only)
-- **Branch / PR:** `feat/project-digest` (PR not opened yet)
+- **Branch / PR:** `feat/project-digest` ([#41](https://github.com/buitahau/cloud-agent/pull/41))
 
 ## Description
 Implement the pure `buildDigest` (admin and external views), `renderDigestText`, and the admin digest endpoint. Status-file content is task 003.
