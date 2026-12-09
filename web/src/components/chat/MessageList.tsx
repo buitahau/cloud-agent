@@ -3,10 +3,11 @@ import { Empty, Spin, theme, Tooltip, Typography } from 'antd';
 import { Link } from 'react-router';
 import { enc } from '../../api/client';
 import { useAllRequests } from '../../api/queries';
+import { ActionCard } from './ActionCard';
 import { RequestCard } from './RequestCard';
-import type { ChatMessage } from '../../api/types';
+import type { ActionState, ChatMessage } from '../../api/types';
 import { clock, stamp } from '../../lib/format';
-import { EMPTY_HINT, isNearBottom, requestIdsOf, showEmptyHint } from '../../lib/chat';
+import { actionOf, EMPTY_HINT, isNearBottom, requestIdsOf, showEmptyHint } from '../../lib/chat';
 
 const ROLE_LABEL = { user: 'You', assistant: 'Assistant', system: 'System' } as const;
 
@@ -14,12 +15,12 @@ const ROLE_LABEL = { user: 'You', assistant: 'Assistant', system: 'System' } as 
  * Messages are rendered as plain text (React-escaped). `meta.request_id(s)` adds RequestCards and `meta.job_id` an
  * "Open job" link; other `meta` is not rendered.
  */
-export function MessageList({ messages, loaded, onSend }: { messages: ChatMessage[]; loaded: boolean; onSend: (text: string) => Promise<void> }) {
+export function MessageList({ messages, loaded, onSend, onRefresh, onActionState }: { messages: ChatMessage[]; loaded: boolean; onSend: (text: string) => Promise<void>; onRefresh: () => void; onActionState: (id: number, state: ActionState) => void }) {
   const { token } = theme.useToken();
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const count = messages.length;
-  const wantsCards = messages.some((m) => requestIdsOf(m.meta).length > 0);
+  const wantsCards = messages.some((m) => requestIdsOf(m.meta).length > 0 || actionOf(m.meta)?.request_id !== undefined);
   const requestsQuery = useAllRequests(wantsCards);
   const requests = requestsQuery.data?.requests;
 
@@ -63,6 +64,18 @@ export function MessageList({ messages, loaded, onSend }: { messages: ChatMessag
                 </div>
                 <Typography.Text style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', display: 'block' }}>{m.text}</Typography.Text>
                 {typeof m.meta.job_id === 'string' && <Link to={`/jobs/${enc(m.meta.job_id)}`} data-testid="chat-job-link">Open job {m.meta.job_id}</Link>}
+                {(() => {
+                  const action = actionOf(m.meta);
+                  return action && (
+                    <ActionCard
+                      message={m}
+                      action={action}
+                      requestState={action.request_id === undefined ? undefined : requests?.find((r) => r.id === action.request_id)?.state}
+                      onChanged={onRefresh}
+                      onState={onActionState}
+                    />
+                  );
+                })()}
                 {requestIdsOf(m.meta).map((rid) => (
                   <RequestCard
                     key={rid}

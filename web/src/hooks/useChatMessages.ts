@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchChatAfter } from '../api/queries';
 import { errorMessage } from '../api/client';
-import type { ChatMessage } from '../api/types';
-import { afterCursor, CHAT_PAGE_SIZE, createPollGate, mergeMessages, pollInterval } from '../lib/chat';
+import type { ActionState, ChatMessage } from '../api/types';
+import { afterCursor, CHAT_PAGE_SIZE, createPollGate, mergeMessages, patchActionState, pollInterval } from '../lib/chat';
 
 /**
  * The web conversation. Polls `?after=<cursor>` every 1.5 s while the last user message is pending, else every 5 s,
@@ -43,6 +43,14 @@ export function useChatMessages() {
     }
   }, []);
 
+  /** Show a card's new state at once; the poll never refetches a message older than the cursor. */
+  const setActionState = useCallback((id: number, state: ActionState) => {
+    const next = patchActionState(ref.current, id, state);
+    if (next === ref.current) return;
+    ref.current = next;
+    setMessages(next);
+  }, []);
+
   useEffect(() => {
     alive.current = true;
     void poll();
@@ -52,5 +60,5 @@ export function useChatMessages() {
     };
   }, [poll]);
 
-  return { messages, loaded, error, refresh: poll };
+  return { messages, loaded, error, refresh: poll, setActionState };
 }

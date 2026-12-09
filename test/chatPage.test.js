@@ -104,3 +104,42 @@ test('request cards (task 004 AC4): ids come from meta, buttons send the equival
   for (const piece of ['optionCommand(id,', 'answerCommand(id,', 'abandonCommand(id)', 'Abandon', 'Open job', 'request.reason', 'request.question']) assert.ok(card.includes(piece), piece);
   assert.match(read('components/chat/MessageList.tsx'), /<RequestCard/);
 });
+
+// ---- orchestrator-chat 005 AC4, AC6: action card helpers and wiring ----
+test('actionOf reads meta.action; shownActionState expires by age or by request state (005 AC4)', () => {
+  const run = { type: 'run', project: 'prod', text: 'x', deploy: true };
+  assert.deepEqual(C.actionOf({ action: run }), run);
+  for (const bad of [{}, { action: null }, { action: { type: 'nope', project: 'p', text: 't' } }, { action: { type: 'run', project: 'p' } }]) assert.equal(C.actionOf(bad), null);
+  const at = '2026-01-01T00:00:00Z';
+  const t0 = Date.parse(at);
+  assert.equal(C.shownActionState('pending', run, at, t0 + C.ACTION_TTL_MS), 'pending');
+  assert.equal(C.shownActionState('pending', run, at, t0 + C.ACTION_TTL_MS + 1), 'expired');
+  const answer = { type: 'answer', project: 'prod', text: 'y', request_id: 3 };
+  assert.equal(C.shownActionState('pending', answer, at, t0, 'open'), 'pending');
+  assert.equal(C.shownActionState('pending', answer, at, t0, undefined), 'pending');
+  assert.equal(C.shownActionState('pending', answer, at, t0, 'answered'), 'expired');
+  assert.equal(C.shownActionState('pending', run, at, t0, 'answered'), 'pending', 'a run does not depend on a request');
+  for (const s of ['confirmed', 'cancelled', 'failed']) assert.equal(C.shownActionState(s, run, at, t0 + 10 * C.ACTION_TTL_MS), s);
+});
+
+test('ActionCard shows the proposal, exact text in a monospace block, deploy badge, Confirm / Cancel (005 AC6)', () => {
+  const card = read('components/chat/ActionCard.tsx');
+  assert.match(card, /Proposed: \{action\.type\} on \{action\.project\}/);
+  assert.match(card, /fontFamily: token\.fontFamilyCode/);
+  assert.match(card, /\{action\.text\}/);
+  assert.match(card, />deploy</);
+  assert.match(card, />Confirm</);
+  assert.match(card, />Cancel</);
+  assert.match(read('components/chat/MessageList.tsx'), /<ActionCard/);
+  assert.match(read('api/queries.ts'), /`\/chat\/actions\/\$\{id\}\/\$\{verb\}`/);
+});
+
+test('chat page (task 005 AC6): a held card message gets its new action_state patched', () => {
+  const a = [{ ...msg(1), action_state: 'pending' }, msg(2)];
+  const out = C.patchActionState(a, 1, 'cancelled');
+  assert.equal(out[0].action_state, 'cancelled');
+  assert.equal(a[0].action_state, 'pending', 'input untouched');
+  assert.equal(out[1], a[1]);
+  assert.equal(C.patchActionState(a, 1, 'pending'), a, 'no change -> same array');
+  assert.equal(C.patchActionState(a, 99, 'expired'), a);
+});

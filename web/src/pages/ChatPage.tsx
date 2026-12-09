@@ -10,7 +10,7 @@ import { useChatMessages } from '../hooks/useChatMessages';
 const CHAT_HEIGHT = 'calc(100vh - 140px)';
 
 export function ChatPage() {
-  const { messages, loaded, error, refresh } = useChatMessages();
+  const { messages, loaded, error, refresh, setActionState } = useChatMessages();
   const queryClient = useQueryClient();
   const send = async (text: string) => {
     await sendChatMessage(text);
@@ -22,7 +22,7 @@ export function ChatPage() {
       <PageHeader title="Chat" />
       {error && <Alert type={loaded ? 'warning' : 'error'} showIcon message={`Could not load messages: ${error}`} style={{ marginBottom: 8 }} />}
       <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', border: '1px solid var(--c-border)', borderRadius: 8, background: 'var(--c-bg)' }}>
-        <MessageList messages={messages} loaded={loaded} onSend={send} />
+        <MessageList messages={messages} loaded={loaded} onSend={send} onRefresh={() => void refresh()} onActionState={setActionState} />
         <Composer onSend={send} />
       </div>
     </div>

@@ -1351,11 +1351,16 @@ async function withChat(fn) {
   const registry = repos();
   const chatStore = createChatStore({ db });
   const chat = createChatCore({ chatStore, logger: silent });
-  const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, chat, chatStore, publicDir: ADMIN_FIXTURE });
+  const actionCalls = [];
+  const chatActions = {
+    confirm: (id, ctx) => { actionCalls.push(['confirm', id, ctx]); return id === 7 ? { ok: true, status: 200, body: { state: 'confirmed' } } : { ok: false, status: 409, body: { error: 'action is cancelled' } }; },
+    cancel: (id, ctx) => { actionCalls.push(['cancel', id, ctx]); return { ok: true, status: 200, body: { state: 'cancelled' } }; },
+  };
+  const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, chat, chatStore, chatActions, publicDir: ADMIN_FIXTURE });
   const app = createApp({ config: { apiKey: KEY }, store, worker, repos: registry, logger: silent, adminRouter });
   const server = await startServer(app, 0, '127.0.0.1');
   try {
-    await fn({ base: `http://127.0.0.1:${server.address().port}`, chat, chatStore });
+    await fn({ base: `http://127.0.0.1:${server.address().port}`, chat, chatStore, actionCalls });
   } finally {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
@@ -1431,6 +1436,29 @@ test('chat GET validates conversation, after and limit -> 400 (AC4)', async () =
     }
     assert.equal((await get(base, '/admin/api/chat/messages?limit=200', AUTH)).status, 200);
     assert.deepEqual(await (await get(base, '/admin/api/chat/messages?conversation=other', AUTH)).json(), { messages: [] });
+  });
+});
+
+// ---- orchestrator-chat 005: action routes need Basic auth and the CSRF header ----
+test('chat action routes: 401 without auth, 403 without CSRF headers, otherwise the action result (005 AC3, AC4)', async () => {
+  await withChat(async ({ base, actionCalls }) => {
+    for (const verb of ['confirm', 'cancel']) {
+      const url = `/admin/api/chat/actions/7/${verb}`;
+      assert.equal((await send(base, 'POST', url, {}, W)).status, 401);
+      assert.equal((await send(base, 'POST', url, {}, { ...AUTH, 'content-type': 'application/json' })).status, 403);
+      assert.equal((await send(base, 'POST', url, {}, { ...AUTH, ...W, 'sec-fetch-site': 'cross-site' })).status, 403);
+    }
+    assert.deepEqual(actionCalls, []);
+    const ok = await send(base, 'POST', '/admin/api/chat/actions/7/confirm', {});
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { state: 'confirmed' });
+    assert.deepEqual(actionCalls[0].slice(0, 2), ['confirm', 7]);
+    assert.equal(actionCalls[0][2].actor, ADMIN.adminUser);
+    const conflict = await send(base, 'POST', '/admin/api/chat/actions/8/confirm', {});
+    assert.equal(conflict.status, 409);
+    assert.equal((await send(base, 'POST', '/admin/api/chat/actions/8/cancel', {})).status, 200);
+    assert.equal((await send(base, 'POST', '/admin/api/chat/actions/abc/confirm', {})).status, 404);
+    assert.equal((await send(base, 'POST', '/admin/api/chat/actions/0/cancel', {})).status, 404);
   });
 });
 

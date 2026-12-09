@@ -215,3 +215,18 @@ export const fetchChatAfter = (after: number) =>
   getJson<{ messages: ChatMessage[] }>(`/chat/messages?${new URLSearchParams({ conversation: 'web', after: String(after), limit: String(CHAT_PAGE_SIZE) })}`).then((r) => r.messages);
 
 export const sendChatMessage = (text: string) => sendJson<{ id: number }>('POST', '/chat/messages', { text });
+
+/** Confirm or cancel a pending chat action. Refetches also after a refusal: a 409 means the state changed under us. */
+export function useConfirmAction() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, verb }: { id: number; verb: 'confirm' | 'cancel' }) =>
+      sendJson<{ state: string; job_id?: string }>('POST', `/chat/actions/${id}/${verb}`, {}),
+    onSettled: () =>
+      Promise.all([
+        qc.invalidateQueries({ queryKey: ['requests'] }),
+        qc.invalidateQueries({ queryKey: ['jobs'] }),
+        qc.invalidateQueries({ queryKey: keys.summary }),
+      ]),
+  });
+}

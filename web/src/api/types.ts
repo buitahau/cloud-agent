@@ -219,6 +219,17 @@ export type JobEvent = {
 
 // ---- chat (src/chatStore.js, src/admin.js /chat/messages) ----
 export type ChatRole = 'user' | 'assistant' | 'system';
+/** `meta.action` of a chat message that asks for a confirmation (src/chat/actions.js). */
+export interface ChatAction {
+  type: 'run' | 'answer' | 'abandon';
+  project: string;
+  /** The exact text that will be sent (run prompt, answer text, or `abandon #<code>`). */
+  text: string;
+  request_id?: number;
+  /** The project is a deploy project. */
+  deploy?: boolean;
+}
+export type ActionState = 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'failed';
 export interface ChatMessage {
   id: number;
   conversation_id: string;
@@ -228,5 +239,5 @@ export interface ChatMessage {
   text: string;
   /** Small JSON, never secrets. `pending: true` on a user message means its reply is still being produced. */
   meta: Record<string, unknown>;
-  action_state: 'pending' | 'confirmed' | 'cancelled' | 'expired' | 'failed' | null;
+  action_state: ActionState | null;
 }
