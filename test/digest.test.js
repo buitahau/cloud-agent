@@ -4,9 +4,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildDigest, renderDigestText } from '../src/digest.js';
+import { execFileSync } from 'node:child_process';
+import { buildDigest, redactExternal, renderDigestText } from '../src/digest.js';
 import { createJobStore } from '../src/jobStore.js';
 import { createRepoRegistry } from '../src/repoRegistry.js';
+import { readStatusFile } from '../src/lib/statusFile.js';
 
 const NOW = Date.parse('2026-12-09T12:00:00.000Z');
 const ago = (s) => new Date(NOW - s * 1000).toISOString();
@@ -278,4 +280,107 @@ test('AC5: 20 projects with the longest content stay within 4 kB, keeping the ed
   const lines = text.split('\n').slice(1);
   assert.equal(lines.length, 20);
   assert.ok(lines.every((l) => l.includes('edited tree, check it')));
+});
+
+// ---- task 003: status file in single-project digests --------------------------------------------------------------
+
+/** A temp workspace and a single-project deps object that reads it with the real reader. */
+function statusFixture(t, { statusFile = 'STATUS.md' } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'digest-status-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const ws = path.join(root, 'ws');
+  fs.mkdirSync(ws);
+  const logs = [];
+  const reads = [];
+  const deps = fixture({
+    projects: { a: { id: 'a', workspace_dir: ws, status_file: statusFile }, b: {} },
+    readStatusFile: (repo) => {
+      reads.push(repo);
+      return readStatusFile(repo, { error: (m) => logs.push(m) });
+    },
+  });
+  const entry = () => buildDigest(deps, { project: 'a' }).projects[0];
+  return { root, ws, deps, logs, reads, entry };
+}
+
+test('003 AC1: a 10 kB status file is cut to its first 4 kB', (t) => {
+  const f = statusFixture(t);
+  fs.writeFileSync(path.join(f.ws, 'STATUS.md'), 'a'.repeat(4096) + 'b'.repeat(6144));
+  const p = f.entry();
+  assert.equal(p.status_text, 'a'.repeat(4096));
+  assert.equal(p.status_truncated, true);
+  assert.deepEqual(f.logs, []);
+});
+
+test('003 AC1: the cut falls on a character boundary; exactly 4 kB and empty files are not truncated', (t) => {
+  const f = statusFixture(t);
+  const file = path.join(f.ws, 'STATUS.md');
+  fs.writeFileSync(file, `${'a'.repeat(4095)}€ tail`);
+  assert.deepEqual([f.entry().status_text, f.entry().status_truncated], ['a'.repeat(4095), true]);
+  fs.writeFileSync(file, 'a'.repeat(4096));
+  assert.deepEqual([f.entry().status_text.length, f.entry().status_truncated], [4096, false]);
+  fs.writeFileSync(file, '');
+  assert.deepEqual([f.entry().status_text, f.entry().status_truncated], ['', false]);
+});
+
+test('003 AC1: no status fields when no status file is configured', (t) => {
+  const f = statusFixture(t, { statusFile: null });
+  assert.ok(!('status_text' in f.entry()));
+  assert.ok(!('status_truncated' in f.entry()));
+  assert.equal(f.reads.length, 0);
+});
+
+for (const [name, setup] of [
+  ['a missing file', () => {}],
+  ['a directory', (f) => fs.mkdirSync(path.join(f.ws, 'STATUS.md'))],
+  ['a symlink out of the workspace', (f) => {
+    fs.writeFileSync(path.join(f.root, 'secret'), 'top secret');
+    fs.symlinkSync(path.join(f.root, 'secret'), path.join(f.ws, 'STATUS.md'));
+  }],
+  ['a FIFO', (f) => execFileSync('mkfifo', [path.join(f.ws, 'STATUS.md')])],
+]) {
+  test(`003 AC2: ${name} gives status_text null and one log line`, (t) => {
+    const f = statusFixture(t);
+    setup(f);
+    const p = f.entry();
+    assert.equal(p.status_text, null);
+    assert.equal(p.status_truncated, false);
+    assert.equal(f.logs.length, 1);
+    assert.match(f.logs[0], /status file of "a" not read/);
+    assert.ok(!f.logs[0].includes(f.root), 'no absolute path in the log');
+  });
+}
+
+test('003 AC2: a symlink that stays inside the workspace is followed', (t) => {
+  const f = statusFixture(t);
+  fs.writeFileSync(path.join(f.ws, 'real.md'), 'inside');
+  fs.symlinkSync('real.md', path.join(f.ws, 'STATUS.md'));
+  assert.equal(f.entry().status_text, 'inside');
+});
+
+test('003 AC3: the full digest and the external view never include status_text', (t) => {
+  const f = statusFixture(t);
+  fs.writeFileSync(path.join(f.ws, 'STATUS.md'), 'private notes');
+  for (const opts of [{}, { view: 'external' }, { view: 'external', project: 'a' }]) {
+    const digest = buildDigest(f.deps, opts);
+    assert.doesNotMatch(JSON.stringify(digest), /private notes|status_text|status_truncated/);
+  }
+  assert.equal(f.reads.length, 0, 'the file is not even read');
+  const redacted = redactExternal(buildDigest(f.deps, { project: 'a' }));
+  assert.doesNotMatch(JSON.stringify(redacted), /private notes|status_text|status_truncated/);
+});
+
+test('003 AC4: an existing status file makes a project with no jobs started', (t) => {
+  const f = statusFixture(t);
+  fs.writeFileSync(path.join(f.ws, 'STATUS.md'), 'x');
+  const registry = createRepoRegistry({
+    repoStore: { list: () => [{ id: 'ws', url: '/srv/a.git', kind: 'local', defaultBranch: 'main', statusFile: 'STATUS.md' }] },
+    workspaceRoot: f.root,
+    gitTimeoutMs: 1000,
+  });
+  const deps = fixture({ projects: { ws: {} } });
+  deps.repos.hasStatusFile = (id) => registry.hasStatusFile(id);
+  assert.equal(buildDigest(deps).projects[0].started, true);
+  fs.rmSync(path.join(f.ws, 'STATUS.md'));
+  assert.equal(buildDigest(deps).projects[0].started, false);
 });

@@ -410,6 +410,9 @@ under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit
 `job_id`, `elapsed_seconds`, `silent_seconds`, plus `queued` when more jobs wait), `last_job` (the most recently finished job, with `edited_tree: true` when
 an in-place job failed or timed out leaving uncommitted changes), `cost_today_usd`, `open_request`, `started`, and `git`
 for in-place projects. "Today" starts at UTC midnight; costs cover only jobs still in the job store.
+With `?project=<id>` and a configured `statusFile`, the entry also has `status_text` (the first 4 kB of the file, UTF-8)
+and `status_truncated`. `status_text` is `null` when the file is missing, is not a regular file or resolves outside the
+project folder (the server logs why). The full digest never includes file content.
 
 ### Managing repos (admin API)
 

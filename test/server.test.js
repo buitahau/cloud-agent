@@ -1322,3 +1322,20 @@ test('admin digest: Basic auth required; returns the admin view; ?project filter
     await new Promise((r) => server.close(r));
   }
 });
+
+test('admin digest: ?project includes the status file head; the full digest does not (digest 003 AC1, AC3, AC4)', async () => {
+  await withAdminDb(async ({ base, registry }) => {
+    assert.equal((await send(base, 'POST', '/admin/api/repos', { ...LOCAL, statusFile: 'STATUS.md' })).status, 201);
+    const ws = (await (await get(base, '/admin/api/repos/loc', AUTH)).json()).workspace_dir;
+    fs.mkdirSync(ws, { recursive: true });
+    fs.writeFileSync(path.join(ws, 'STATUS.md'), 'feature X: done');
+    assert.equal(registry.hasStatusFile('loc'), true);
+
+    const [one] = (await (await get(base, '/admin/api/digest?project=loc', AUTH)).json()).projects;
+    assert.deepEqual([one.status_text, one.status_truncated, one.started], ['feature X: done', false, true]);
+
+    const [all] = (await (await get(base, '/admin/api/digest', AUTH)).json()).projects;
+    assert.equal(all.started, true);
+    assert.ok(!('status_text' in all));
+  });
+});

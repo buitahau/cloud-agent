@@ -30,7 +30,7 @@ A single, deterministic, LLM-free summary of every project: what is running, wha
   - `started`: true if the project has any job, any commit, or its status file exists;
   - in-place only: `git` (branch, head, dirty) from the 30 s cache.
 - **Global section:** running and queued totals, today's total cost (UTC day, all jobs in the job store including deleted projects), `jobs_persisted` (whether `JOBS_FILE` is set), orchestrator turns left today (null until the orchestrator exists).
-- **Single-project mode:** when `project` is given, add the head of its `status_file` (≤ 4 kB), read through a realpath + `isSameOrInside(workspace)` confinement; missing file → `status_file: null`.
+- **Single-project mode:** when `project` is given, add the head of its `status_file` (≤ 4 kB), read through a realpath + `isSameOrInside(workspace)` confinement; adds `status_text` and `status_truncated`; missing file → `status_text: null`.
 - **External view:** drops `source_path`, workspace paths, URLs, `last_job.result`, status-file content and the question text beyond 200 chars; masks token-like strings. It keeps `last_job.edited_tree` (the flag, not the counts).
 - **Text rendering:** `renderDigestText(digest)` produces the plain-text block used by `/status` and by the LLM prompt (stable order: projects needing an answer first, then running, then the rest by id).
 - `GET /admin/api/digest[?project=<id>]` returns the admin view JSON.

@@ -2156,3 +2156,153 @@ describe('project-status-digest 002: admin digest against the real claude CLI', 
     assert.ok(!/"dirty_after"|"dirty_before"/.test(wire), 'the external view has no workspace counts');
   });
 });
+
+// ---- project-status-digest 003: the status file in the single-project admin digest (no claude run) --------------------
+// Own service on a temp DB, temp WORKSPACE_ROOT and temp EXISTING_SOURCE_ROOTS folders. No .env, no claude run.
+// Named "status file 003 E2E-n / ACn" like the blocks above.
+
+/** A git folder with one commit (in-place projects need git). */
+function makeStatusFixture(d) {
+  fs.mkdirSync(d, { recursive: true });
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'e2e', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'e2e', GIT_COMMITTER_EMAIL: 'e2e@example.invalid' };
+  execFileSync('git', ['init', '--initial-branch=main'], { cwd: d, env, stdio: 'ignore' });
+  fs.writeFileSync(path.join(d, 'README.md'), 'status fixture\n');
+  execFileSync('git', ['add', '-A'], { cwd: d, env, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: d, env, stdio: 'ignore' });
+  return d;
+}
+
+describe('project-status-digest 003: status file in the single-project digest', { skip: SKIP, timeout: 300_000 }, () => {
+  const STATUS_ID = 'e2e-sf-status';
+  const BIG_ID = 'e2e-sf-big';
+  const BAD_IDS = { link: 'e2e-sf-link', dir: 'e2e-sf-dir', missing: 'e2e-sf-missing' };
+  const STATUS_TEXT = '# Status\n\n- Checkout: done\n- Search: in progress\n';
+  /** @type {{ dir: string, roots: string, adminPassword: string, apiKey: string, svc: any }|null} */
+  let fx = null;
+
+  const adminCall = (method, p, body) => fetch(`${fx.svc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${IP_ADMIN_USER}:${fx.adminPassword}`).toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  async function digestOf(query = '') {
+    const res = await adminCall('GET', `/admin/api/digest${query}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text);
+  }
+  const findProject = (digest, id) => digest.projects.find((p) => p.id === id);
+  const logCount = (id) => fx.svc.log.split('\n').filter((l) => l.includes(`status file of "${id}" not read`)).length;
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-sf-'));
+    const rootBase = path.join(dir, 'projects');
+    fs.mkdirSync(rootBase, { recursive: true });
+    const roots = fs.realpathSync(rootBase);
+    const suffix = crypto.randomBytes(4).toString('hex');
+    fx = { dir, roots, apiKey: crypto.randomBytes(24).toString('base64url'), adminPassword: crypto.randomBytes(24).toString('base64url'), svc: null };
+
+    // A file outside every project folder, for the symlink-escape case.
+    const outside = path.join(dir, 'outside');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.writeFileSync(path.join(outside, 'secret.md'), 'must not be read\n');
+
+    const folder = (id) => path.join(roots, `${id}-${suffix}`);
+    makeStatusFixture(folder(STATUS_ID));
+    fs.writeFileSync(path.join(folder(STATUS_ID), 'STATUS.md'), STATUS_TEXT);
+
+    makeStatusFixture(folder(BIG_ID));
+    // 4095 ASCII bytes, then a 2-byte "é" that straddles the 4096-byte cut, then more text (about 10 kB in all).
+    fs.writeFileSync(path.join(folder(BIG_ID), 'STATUS.md'), `${'x'.repeat(4095)}é${'y'.repeat(6000)}`);
+
+    makeStatusFixture(folder(BAD_IDS.link));
+    fs.symlinkSync(path.join(outside, 'secret.md'), path.join(folder(BAD_IDS.link), 'LINK.md'));
+    makeStatusFixture(folder(BAD_IDS.dir));
+    fs.mkdirSync(path.join(folder(BAD_IDS.dir), 'docs'));
+    makeStatusFixture(folder(BAD_IDS.missing));
+
+    fx.svc = await spawnIsolatedService({
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      JOBS_FILE: path.join(dir, 'jobs.jsonl'),
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      EXISTING_SOURCE_ROOTS: roots,
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: fx.apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: IP_ADMIN_USER,
+      ADMIN_PASSWORD: fx.adminPassword,
+    });
+
+    const created = [
+      [STATUS_ID, folder(STATUS_ID), 'STATUS.md'],
+      [BIG_ID, folder(BIG_ID), 'STATUS.md'],
+      [BAD_IDS.link, folder(BAD_IDS.link), 'LINK.md'],
+      [BAD_IDS.dir, folder(BAD_IDS.dir), 'docs'],
+      [BAD_IDS.missing, folder(BAD_IDS.missing), 'MISSING.md'],
+    ];
+    for (const [id, sourcePath, statusFile] of created) {
+      const res = await adminCall('POST', '/admin/api/repos', { id, sourcePath, statusFile });
+      assert.equal(res.status, 201, `create ${id}: ${await res.text()}`);
+    }
+  });
+
+  after(async () => {
+    if (!fx) return;
+    await stopIsolatedService(fx.svc);
+    fs.rmSync(fx.dir, { recursive: true, force: true });
+  });
+
+  test('status file 003 E2E-1 / AC1: the digest for a project whose folder has STATUS.md shows its text, not truncated', T, async () => {
+    const digest = await digestOf(`?project=${STATUS_ID}`);
+    assert.deepEqual(digest.projects.map((p) => p.id), [STATUS_ID]);
+    const p = findProject(digest, STATUS_ID);
+    assert.equal(p.status_text, STATUS_TEXT, JSON.stringify(p));
+    assert.equal(p.status_truncated, false);
+    assert.equal(p.started, true, 'a project with a status file counts as started');
+  });
+
+  test('status file 003 AC1 (gap): a 10 kB status file gives its first 4 kB, cut at a character boundary, with status_truncated true', T, async () => {
+    const digest = await digestOf(`?project=${BIG_ID}`);
+    const p = findProject(digest, BIG_ID);
+    assert.equal(p.status_truncated, true, JSON.stringify({ ...p, status_text: undefined }));
+    assert.ok(typeof p.status_text === 'string', 'status_text is a string');
+    const bytes = Buffer.byteLength(p.status_text, 'utf8');
+    assert.ok(bytes <= 4096, `status_text is ${bytes} bytes`);
+    assert.ok(bytes >= 4092, `status_text is only ${bytes} bytes, expected about 4 kB`);
+    assert.ok(!p.status_text.includes('�'), 'no broken UTF-8 at the cut');
+    assert.ok(p.status_text.startsWith('x'.repeat(4095)), 'the head of the file is kept');
+  });
+
+  test('status file 003 AC2 (gap): a symlink out of the workspace, a directory and a missing file give status_text null and one log line each', T, async () => {
+    for (const id of Object.values(BAD_IDS)) {
+      const digest = await digestOf(`?project=${id}`);
+      const p = findProject(digest, id);
+      assert.equal(p.status_text, null, `${id}: ${JSON.stringify(p)}`);
+      assert.equal(p.status_truncated, false, `${id}`);
+      // The log is written by the service before the response is sent, but stdout is read asynchronously: poll briefly.
+      const n = await digestPoll(async () => (logCount(id) >= 1 ? logCount(id) : null), `a log line for ${id}`, 5000);
+      assert.equal(n, 1, `${id}: expected exactly one log line, got ${n}`);
+    }
+    assert.ok(!fx.svc.log.includes('must not be read'), 'the symlink target was never read into the log');
+  });
+
+  test('status file 003 AC3 (gap): the full digest and the external view never include status_text', T, async () => {
+    const full = await digestOf('');
+    assert.ok(full.projects.length >= 5, `expected all projects, got ${full.projects.length}`);
+    assert.ok(!JSON.stringify(full).includes('status_text'), 'the full digest has no status_text');
+    assert.ok(!JSON.stringify(full).includes('status_truncated'), 'the full digest has no status_truncated');
+
+    const { redactExternal } = await import('../src/digest.js');
+    const single = await digestOf(`?project=${STATUS_ID}`);
+    assert.equal(findProject(single, STATUS_ID).status_text, STATUS_TEXT, 'precondition: the admin single-project view has the text');
+    const ext = redactExternal(single);
+    assert.ok(!JSON.stringify(ext).includes('status_text'), 'the external view has no status_text');
+    assert.ok(!JSON.stringify(ext).includes('Checkout: done'), 'the external view has no status-file content');
+  });
+});
