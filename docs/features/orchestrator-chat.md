@@ -125,7 +125,7 @@ E2E setup: chat flows are driven by the tester agent's browser tool ([existing-s
 - Q9: Do answers (and abandons) to a `deploy` project's request need a confirmation card in chat, and a deploy approver on external channels? **Recommended default:** yes: the answer becomes the prompt of a `bypassPermissions` agent that can deploy. Answers on the dashboard job page need no card (agent-resume-needs-input Q11). Assumption: yes in chat.
 
 ## Completion checklist
-- [ ] [developer] All tasks in [docs/tasks/orchestrator-chat/](../tasks/orchestrator-chat/) are `Done`
+- [x] [developer] All tasks in [docs/tasks/orchestrator-chat/](../tasks/orchestrator-chat/) are `Done` — tasks 001–008 `Done` in progress.md · 2026-12-09
 - [ ] [developer] Every acceptance criterion (AC1–AC12) is met and ticked
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-8) pass against the real service and claude CLI (chat page with the tester agent's browser tool)
 - [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:`

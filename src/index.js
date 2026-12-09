@@ -250,7 +250,7 @@ export async function main() {
   }));
   // Free text (anything the commands did not take) goes to the LLM lane; it never takes a job slot.
   orchestrator = createOrchestrator({
-    chat, chatStore, db,
+    chat, chatStore, db, actions: chatActions,
     getDigest: ({ project = null } = {}) => buildDigest(digestDeps, { view: 'admin', project }),
     claudeBin: config.claudeBin,
     dir: config.orchestratorDir,
