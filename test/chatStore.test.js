@@ -86,3 +86,32 @@ test('startChatPruning prunes at start and every 24 h; stop clears the timer (AC
   stop();
   assert.equal(cleared, true);
 }));
+
+test('recentUpTo() stops at the given message id (orchestrator-chat 007)', () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const store = createChatStore({ db });
+    const ids = [1, 2, 3, 4].map((i) => store.append({ conversationId: 'web', role: 'user', text: `m${i}` }));
+    assert.deepEqual(store.recentUpTo('web', ids[2], 2).map((m) => m.text), ['m2', 'm3']);
+    assert.deepEqual(store.recentUpTo('web', ids[0], 12).map((m) => m.text), ['m1']);
+  } finally {
+    closeDb(db);
+  }
+});
+
+test('recent() returns the newest N oldest-first; listPending() finds user messages with meta.pending (orchestrator-chat 007)', () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const s = createChatStore({ db });
+    const ids = [1, 2, 3, 4, 5].map((i) => s.append({ conversationId: 'web', role: 'user', text: `m${i}`, meta: i === 2 ? { pending: true } : {} }));
+    s.append({ conversationId: 'other', role: 'user', text: 'x', meta: { pending: true } });
+    s.append({ conversationId: 'web', role: 'assistant', text: 'a', meta: { pending: true } });
+    assert.deepEqual(s.recent('web', 3).map((m) => m.text), ['m4', 'm5', 'a']);
+    assert.deepEqual(s.recent('web', 100).length, 6);
+    assert.deepEqual(s.listPending().map((m) => m.text), ['m2', 'x']);
+    s.mergeMeta(ids[1], { pending: false });
+    assert.deepEqual(s.listPending().map((m) => m.text), ['x']);
+  } finally { closeDb(db); }
+});

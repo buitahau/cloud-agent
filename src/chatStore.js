@@ -50,6 +50,9 @@ export function createChatStore({ db, now = () => new Date().toISOString() }) {
          (SELECT id FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?), 0)`,
     ),
     conversations: db.prepare('SELECT DISTINCT conversation_id FROM chat_messages'),
+    recent: db.prepare('SELECT * FROM (SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC'),
+    recentUpTo: db.prepare('SELECT * FROM (SELECT * FROM chat_messages WHERE conversation_id = ? AND id <= ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC'),
+    pending: db.prepare("SELECT * FROM chat_messages WHERE role = 'user' AND json_extract(meta, '$.pending') = 1 ORDER BY id ASC"),
   };
 
   /** @param {number} id @returns {ChatMessage|null} */
@@ -109,6 +112,21 @@ export function createChatStore({ db, now = () => new Date().toISOString() }) {
     listAfter(conversationId, afterId = 0, limit = 100) {
       const n = Math.min(Math.max(1, Math.trunc(limit) || 1), MAX_LIST_LIMIT);
       return q.list.all(conversationId, afterId, n).map(toMessage);
+    },
+
+    /** The newest `limit` messages of a conversation, oldest first. @returns {ChatMessage[]} */
+    recent(conversationId, limit = 12) {
+      return q.recent.all(conversationId, Math.min(Math.max(1, Math.trunc(limit) || 1), MAX_LIST_LIMIT)).map(toMessage);
+    },
+
+    /** The newest `limit` messages up to and including message `upToId`, oldest first. @returns {ChatMessage[]} */
+    recentUpTo(conversationId, upToId, limit = 12) {
+      return q.recentUpTo.all(conversationId, upToId, Math.min(Math.max(1, Math.trunc(limit) || 1), MAX_LIST_LIMIT)).map(toMessage);
+    },
+
+    /** User messages (any conversation) still waiting for a reply. @returns {ChatMessage[]} */
+    listPending() {
+      return q.pending.all().map(toMessage);
     },
 
     /**

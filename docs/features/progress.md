@@ -11,7 +11,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
 | agent-resume-needs-input | Done | 11 / 11 | | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Done | 4 / 4 | | [spec](project-status-digest.md) |
-| orchestrator-chat | In progress | 6 / 8 | | [spec](orchestrator-chat.md) |
+| orchestrator-chat | In progress | 7 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 
 Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
@@ -63,7 +63,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 004 | [Answer and abandon from chat; request cards](../tasks/orchestrator-chat/004-answer-commands-and-request-card.md) | Done | `feat/chat-answer-commands` | Review approved (cycle 1); E2E 3/3 scenarios passed (3/3 tests, `test/e2e-chat-answer-commands.test.js`; chat suites 9/9 and 5/5 still pass). Depends on 003, agent-resume-needs-input 007 |
 | 005 | [`/run` command and confirmable action cards](../tasks/orchestrator-chat/005-run-command-and-action-cards.md) | Done | `feat/chat-run-and-actions` | Review approved (cycle 2); E2E 4/4 scenarios passed (6/6 tests: E2E-1..4 plus gap tests E2E-5/6, `test/e2e-chat-run-and-actions.test.js`). Depends on 004, agent-resume-needs-input 006, project-status-digest 001; deploy answers via cards |
 | 006 | [Proactive chat notifications](../tasks/orchestrator-chat/006-proactive-notifications.md) | Done | `feat/chat-notifier` | Review approved (cycle 1); E2E 2/2 scenarios passed (3/3 tests incl. AC2 timeout gap, `test/e2e-chat-notifier.test.js`); unit 569/569. Depends on 004, agent-resume-needs-input 005/007 |
-| 007 | [LLM orchestrator lane for free-text chat](../tasks/orchestrator-chat/007-llm-orchestrator-lane.md) | Todo | | Depends on 003, agent-resume-needs-input 001; ADR |
+| 007 | [LLM orchestrator lane for free-text chat](../tasks/orchestrator-chat/007-llm-orchestrator-lane.md) | Done | `feat/orchestrator-lane` | Developer items done (unit 589/589, ADR-0003); review approved (cycle 2, 0 🔴 / 0 🟡); E2E 2/2 scenarios passed (3/3 tests incl. AC4 FIFO gap, `test/e2e-orchestrator-lane.test.js`; 2 runs). Depends on 003, agent-resume-needs-input 001 |
 | 008 | [LLM action proposals with human confirmation](../tasks/orchestrator-chat/008-llm-action-proposals.md) | Todo | | Depends on 005, 007 |
 
 ## chat-channel-zalo

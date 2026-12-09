@@ -271,3 +271,25 @@ test('EXISTING_SOURCE_ROOTS problems are reported together with other config pro
   assert.ok(p.some((x) => /API_KEY is required/.test(x)));
   assert.equal(p.filter((x) => /EXISTING_SOURCE_ROOTS/.test(x)).length, 2);
 });
+
+// ---- orchestrator-chat 007 AC1 ----
+test('orchestrator vars: defaults, overrides, bounds; invalid values join the single startup error (AC1)', () => {
+  const c = loadConfig(BASE, { cwd });
+  assert.equal(c.orchestratorModel, 'sonnet');
+  assert.equal(c.orchestratorTimeoutMs, 120_000);
+  assert.equal(c.orchestratorDailyTurns, 200);
+  assert.equal(c.orchestratorDir, path.join(path.dirname(c.dbFile), 'orchestrator'));
+  const o = loadConfig({ ...BASE, ORCHESTRATOR_MODEL: 'haiku', ORCHESTRATOR_TIMEOUT_SECONDS: '10', ORCHESTRATOR_DAILY_TURNS: '0' }, { cwd });
+  assert.deepEqual([o.orchestratorModel, o.orchestratorTimeoutMs, o.orchestratorDailyTurns], ['haiku', 10_000, 0]);
+  assert.equal(loadConfig({ ...BASE, ORCHESTRATOR_TIMEOUT_SECONDS: '600' }, { cwd }).orchestratorTimeoutMs, 600_000);
+  for (const bad of ['9', '601', '1.5', 'abc']) assert.match(problemsOf({ ...BASE, ORCHESTRATOR_TIMEOUT_SECONDS: bad }).join('\n'), /ORCHESTRATOR_TIMEOUT_SECONDS/);
+  for (const bad of ['-1', 'x']) assert.match(problemsOf({ ...BASE, ORCHESTRATOR_DAILY_TURNS: bad }).join('\n'), /ORCHESTRATOR_DAILY_TURNS/);
+  assert.match(problemsOf({ ...BASE, ORCHESTRATOR_MODEL: '--evil' }).join('\n'), /ORCHESTRATOR_MODEL/);
+  const all = problemsOf({ API_KEY: 'k', ORCHESTRATOR_TIMEOUT_SECONDS: '1', ORCHESTRATOR_DAILY_TURNS: '-3', ORCHESTRATOR_MODEL: 'a b' });
+  assert.ok(all.length >= 4 && all.some((p) => /MASTER_KEY/.test(p)) && all.some((p) => /ORCHESTRATOR_DAILY_TURNS/.test(p)));
+});
+
+test('.env.example documents the orchestrator vars (AC1)', () => {
+  const env = fs.readFileSync(path.join(import.meta.dirname, '..', '.env.example'), 'utf8');
+  for (const k of ['ORCHESTRATOR_MODEL', 'ORCHESTRATOR_TIMEOUT_SECONDS', 'ORCHESTRATOR_DAILY_TURNS']) assert.match(env, new RegExp(`^${k}=`, 'm'));
+});

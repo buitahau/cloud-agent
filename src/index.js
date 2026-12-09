@@ -22,6 +22,7 @@ import { createChatCore } from './chat/core.js';
 import { createCommandHandler } from './chat/commands.js';
 import { createChatActions } from './chat/actions.js';
 import { createNotifier } from './notifier.js';
+import { createOrchestrator } from './orchestrator.js';
 import { buildDigest } from './digest.js';
 import { readStatusFile } from './lib/statusFile.js';
 import { createApp, startServer } from './server.js';
@@ -230,19 +231,38 @@ export async function main() {
       gitInfo: (id) => repos.gitInfo(id),
     })
     : undefined;
+  /** @type {ReturnType<typeof createOrchestrator>|null} */
+  let orchestrator = null;
+  const digestDeps = {
+    repos, store, worker,
+    jobsPersisted: Boolean(persistence),
+    listOpenRequests: () => requests.listOpen(),
+    gitInfo: (id) => repos.gitInfo(id),
+    readStatusFile: (repo) => readStatusFile(repo, console),
+    orchestratorTurnsLeft: () => orchestrator?.turnsLeft() ?? null,
+  };
   chat.addHandler(createCommandHandler({
     requests,
     actions: chatActions,
     answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
     abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: console }),
-    getDigest: ({ project = null } = {}) => buildDigest({
-      repos, store, worker,
-      jobsPersisted: Boolean(persistence),
-      listOpenRequests: () => requests.listOpen(),
-      gitInfo: (id) => repos.gitInfo(id),
-      readStatusFile: (repo) => readStatusFile(repo, console),
-    }, { view: 'admin', project }),
+    getDigest: ({ project = null } = {}) => buildDigest(digestDeps, { view: 'admin', project }),
   }));
+  // Free text (anything the commands did not take) goes to the LLM lane; it never takes a job slot.
+  orchestrator = createOrchestrator({
+    chat, chatStore, db,
+    getDigest: ({ project = null } = {}) => buildDigest(digestDeps, { view: 'admin', project }),
+    claudeBin: config.claudeBin,
+    dir: config.orchestratorDir,
+    model: config.orchestratorModel,
+    timeoutMs: config.orchestratorTimeoutMs,
+    dailyTurns: config.orchestratorDailyTurns,
+    secretEnvNames,
+    logger: console,
+  });
+  chat.addHandler((ctx) => orchestrator.handler(ctx));
+  const recovered = orchestrator.recoverPending();
+  if (recovered > 0) console.warn(`[orchestrator] ${recovered} chat message(s) lost their reply in a restart; marked failed`);
   const app = createApp({ config, store, worker, repos, requests, adminRouter });
   const ids = repos.ids();
   if (ids.length === 0) {
@@ -261,6 +281,7 @@ export async function main() {
     shuttingDown = true;
     console.log('Shutting down');
     stopChatPruning();
+    orchestrator?.shutdown();
     server.close();
     try {
       await worker.shutdown(`Service shutting down (${sig})`);
