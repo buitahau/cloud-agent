@@ -7,6 +7,15 @@ import { createChatStore } from '../src/chatStore.js';
 import { createChatCore, STUB_REPLY } from '../src/chat/core.js';
 import { parseCommand, createCommandHandler, COMMANDS } from '../src/chat/commands.js';
 import { buildDigest, renderDigestText } from '../src/digest.js';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createRepoStore } from '../src/repoStore.js';
+import { createKeyRing } from '../src/secrets.js';
+import { createRequestStore, abandonRequest } from '../src/requestStore.js';
+import { createJobStore } from '../src/jobStore.js';
+import { answerRequest } from '../src/jobs.js';
 
 const NOW = Date.parse('2026-12-09T12:00:00.000Z');
 const ago = (s) => new Date(NOW - s * 1000).toISOString();
@@ -136,4 +145,159 @@ test('free text and delegated commands are not taken here; free text gets the no
       assert.equal(r.text, STUB_REPLY, t);
     }
   });
+});
+
+// ---- orchestrator-chat 004: answer / abandon ----
+
+const openReq = (extra = {}) => ({ id: 12, code: '#12', repo_id: 'gamma', job_id: 'job_9', state: 'open', options: ['yes', 'no', 'maybe'], ...extra });
+
+async function withRequests({ request = openReq(), authorize, answerResult, abandonResult = true } = {}, fn) {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const chatStore = createChatStore({ db });
+    const core = createChatCore({ chatStore, logger: quiet, ...(authorize ? { authorize } : {}) });
+    const calls = [];
+    core.addHandler(createCommandHandler({
+      getDigest: (o = {}) => buildDigest(digestDeps(), { view: 'admin', project: o.project ?? null }),
+      requests: { get: (id) => (request && id === request.id ? request : null) },
+      answer: (input) => { calls.push(['answer', input]); return answerResult ?? { ok: true, job: { id: 'job_77' } }; },
+      abandon: (id, ctx) => { calls.push(['abandon', id, ctx]); return abandonResult; },
+    }));
+    const send = async (text) => {
+      const { id, done } = await core.handleInbound({ conversationId: 'web', channel: 'web', author: 'ops', text });
+      await done;
+      return chatStore.listAfter('web', id).filter((m) => m.role !== 'user');
+    };
+    await fn({ send, calls });
+  } finally { closeDb(db); }
+}
+
+test('/answer, #code text and #code n call answerRequest with the author as actor (AC1)', async () => {
+  await withRequests({}, async ({ send, calls }) => {
+    const [a] = await send('/answer 12 use postgres');
+    assert.equal(a.text, '#12 answered; resume job job_77 queued');
+    assert.equal(a.meta.job_id, 'job_77');
+    assert.equal(a.author, 'commands');
+    await send('#12 use postgres');
+    await send('/answer #12 2');
+    await send('#12 2');
+    assert.deepEqual(calls.map((c) => c[1]), [
+      { id: 12, body: { text: 'use postgres' }, actor: 'ops' },
+      { id: 12, body: { text: 'use postgres' }, actor: 'ops' },
+      { id: 12, body: { option: 2 }, actor: 'ops' },
+      { id: 12, body: { option: 2 }, actor: 'ops' },
+    ]);
+  });
+});
+
+test('a number is plain text when the request has no options (AC1)', async () => {
+  await withRequests({ request: openReq({ options: [] }) }, async ({ send, calls }) => {
+    await send('#12 2');
+    assert.deepEqual(calls[0][1].body, { text: '2' });
+  });
+});
+
+test('/abandon records the actor and replies "#12 abandoned" (AC2)', async () => {
+  await withRequests({}, async ({ send, calls }) => {
+    const [r] = await send('/abandon 12');
+    assert.equal(r.text, '#12 abandoned');
+    assert.deepEqual(calls, [['abandon', 12, { actor: 'ops' }]]);
+  });
+});
+
+test('errors are replied in chat: unknown code, already closed, bad option, 409 fresh-run, usage (AC3)', async () => {
+  await withRequests({}, async ({ send, calls }) => {
+    assert.equal((await send('/answer 99 x'))[0].text, 'request #99 not found');
+    assert.equal((await send('/abandon 99'))[0].text, 'request #99 not found');
+    assert.match((await send('/answer 12'))[0].text, /^usage:/);
+    assert.match((await send('#12'))[0].text, /^usage:/);
+    assert.match((await send('/abandon'))[0].text, /^usage:/);
+    assert.equal(calls.length, 0);
+  });
+  await withRequests({ abandonResult: false }, async ({ send }) => {
+    assert.equal((await send('/abandon 12'))[0].text, '#12: already answered or abandoned');
+  });
+  await withRequests({ answerResult: { ok: false, status: 409, body: { error: 'already answered or abandoned' } } }, async ({ send }) => {
+    assert.equal((await send('#12 again'))[0].text, '#12: already answered or abandoned');
+  });
+  await withRequests({ answerResult: { ok: false, status: 400, body: { error: 'option must be an integer between 1 and 3' } } }, async ({ send }) => {
+    assert.equal((await send('#12 9'))[0].text, '#12: option must be an integer between 1 and 3');
+  });
+  await withRequests({ answerResult: { ok: false, status: 409, body: { error: 'project is disabled', fallback: 'fresh-run' } } }, async ({ send }) => {
+    const [r] = await send('#12 go');
+    assert.equal(r.text, '#12: project is disabled; use fresh run on the job page');
+    assert.equal(r.meta.job_id, 'job_9');
+  });
+});
+
+test('authorize(channel, author, "answer") runs before any answer or abandon (AC5)', async () => {
+  const seen = [];
+  const authorize = (channel, author, capability) => { seen.push([channel, author, capability]); return capability !== 'answer'; };
+  await withRequests({ authorize }, async ({ send, calls }) => {
+    for (const t of ['/answer 12 x', '#12 x', '/abandon 12']) {
+      const [r] = await send(t);
+      assert.match(r.text, /^not allowed to (answer|abandon) requests$/, t);
+    }
+    assert.equal(calls.length, 0, 'nothing was answered or abandoned');
+    assert.ok(seen.some((s) => s.join() === 'web,ops,answer'));
+  });
+});
+
+test('/stuck carries the open request ids for the request cards (AC4)', async () => {
+  await withChat({}, async ({ send }) => {
+    const [r] = await send('/stuck');
+    assert.deepEqual(r.meta.request_ids, [7]);
+    assert.equal(r.meta.command, 'stuck');
+  });
+});
+
+test('wired to the real answerRequest, request store and abandonRequest, as in src/index.js (AC1-AC3)', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'chatcmd-')));
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+    const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
+    const store = createJobStore();
+    const queued = [];
+    const worker = { enqueue: (id) => queued.push(id) };
+    const repos = new Map([['web', { workspaceDir: dir, config: { id: 'web', enabled: true, defaultBranch: 'main' } }]]);
+    const open = (options) => {
+      const job = store.create({ prompt: 'pick', branch: 'dev', repoId: 'web' });
+      return requests.tx(() => requests.insert({ repoId: 'web', jobId: job.id, sessionId: job.session_id, cwd: dir, prompt: 'pick', reason: 'asked', question: 'Q?', options }));
+    };
+    const quietLog = { info() {}, warn() {}, error() {} };
+    const chatStore = createChatStore({ db });
+    const core = createChatCore({ chatStore, logger: quiet });
+    core.addHandler(createCommandHandler({
+      getDigest: (o = {}) => buildDigest(digestDeps(), { view: 'admin', project: o.project ?? null }),
+      requests,
+      answer: (input) => answerRequest({ store, worker, requests, repos, logger: quietLog }, input),
+      abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: quietLog }),
+    }));
+    const send = async (text) => {
+      const { id, done } = await core.handleInbound({ conversationId: 'web', channel: 'web', author: 'ops', text });
+      await done;
+      return chatStore.listAfter('web', id).filter((m) => m.role !== 'user');
+    };
+
+    const a = open(['red', 'blue']);
+    assert.match((await send(`#${a} 9`))[0].text, new RegExp(`^#${a}: option must be`));
+    assert.equal(requests.get(a).state, 'open', 'a refused answer changes nothing');
+    const [ok] = await send(`#${a} 2`);
+    assert.match(ok.text, new RegExp(`^#${a} answered; resume job `));
+    assert.equal(store.get(ok.meta.job_id).prompt, 'blue', 'option 2 is the second parsed option');
+    assert.deepEqual(queued, [ok.meta.job_id]);
+    assert.match((await send(`#${a} again`))[0].text, new RegExp(`^#${a}: already answered or abandoned`));
+
+    const b = open([]);
+    assert.equal((await send(`/abandon ${b}`))[0].text, `#${b} abandoned`);
+    assert.equal((await send(`/abandon ${b}`))[0].text, `#${b}: already answered or abandoned`);
+    const abandons = repoStore.listAudit({ limit: 50 }).entries.filter((e) => e.action === 'request.abandon');
+    assert.deepEqual(abandons.map((e) => e.actor), ['ops']);
+  } finally {
+    closeDb(db);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

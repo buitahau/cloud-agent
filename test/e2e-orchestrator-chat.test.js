@@ -19,7 +19,7 @@ const API_KEY = 'e2e-api-key-0123';
 const ADMIN_USER = 'admin';
 const ADMIN_PASS = 'e2e-admin-password-0123';
 const BASIC = `Basic ${Buffer.from(`${ADMIN_USER}:${ADMIN_PASS}`).toString('base64')}`;
-const STUB_REPLY = 'commands are not available yet'; // src/chat/core.js STUB_REPLY
+const STUB_REPLY = 'the assistant is not enabled yet; see /help'; // src/chat/core.js STUB_REPLY
 const WAIT_MS = 15000;
 
 let tmp = '';
@@ -96,8 +96,10 @@ describe('orchestrator chat API (task 001)', { skip: SKIP }, () => {
     assert.equal(typeof id, 'number', 'POST returns {id: number}');
 
     // Poll for messages after the posted id: the stub system reply must show up.
-    const reply = await until(async () => (await listAfter(id)).find((m) => m.role === 'system'), { what: 'system reply after the message id' });
-    assert.equal(reply.text, STUB_REPLY);
+    const reply = await until(async () => (await listAfter(id)).find((m) => m.role === 'assistant'), { what: 'command reply after the message id' });
+    assert.equal(reply.author, 'commands');
+    assert.equal(reply.meta.command, 'status');
+    assert.notEqual(reply.text, STUB_REPLY, '/status is answered by the command handler, not the stub');
     assert.ok(reply.id > id, 'reply id is after the user message id');
     assert.equal(reply.conversation_id, 'web');
 
@@ -116,6 +118,8 @@ describe('orchestrator chat API (task 001)', { skip: SKIP }, () => {
 
   test('AC6 (gap): the user message is pending until the reply is stored, then meta.pending is cleared on GET', async () => {
     const { id } = await (await postMessage('hello after the stub')).json();
+    const stub = await until(async () => (await listAfter(id)).find((m) => m.role === 'system'), { what: 'stub reply to free text' });
+    assert.equal(stub.text, STUB_REPLY);
     const cleared = await until(async () => {
       const msg = (await listAfter(0)).find((m) => m.id === id);
       return msg && msg.meta && msg.meta.pending === false ? msg : null;

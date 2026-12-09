@@ -90,3 +90,17 @@ test('chat page (AC4): a poll requested while one runs is re-run, not dropped', 
   assert.equal(g.done(), 'schedule');
   assert.equal(C.CHAT_PAGE_SIZE, 100);
 });
+
+test('request cards (task 004 AC4): ids come from meta, buttons send the equivalent commands', () => {
+  assert.deepEqual(C.requestIdsOf({ request_id: 12 }), [12]);
+  assert.deepEqual(C.requestIdsOf({ request_ids: [7, 9, 7] }), [7, 9]);
+  assert.deepEqual(C.requestIdsOf({ request_id: 'x', request_ids: 'no' }), []);
+  assert.deepEqual(C.requestIdsOf({}), []);
+  assert.equal(C.optionCommand(12, 2), '#12 2');
+  assert.equal(C.answerCommand(12, '  use pg '), '#12 use pg');
+  assert.equal(C.abandonCommand(12), '/abandon 12');
+  const card = read('components/chat/RequestCard.tsx');
+  assert.ok(!/dangerouslySetInnerHTML/.test(card));
+  for (const piece of ['optionCommand(id,', 'answerCommand(id,', 'abandonCommand(id)', 'Abandon', 'Open job', 'request.reason', 'request.question']) assert.ok(card.includes(piece), piece);
+  assert.match(read('components/chat/MessageList.tsx'), /<RequestCard/);
+});

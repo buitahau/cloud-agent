@@ -24,7 +24,7 @@ const API_KEY = 'e2e-api-key-0123';
 const ADMIN_USER = 'admin';
 const ADMIN_PASS = 'e2e-admin-password-0123';
 const BASIC = `Basic ${Buffer.from(`${ADMIN_USER}:${ADMIN_PASS}`).toString('base64')}`;
-const STUB_REPLY = 'commands are not available yet'; // src/chat/core.js STUB_REPLY
+const STUB_REPLY = 'the assistant is not enabled yet; see /help'; // src/chat/core.js STUB_REPLY
 const EMPTY_HINT = 'Type /help for commands';
 const MAX_BYTES = 8 * 1024;
 const SCROLL_SLACK = 48; // src/lib/chat.ts isNearBottom default
@@ -273,13 +273,15 @@ describe('chat page in headless Chrome (orchestrator-chat 002)', { skip: SKIP },
     { timeout: 60000 }, withShot('E2E-1', async () => {
       const p = await openChat(base);
       await p.eval(`window.__sameDocument = 'yes'`);
+      const before = (await messagesOf(p, 'assistant')).length;
       await typeInChat(p, '/status');
       await pressEnter(p);
 
       const user = await until(async () => (await messagesOf(p, 'user')).find((t) => t.includes('/status')), { what: 'user message to appear' });
       assert.match(user, /admin/, 'user message shows its author');
-      const reply = await until(async () => (await messagesOf(p, 'system')).find((t) => t.includes(STUB_REPLY)), { what: 'system reply to follow' });
-      assert.ok(reply, 'stub reply is shown');
+      const reply = await until(async () => { const a = await messagesOf(p, 'assistant'); return a.length > before ? a.at(-1) : undefined; }, { what: 'command reply to follow' });
+      assert.match(reply, /running \d+ \| queued \d+/, '/status gets a digest reply from the command handler');
+      assert.ok(!reply.includes(STUB_REPLY), 'the reply is not the stub');
       assert.equal(await composerValue(p), '', 'the composer clears after the 202');
       assert.equal(await p.eval('window.__sameDocument'), 'yes', 'the page was not reloaded');
     }));

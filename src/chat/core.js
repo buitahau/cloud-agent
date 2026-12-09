@@ -32,6 +32,7 @@ export function defaultAuthorize(channel, _author, capability) {
  * @property {string} channel
  * @property {string} author
  * @property {string} text
+ * @property {(capability: string) => boolean} authorize    this channel and author may use the capability
  * @property {(reply: OutboundMessage) => number} reply    store the reply to this message (clears its pending flag)
  *
  * @typedef {Object} OutboundMessage
@@ -139,6 +140,7 @@ export function createChatCore({ chatStore, authorize = defaultAuthorize, handle
       let replied = false;
       const ctx = {
         message, conversationId, channel, author, text: clean,
+        authorize: (capability) => authorize(channel, author, capability),
         reply: (msg) => {
           const rid = post(conversationId, msg, { resolves: id });
           replied = true;

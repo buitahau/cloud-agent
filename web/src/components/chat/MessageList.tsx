@@ -1,17 +1,27 @@
 import { useEffect, useLayoutEffect, useRef } from 'react';
 import { Empty, Spin, theme, Tooltip, Typography } from 'antd';
+import { Link } from 'react-router';
+import { enc } from '../../api/client';
+import { useAllRequests } from '../../api/queries';
+import { RequestCard } from './RequestCard';
 import type { ChatMessage } from '../../api/types';
 import { clock, stamp } from '../../lib/format';
-import { EMPTY_HINT, isNearBottom, showEmptyHint } from '../../lib/chat';
+import { EMPTY_HINT, isNearBottom, requestIdsOf, showEmptyHint } from '../../lib/chat';
 
 const ROLE_LABEL = { user: 'You', assistant: 'Assistant', system: 'System' } as const;
 
-/** Messages are rendered as plain text (React-escaped); unknown `meta` is not rendered at all yet. */
-export function MessageList({ messages, loaded }: { messages: ChatMessage[]; loaded: boolean }) {
+/**
+ * Messages are rendered as plain text (React-escaped). `meta.request_id(s)` adds RequestCards and `meta.job_id` an
+ * "Open job" link; other `meta` is not rendered.
+ */
+export function MessageList({ messages, loaded, onSend }: { messages: ChatMessage[]; loaded: boolean; onSend: (text: string) => Promise<void> }) {
   const { token } = theme.useToken();
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const count = messages.length;
+  const wantsCards = messages.some((m) => requestIdsOf(m.meta).length > 0);
+  const requestsQuery = useAllRequests(wantsCards);
+  const requests = requestsQuery.data?.requests;
 
   useEffect(() => {
     const el = box.current;
@@ -52,6 +62,17 @@ export function MessageList({ messages, loaded }: { messages: ChatMessage[]; loa
                   <Tooltip title={stamp(m.at)}><time dateTime={m.at}>{clock(m.at)}</time></Tooltip>
                 </div>
                 <Typography.Text style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', display: 'block' }}>{m.text}</Typography.Text>
+                {typeof m.meta.job_id === 'string' && <Link to={`/jobs/${enc(m.meta.job_id)}`} data-testid="chat-job-link">Open job {m.meta.job_id}</Link>}
+                {requestIdsOf(m.meta).map((rid) => (
+                  <RequestCard
+                    key={rid}
+                    id={rid}
+                    request={requests?.find((r) => r.id === rid)}
+                    loading={wantsCards && requestsQuery.isLoading}
+                    fallbackOptions={m.meta.request_id === rid && Array.isArray(m.meta.options) ? (m.meta.options as string[]) : []}
+                    onSend={onSend}
+                  />
+                ))}
               </div>
             </div>
           );
