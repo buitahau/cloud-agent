@@ -1,17 +1,19 @@
-import { BranchesOutlined, LoadingOutlined } from '@ant-design/icons';
+import { BranchesOutlined, LoadingOutlined, WarningOutlined } from '@ant-design/icons';
 import { Tag, theme, Tooltip, Typography } from 'antd';
 import { Link } from 'react-router';
-import type { RepoStatus } from '../api/types';
+import type { DigestRun, RepoStatus } from '../api/types';
+import { runTimes } from '../lib/digest';
 import { dur, shortId } from '../lib/format';
 import { InPlaceInfo } from './InPlaceInfo';
 import { AuthInfo } from './RepoAuth';
 import { DisabledTag, HealthTag, healthTone, StatusTag } from './StatusTag';
 import { CopyButton, StatusDistribution, TimeAgo } from './ui';
 
-export function RepoCard({ repo: r }: { repo: RepoStatus }) {
+export function RepoCard({ repo: r, run }: { repo: RepoStatus; run?: DigestRun }) {
   const { token } = theme.useToken();
   const ls = r.last_sync;
   const enc = encodeURIComponent;
+  const times = runTimes(run);
   return (
     <div
       className={`panel repo-card${r.enabled ? '' : ' is-disabled'}`}
@@ -61,6 +63,14 @@ export function RepoCard({ repo: r }: { repo: RepoStatus }) {
             <span className="muted">idle</span>
           )}
           {r.queued > 0 && <span className="muted"> · {r.queued} queued</span>}
+          {times && (
+            <div data-testid="run-times" data-stale={times.stale || undefined}>
+              <Typography.Text type={times.stale ? 'warning' : 'secondary'} strong={times.stale}>
+                {times.stale && <WarningOutlined style={{ marginRight: 6 }} />}
+                {times.text}
+              </Typography.Text>
+            </div>
+          )}
         </dd>
         {!r.in_place && <dt>Auth</dt>}
         {!r.in_place && <dd><AuthInfo auth={r.auth} /></dd>}

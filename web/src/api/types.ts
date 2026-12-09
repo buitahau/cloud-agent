@@ -152,6 +152,22 @@ export interface RunRepoResponse { job_id: string }
 /** Body of the answer and fresh-run routes. */
 export type AnswerBody = { text: string } | { option: number };
 
+/** GET /admin/api/digest (src/digest.js), limited to the fields the dashboard reads. */
+export type DigestRun =
+  | { state: 'idle' }
+  | { state: 'queued'; count: number }
+  | { state: 'running'; job_id: string; elapsed_seconds: number; silent_seconds: number; queued?: number };
+export interface DigestOpenRequest {
+  code: string;
+  job_id: string;
+  reason: AttentionReason;
+  blocking: boolean;
+  question: string;
+  options: string[];
+}
+export interface DigestProject { id: string; run: DigestRun; open_request: DigestOpenRequest | null }
+export interface Digest { projects: DigestProject[] }
+
 /** In-place jobs only: porcelain line counts around the run. */
 export interface JobWorkspace { in_place: true; dirty_before: number | null; dirty_after: number | null }
 

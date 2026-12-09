@@ -175,6 +175,7 @@ export function buildDigest(deps, { view = 'admin', project = null } = {}) {
       cost_today_usd: (agg?.cost ?? 0) / 1e6,
       open_request: request ? {
         code: request.code,
+        job_id: request.job_id,
         reason: request.reason,
         blocking: request.blocking,
         question: request.question,
