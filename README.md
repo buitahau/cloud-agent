@@ -66,9 +66,10 @@ and enter:
 - the git URL and default branch
 - for https, an access token; for ssh, the path of a key under `SSH_KEYS_DIR`
 
-To work in a folder that already exists on the server, set `EXISTING_SOURCE_ROOTS` first (see
-[Repos](#repos-stored-in-sqlite)) and tick **Use an existing source folder on the server**. Claude then edits those
-files directly.
+**Use default workspace** is ticked by default: the repo is cloned to `WORKSPACE_ROOT/<id>`. To work in a folder that
+already exists on the server, set `EXISTING_SOURCE_ROOTS` first (see [Repos](#repos-stored-in-sqlite)), untick it and
+enter a folder under `EXISTING_SOURCE_ROOTS` (no git URL, branch or token needed). Claude then edits those files
+directly.
 
 ### 6. Run a prompt
 
@@ -155,7 +156,8 @@ ignores them. Any other variable holding a stored repo token gets a warning and 
 - Each repo is cloned to `WORKSPACE_ROOT/<id>` (default `./workspaces/<id>`) by its first job. A `workspaceRoot` in
   `repos.json` is ignored (with a warning if it differs; set `WORKSPACE_ROOT` to that path to keep existing clones).
   If a workspace turns out to be a clone of a different repo, its jobs fail with a "delete it so it is re-cloned"
-  error.
+  error. In the dashboard this is the **Use default workspace** option; unticking it lets the admin enter a folder under
+  `EXISTING_SOURCE_ROOTS` instead (an in-place project).
 - `EXISTING_SOURCE_ROOTS` (optional, comma-separated absolute dirs, e.g. `/srv/projects`): enables in-place projects
   under these folders. Each entry must exist and be a directory. It must not be, contain or sit inside the service
   dir, the working directory (which must not be `/`), the DB dir, `WORKSPACE_ROOT`, `SSH_KEYS_DIR` (default included) or `$HOME`. Warning: claude edits these
