@@ -12,7 +12,7 @@ import { createJobStore } from '../src/jobStore.js';
 import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
-import { createRepoStore } from '../src/repoStore.js';
+import { createRepoStore, checkStoredRepos } from '../src/repoStore.js';
 import { createRequestStore } from '../src/requestStore.js';
 
 const ROOT = '/tmp/cloud-agent-registry-test';
@@ -793,4 +793,138 @@ test('project metadata on an in-place project: create and patch (digest 001 AC2,
   const s = reg.status('p', createJobStore(), NO_WORKER);
   assert.deepEqual([s.project_type, s.description, s.status_file], ['deploy', 'mine', null]);
   assert.deepEqual(store.listAudit().entries[0].details, { projectType: { from: 'dev', to: 'deploy' } });
+});
+
+// ---- custom workspace path (custom-workspace-path 001) -------------------------------------------------------------
+
+function customFixture() {
+  const f = fixture({ allowLocal: false });
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'cw-')));
+  const roots = path.join(base, 'roots');
+  fs.mkdirSync(roots);
+  const pathRules = { protectedPaths: [['WORKSPACE_ROOT', f.workspaceRoot]], homeDir: path.join(base, 'home'), homeDenied: [] };
+  const make = (existingSourceRoots = [], rules = pathRules) => createRepoRegistry({
+    repoStore: f.store, jobs: f.jobs, workspaceRoot: f.workspaceRoot, gitTimeoutMs: 1000, gitSyncFactory: stubFactory().factory,
+    existingSourceRoots, log: { info() {}, error() {} }, ...rules,
+  });
+  const dir = (...p) => { const d = path.join(base, ...p); fs.mkdirSync(d, { recursive: true }); return d; };
+  return { ...f, base, roots, make, dir, pathRules };
+}
+const custom = (id, workspacePath) => ({ id, url: 'https://github.com/o/r.git', token: TOK, workspacePath });
+
+test('custom path create: stored normalized, audited, entry and status use it; roots unset and set (AC2)', () => {
+  for (const withRoots of [false, true]) {
+    const f = customFixture();
+    const reg = f.make(withRoots ? [f.roots] : []);
+    const missing = path.join(f.base, 'srv', 'app');
+    const cfg = reg.create(custom('web', `${missing}/`), CTX);
+    assert.equal(cfg.workspacePath, missing);
+    assert.equal(cfg.workspaceDir, missing);
+    assert.equal(reg.get('web').workspaceDir, missing);
+    assert.equal(f.store.get('web').workspacePath, missing);
+    assert.equal(f.store.get('web').sourcePath, null);
+    assert.equal(f.audits()[0].action, 'repo.create');
+    assert.equal(f.audits()[0].details.workspace_path, missing);
+    const s = reg.status('web', f.jobs, NO_WORKER);
+    assert.equal(s.workspace_path, missing);
+    assert.equal(s.workspace_dir, missing);
+    assert.equal(s.in_place, false);
+    assert.equal(s.cloned, false);
+    assert.equal(fs.existsSync(missing), false, 'create writes nothing to disk');
+    const empty = f.dir('srv', 'empty');
+    assert.equal(reg.create(custom('two', empty), CTX).workspaceDir, empty);
+    // reloaded from the database
+    assert.equal(f.make().get('web').workspaceDir, missing);
+  }
+});
+
+test('custom path absent or null: default workspace, no audit field (AC4)', () => {
+  const f = customFixture();
+  const reg = f.make();
+  for (const [id, workspacePath] of [['a', null], ['b', undefined]]) {
+    assert.equal(reg.create(custom(id, workspacePath), CTX).workspaceDir, path.join(f.workspaceRoot, id));
+    assert.equal(reg.status(id, f.jobs, NO_WORKER).workspace_path, null);
+  }
+  assert.ok(f.audits().every((a) => !('workspace_path' in a.details)));
+});
+
+test('custom path create: path problems are 400 with problems, sourcePath conflicts, URL rules unchanged (AC3, AC4)', () => {
+  const f = customFixture();
+  const reg = f.make();
+  const e = mutErr(() => reg.create(custom('web', path.join(f.workspaceRoot, 'web')), CTX), 400, /WORKSPACE_ROOT/);
+  assert.ok(e.problems.every((p) => p.startsWith('workspacePath ')));
+  mutErr(() => reg.create(custom('web', 'rel'), CTX), 400, /^workspacePath must be an absolute path$/);
+  mutErr(() => reg.create({ id: 'web', sourcePath: f.dir('s'), workspacePath: f.dir('w') }, CTX), 400, /workspacePath cannot be combined with sourcePath/);
+  mutErr(() => reg.create({ id: 'web', url: 'https://github.com/o/r.git', workspacePath: f.dir('w') }, CTX), 400, /need a token/);
+  assert.equal(reg.has('web'), false);
+  assert.equal(f.audits().length, 0);
+});
+
+test('PATCH does not accept workspacePath yet, and another patch keeps the stored value', () => {
+  const f = customFixture();
+  const reg = f.make();
+  const p = path.join(f.base, 'keep');
+  reg.create(custom('web', p), CTX);
+  mutErr(() => reg.update('web', { workspacePath: f.dir('other') }, CTX), 400, /unknown field: workspacePath/);
+  assert.equal(reg.update('web', { defaultBranch: 'dev' }, CTX).workspacePath, p);
+  assert.equal(f.store.get('web').workspacePath, p);
+});
+
+test('custom path: a registry built without the full path rules refuses workspacePath', () => {
+  const f = customFixture();
+  const { protectedPaths, homeDir, homeDenied } = f.pathRules;
+  for (const rules of [{}, { protectedPaths }, { protectedPaths, homeDir }, { homeDir, homeDenied }]) {
+    const reg = f.make([], rules);
+    mutErr(() => reg.create(custom('web', path.join(f.base, 'app')), CTX), 400, /^workspacePath is not supported here$/);
+    assert.equal(reg.has('web'), false);
+  }
+});
+
+test('custom path overlap with custom and in-place projects, both directions -> 409 naming the project (AC5)', () => {
+  const f = customFixture();
+  const reg = f.make([f.roots]);
+  const a = path.join(f.roots, 'x', 'a');
+  fs.mkdirSync(a, { recursive: true });
+  reg.create(custom('one', a), CTX);
+  const re = (p) => new RegExp(`^workspacePath overlaps project "one" \\(${p}\\)$`);
+  for (const p of [a, path.join(a, 'sub'), path.dirname(a)]) mutErr(() => reg.create(custom('two', p), CTX), 409, re(a));
+  mutErr(() => reg.create({ id: 'two', sourcePath: a }, CTX), 409, /overlaps project "one"/);
+  mutErr(() => reg.create({ id: 'two', sourcePath: path.dirname(a) }, CTX), 409, /overlaps project "one"/);
+  const ip = path.join(f.roots, 'y', 'ip');
+  fs.mkdirSync(ip, { recursive: true });
+  reg.create({ id: 'inplace', sourcePath: ip }, CTX);
+  for (const p of [ip, path.join(ip, 'sub'), path.dirname(ip)]) {
+    mutErr(() => reg.create(custom('two', p), CTX), 409, new RegExp(`^workspacePath overlaps project "inplace" \\(${ip}\\)$`));
+  }
+  assert.deepEqual(reg.ids(), ['one', 'inplace']);
+  reg.create(custom('sibling', path.join(f.roots, 'x', 'ab')), CTX);
+});
+
+test('custom path: a unique-index violation from another writer maps to 409, nothing half-written', () => {
+  const f = customFixture();
+  const reg = f.make();
+  const p = path.join(f.base, 'race');
+  // stored behind the registry's back, so the in-memory overlap check does not see it
+  f.store.insertRepo({ id: 'first', url: 'https://github.com/o/r.git', kind: 'https', defaultBranch: 'main', sshKeyPath: null, workspacePath: p });
+  mutErr(() => reg.create(custom('second', p), CTX), 409, /^workspacePath overlaps project "first"/);
+  assert.equal(f.store.get('second'), null);
+  assert.equal(reg.has('second'), false);
+  assert.equal(f.secretCount(), 0);
+  assert.equal(f.audits().length, 0);
+});
+
+test('custom path: remove keeps the folder (it is outside WORKSPACE_ROOT)', () => {
+  const f = customFixture();
+  const reg = f.make();
+  const p = f.dir('kept');
+  fs.writeFileSync(path.join(p, 'file'), 'x');
+  reg.create(custom('web', p), CTX);
+  reg.remove('web', CTX);
+  assert.ok(fs.existsSync(path.join(p, 'file')));
+});
+
+test('custom path: the startup check of stored repos applies only the clone checks', () => {
+  const f = customFixture();
+  f.make().create(custom('web', path.join(f.base, 'gone')), CTX);
+  assert.deepEqual(checkStoredRepos(f.store, { allowLocal: false, sshKeysDir: null }), { problems: [], warnings: [] });
 });

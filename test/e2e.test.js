@@ -2306,3 +2306,137 @@ describe('project-status-digest 003: status file in the single-project digest', 
     assert.ok(!JSON.stringify(ext).includes('Checkout: done'), 'the external view has no status-file content');
   });
 });
+
+// ---- custom workspace path, create API (custom-workspace-path 001) ------------------------------------------------------
+// Own service on a temp DB and temp WORKSPACE_ROOT, EXISTING_SOURCE_ROOTS unset, ALLOW_LOCAL_REPOS=true so a local bare repo
+// from createGitFixture() can be the URL. Only the create API is exercised: no clone and no claude run.
+// Named "001 E2E-n" to keep them apart from the scenarios above.
+
+describe('custom workspace path through the admin API (custom-workspace-path 001, no claude run)', { skip: SKIP, timeout: 300_000 }, () => {
+  /** @type {{ child: import('node:child_process').ChildProcess, base: string, log: string, dir: string, workspaces: string, apiKey: string, adminPassword: string, fixture: any }|null} */
+  let cw = null;
+  const CW_ADMIN_USER = 'e2e-admin';
+
+  const admin = (method, p, body) => fetch(`${cw.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${CW_ADMIN_USER}:${cw.adminPassword}`).toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  before(async () => {
+    const { createGitFixture } = await import('../test-support/gitFixture.js');
+    const fixture = createGitFixture();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-custom-ws-'));
+    const workspaces = path.join(dir, 'workspaces');
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const env = {
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      WORKSPACE_ROOT: workspaces,
+      ALLOW_LOCAL_REPOS: 'true',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: CW_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    };
+    const child = spawn(process.execPath, [path.join(ROOT, 'src', 'index.js')], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    cw = { child, base: '', log: '', dir, workspaces, apiKey, adminPassword, fixture };
+    child.stdout.setEncoding('utf8').on('data', (c) => { cw.log += c; });
+    child.stderr.setEncoding('utf8').on('data', (c) => { cw.log += c; });
+    const end = Date.now() + 180_000;
+    while (Date.now() < end) {
+      const m = /Listening on :(\d+)/.exec(cw.log);
+      if (m) { cw.base = `http://127.0.0.1:${m[1]}`; return; }
+      if (child.exitCode !== null) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error(`service did not start:\n${cw.log}`);
+  });
+
+  after(async () => {
+    if (!cw) return;
+    if (cw.child.exitCode === null) {
+      cw.child.kill('SIGTERM');
+      await new Promise((r) => { cw.child.on('close', r); setTimeout(r, 15_000); });
+    }
+    cw.fixture.cleanup();
+    fs.rmSync(cw.dir, { recursive: true, force: true });
+  });
+
+  test('001 E2E-1 / AC2: admin creates a clone repo with a not-yet-existing workspacePath; 201, the status and the audit row show the normalized path, not cloned yet', async () => {
+    const target = path.join(cw.dir, 'custom', 'app'); // neither "custom" nor "app" exists; the deepest existing ancestor is cw.dir
+    const expected = path.join(fs.realpathSync(cw.dir), 'custom', 'app');
+
+    const res = await admin('POST', '/admin/api/repos', { id: 'custom-app', url: cw.fixture.originUrl, defaultBranch: 'main', workspacePath: target });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+
+    const one = await admin('GET', '/admin/api/repos/custom-app');
+    assert.equal(one.status, 200);
+    const detail = await one.json();
+    assert.equal(detail.workspace_path, expected, JSON.stringify(detail));
+    assert.equal(detail.workspace_dir, expected);
+    assert.equal(detail.in_place, false);
+    assert.equal(detail.cloned, false, 'nothing is cloned at create time');
+
+    const audit = await (await admin('GET', '/admin/api/audit?repo=custom-app')).json();
+    const create = audit.entries.find((e) => e.action === 'repo.create');
+    assert.ok(create, 'repo.create audit row');
+    assert.equal(create.details.workspace_path, expected, JSON.stringify(create.details));
+  });
+
+  test('001 E2E-2 / AC3, AC5: a relative path, $HOME and a path inside WORKSPACE_ROOT are refused with workspacePath problems, a subfolder of custom-app is refused with 409 naming it; no repo is added', async () => {
+    const badPaths = [
+      { label: 'relative', id: 'bad-relative', workspacePath: 'relative/app' },
+      { label: '$HOME', id: 'bad-home', workspacePath: os.homedir() },
+      { label: 'inside WORKSPACE_ROOT', id: 'bad-inside-ws', workspacePath: path.join(cw.workspaces, 'x') },
+    ];
+    for (const { label, id, workspacePath } of badPaths) {
+      const res = await admin('POST', '/admin/api/repos', { id, url: cw.fixture.originUrl, defaultBranch: 'main', workspacePath });
+      const text = await res.text();
+      assert.equal(res.status, 400, `${label}: ${text}`);
+      const body = JSON.parse(text);
+      assert.ok(Array.isArray(body.problems) && body.problems.length > 0, `${label}: ${text}`);
+      assert.ok(body.problems.every((p) => p.startsWith('workspacePath ')), `${label}: ${text}`);
+      assert.equal((await admin('GET', `/admin/api/repos/${id}`)).status, 404, label);
+    }
+
+    const sub = path.join(cw.dir, 'custom', 'app', 'sub');
+    const res = await admin('POST', '/admin/api/repos', { id: 'custom-sub', url: cw.fixture.originUrl, defaultBranch: 'main', workspacePath: sub });
+    const text = await res.text();
+    assert.equal(res.status, 409, text);
+    assert.match(JSON.parse(text).error, /overlaps project "custom-app"/);
+    assert.equal((await admin('GET', '/admin/api/repos/custom-sub')).status, 404, 'no repo added');
+  });
+
+  test('gap 001 (AC4): workspacePath together with sourcePath is a 400, and workspacePath null creates the default workspace', async () => {
+    const both = await admin('POST', '/admin/api/repos', {
+      id: 'both', url: cw.fixture.originUrl, defaultBranch: 'main', workspacePath: path.join(cw.dir, 'both'), sourcePath: path.join(cw.dir, 'both-src'),
+    });
+    const bothText = await both.text();
+    assert.equal(both.status, 400, bothText);
+    assert.ok(JSON.parse(bothText).problems.includes('workspacePath cannot be combined with sourcePath'), bothText);
+
+    const res = await admin('POST', '/admin/api/repos', { id: 'default-ws', url: cw.fixture.originUrl, defaultBranch: 'main', workspacePath: null });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+    const detail = await (await admin('GET', '/admin/api/repos/default-ws')).json();
+    assert.equal(detail.workspace_path, null);
+    assert.equal(detail.workspace_dir, path.join(cw.workspaces, 'default-ws'));
+    assert.equal(detail.in_place, false);
+  });
+
+  test('gap 001 (AC5): a parent of an existing custom path is refused with 409 naming the project', async () => {
+    const parent = path.join(cw.dir, 'custom');
+    const res = await admin('POST', '/admin/api/repos', { id: 'custom-parent', url: cw.fixture.originUrl, defaultBranch: 'main', workspacePath: parent });
+    const text = await res.text();
+    assert.equal(res.status, 409, text);
+    assert.match(JSON.parse(text).error, /overlaps project "custom-app"/);
+  });
+});

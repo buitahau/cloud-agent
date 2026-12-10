@@ -33,6 +33,11 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {boolean}     trustProxy           TRUST_PROXY (default false): trust X-Forwarded-For/-Proto/-Host from a
  *                                              loopback/private-network proxy (audit ip, admin CSRF origin check)
  * @property {string[]}    existingSourceRoots  EXISTING_SOURCE_ROOTS (comma-separated absolute dirs, default none = feature off); realpaths, deduped
+ * @property {[string, string][]} protectedPaths   [label, absolute path] a custom workspace path must not equal, contain or
+ *                                              sit inside: the service's own folders (also refused for EXISTING_SOURCE_ROOTS
+ *                                              entries) and CLAUDE_CONFIG_DIR when set
+ * @property {string}      homeDir              HOME of the service user
+ * @property {[string, string][]} homeDenied       [label, absolute path] a custom workspace path must not be or be inside
  * @property {string}      sshKeysDir           SSH_KEYS_DIR (default "/run/ssh-keys", ~-expanded): ssh keys must live inside it
  * @property {string}      claudeBin            CLAUDE_BIN (default "claude")
  * @property {string}      claudePermissionMode CLAUDE_PERMISSION_MODE (default "bypassPermissions"), one of PERMISSION_MODES
@@ -181,16 +186,26 @@ export function loadConfig(env, opts = {}) {
   const trustProxy = bool('TRUST_PROXY', false);
   const sshKeysDir = path.resolve(cwd, expandHome(get('SSH_KEYS_DIR') ?? '/run/ssh-keys'));
 
+  /** @type {[string, string][]} */
+  const protectedPaths = [
+    ['the service directory', SERVICE_DIR],
+    ['the working directory', path.resolve(cwd)],
+    ['the database directory (DB_FILE)', path.dirname(dbFile)],
+    ['WORKSPACE_ROOT', workspaceRoot],
+    ['SSH_KEYS_DIR', sshKeysDir],
+  ];
+  if (jobsFile !== null) protectedPaths.push(['the jobs file directory (JOBS_FILE)', path.dirname(jobsFile)]);
+  const homeDir = path.resolve(get('HOME') ?? os.homedir());
+  /** @type {[string, string][]} */
+  const homeDenied = ['.claude', '.ssh', '.config'].map((d) => [`$HOME/${d}`, path.join(homeDir, d)]);
+
   const existingSourceRoots = parseExistingSourceRoots(get('EXISTING_SOURCE_ROOTS'), problems, {
-    protectedPaths: [
-      ['the service directory', SERVICE_DIR],
-      ['the working directory', path.resolve(cwd)],
-      ['the database directory (DB_FILE)', path.dirname(dbFile)],
-      ['WORKSPACE_ROOT', workspaceRoot],
-      ['SSH_KEYS_DIR', sshKeysDir],
-      ['the home directory', path.resolve(get('HOME') ?? os.homedir())],
-    ],
+    protectedPaths: [...protectedPaths, ['the home directory', homeDir]],
   });
+  // Added after the roots check, so it only binds custom workspace paths. Parents are refused too: the git clean of
+  // a job there would delete the claude login.
+  const claudeConfigDir = get('CLAUDE_CONFIG_DIR');
+  if (claudeConfigDir !== null) protectedPaths.push(['CLAUDE_CONFIG_DIR', path.resolve(cwd, claudeConfigDir)]);
 
   const masterKey = get('MASTER_KEY');
   if (masterKey === null) {
@@ -211,6 +226,9 @@ export function loadConfig(env, opts = {}) {
     trustProxy,
     existingSourceRoots,
     sshKeysDir,
+    protectedPaths,
+    homeDir,
+    homeDenied,
     claudeBin: get('CLAUDE_BIN') ?? 'claude',
     claudePermissionMode,
     claudeMaxTurns,

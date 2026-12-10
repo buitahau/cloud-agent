@@ -411,6 +411,43 @@ async function withAdmin(fn, { publicDir = ADMIN_FIXTURE } = {}) {
   }
 }
 
+test('admin API: workspacePath on create -> 201 and shown by GET; $HOME -> 400 with problems (custom-workspace-path 001)', async () => {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'route-ws-')));
+  const db = openDb(':memory:');
+  migrate(db);
+  const homeDir = path.join(base, 'home');
+  fs.mkdirSync(homeDir);
+  const workspaceRoot = path.join(base, 'ws');
+  const registry = createRepoRegistry({
+    repoStore: createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) }),
+    workspaceRoot, gitTimeoutMs: 1000, protectedPaths: [['WORKSPACE_ROOT', workspaceRoot]], homeDir, homeDenied: [], log: silent,
+  });
+  const store = createJobStore();
+  const worker = { enqueue() {}, poke() {}, stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0 };
+  const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, logger: silent, publicDir: ADMIN_FIXTURE });
+  const server = await startServer(createApp({ config: { apiKey: KEY }, store, worker, repos: registry, logger: silent, adminRouter }), 0, '127.0.0.1');
+  const url = `http://127.0.0.1:${server.address().port}/admin/api/repos`;
+  const headers = { ...AUTH, 'x-admin-request': '1', 'content-type': 'application/json' };
+  const create = (id, workspacePath) => fetch(url, {
+    method: 'POST', headers, body: JSON.stringify({ id, url: 'https://github.com/o/r.git', token: 'ghp_routetoken1234', workspacePath }),
+  });
+  try {
+    const target = path.join(base, 'app');
+    assert.equal((await create('web', target)).status, 201);
+    const shown = await (await fetch(`${url}/web`, { headers })).json();
+    assert.deepEqual([shown.workspace_path, shown.workspace_dir], [target, target]);
+    const refused = await create('two', homeDir);
+    assert.equal(refused.status, 400);
+    assert.deepEqual((await refused.json()).problems, ['workspacePath must not be $HOME or one of its parents']);
+    assert.equal((await fetch(`${url}/two`, { headers })).status, 404);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    closeDb(db);
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
 test('admin: not mounted without adminRouter (ADMIN_PASSWORD unset) -> 404', async () => {
   await withServer(async ({ base }) => {
     for (const p of ['/admin/', '/admin/api/summary']) {

@@ -46,8 +46,9 @@ export class RepoMutationError extends Error {
  * @property {'dev'|'deploy'} projectType
  * @property {string|null} description
  * @property {string|null} statusFile
+ * @property {string|null} workspacePath  custom clone folder of a clone project; null = <workspaceRoot>/<id>
  * @property {boolean}     enabled
- * @property {string}      workspaceDir   ABSOLUTE: <workspaceRoot>/<id>, or the folder's realpath for in-place projects
+ * @property {string}      workspaceDir   ABSOLUTE: workspacePath, else <workspaceRoot>/<id>; the folder's realpath for in-place projects
  */
 
 /**
@@ -70,6 +71,7 @@ export class RepoMutationError extends Error {
  * @property {string|null} description
  * @property {string|null} status_file
  * @property {string|null} source_path
+ * @property {string|null} workspace_path  custom clone folder; null = default workspace or in-place
  * @property {boolean} in_place
  * @property {string} workspace_dir
  * @property {boolean} cloned
@@ -90,9 +92,11 @@ export class RepoMutationError extends Error {
  *           hasOpenRequest?: (id: string) => number|null,
  *           workspaceRoot: string, gitTimeoutMs: number, secretEnvNames?: string[], gitSyncFactory?: typeof createGitSync, noSyncFactory?: typeof createNoSync,
  *           allowLocal?: boolean, sshKeysDir?: string|null, existingSourceRoots?: string[],
+ *           protectedPaths?: [string, string][], homeDir?: string, homeDenied?: [string, string][],
  *           readGitInfo?: typeof defaultReadGitInfo, now?: () => number,
  *           log?: { info: (m: string) => void, error: (m: string) => void } }} opts
  *   Read-only callers (tests) may pass a repoStore with only list/getToken/tokenInfo.
+ *   protectedPaths, homeDir and homeDenied come from the config; without all three, `workspacePath` is a 400.
  *   hasOpenRequest returns the id of the project's open input request (blocking or advisory), or null.
  */
 export function createRepoRegistry(opts) {
@@ -103,7 +107,11 @@ export function createRepoRegistry(opts) {
   const log = opts.log ?? { info: (m) => console.log(m), error: (m) => console.error(m) };
   let workspaceReal = opts.workspaceRoot;
   try { workspaceReal = fs.realpathSync(opts.workspaceRoot); } catch { /* not created yet: compare the typed path */ }
+  // Custom workspace paths (feature custom-workspace-path F3). No partial or default rules: a registry built without
+  // all three lists of the config refuses every workspacePath.
+  const { protectedPaths, homeDir, homeDenied } = opts;
   const rules = {
+    pathRules: protectedPaths && homeDir && homeDenied ? { protectedPaths, homeDir, homeDenied } : null,
     allowLocal: opts.allowLocal ?? false,
     sshKeysDir: opts.sshKeysDir ?? null,
     existingRoots: opts.existingSourceRoots ?? [],
@@ -164,7 +172,7 @@ export function createRepoRegistry(opts) {
 
   /** @param {import('./repoStore.js').RepoRecord} rec @returns {RepoEntry} */
   function buildEntry(rec) {
-    const workspaceDir = rec.sourcePath ?? path.join(opts.workspaceRoot, rec.id);
+    const workspaceDir = rec.sourcePath ?? rec.workspacePath ?? path.join(opts.workspaceRoot, rec.id);
     /** @type {RepoConfig} */
     const config = Object.freeze({
       id: rec.id,
@@ -173,6 +181,7 @@ export function createRepoRegistry(opts) {
       defaultBranch: rec.defaultBranch,
       sshKeyPath: rec.sshKeyPath ?? null,
       sourcePath: rec.sourcePath ?? null,
+      workspacePath: rec.workspacePath ?? null,
       projectType: rec.projectType ?? 'dev',
       description: rec.description ?? null,
       statusFile: rec.statusFile ?? null,
@@ -204,7 +213,7 @@ export function createRepoRegistry(opts) {
   for (const rec of repoStore.list()) entries.set(rec.id, buildEntry(rec));
 
   const META_FIELDS = /** @type {const} */ (['projectType', 'description', 'statusFile']);
-  const CREATE_FIELDS = new Set(['id', 'url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'token', ...META_FIELDS]);
+  const CREATE_FIELDS = new Set(['id', 'url', 'sourcePath', 'workspacePath', 'defaultBranch', 'sshKeyPath', 'token', ...META_FIELDS]);
   const UPDATE_FIELDS = new Set(['url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'enabled', 'token', ...META_FIELDS]);
   /** Metadata of a patched repo: the patch value where given, else the current one. @param {Record<string, any>} p @param {RepoConfig} cur */
   const patchedMeta = (p, cur) => Object.fromEntries(META_FIELDS.map((k) => [k, k in p ? p[k] : cur[k]]));
@@ -283,13 +292,18 @@ export function createRepoRegistry(opts) {
       log.error(`[repos] could not delete workspace ${dir}: ${err?.message ?? err}`);
     }
   };
-  /** 409 when sourcePath equals/contains/is inside another in-place project's folder. @param {string} sourcePath @param {string} [exceptId] */
-  const assertNoOverlap = (sourcePath, exceptId) => {
+  /** @param {string} field @param {string} id @param {string} other */
+  const overlap = (field, id, other) => new RepoMutationError(409, `${field} overlaps project "${id}" (${other})`);
+  /**
+   * 409 when `folder` equals, contains or is inside another project's custom workspace or in-place folder.
+   * @param {'sourcePath'|'workspacePath'} field  the input field that named the folder
+   * @param {string} folder @param {string} [exceptId]
+   */
+  const assertNoOverlap = (field, folder, exceptId) => {
     for (const other of entries.values()) {
-      const o = other.config.sourcePath;
-      if (o && other.config.id !== exceptId && (isSameOrInside(sourcePath, o) || isSameOrInside(o, sourcePath))) {
-        throw new RepoMutationError(409, `sourcePath overlaps project "${other.config.id}" (${o})`);
-      }
+      if (other.config.id === exceptId) continue;
+      const o = other.config.workspacePath ?? other.config.sourcePath;
+      if (o && (isSameOrInside(folder, o) || isSameOrInside(o, folder))) throw overlap(field, other.config.id, o);
     }
   };
   const MODE_MSG = 'mode cannot be changed; delete and recreate the project';
@@ -310,7 +324,7 @@ export function createRepoRegistry(opts) {
     const next = v.repo;
     const pathChanged = next.sourcePath !== cur.sourcePath;
     if (pathChanged) {
-      assertNoOverlap(next.sourcePath, cur.id);
+      assertNoOverlap('sourcePath', next.sourcePath, cur.id);
       assertNoOpenRequest(cur.id);
       const a = activity(cur.id);
       if (a.queued || a.running) {
@@ -376,7 +390,7 @@ export function createRepoRegistry(opts) {
     /**
      * Add a repo (https needs a token). Does not wipe a leftover <workspaceRoot>/<id> dir: gitSync refuses a
      * clone of another remote with an actionable message.
-     * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, token?, sourcePath?, projectType?, description?, statusFile? }
+     * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, token?, sourcePath?, workspacePath?, projectType?, description?, statusFile? }
      * @param {MutationContext} ctx
      * @returns {RepoConfig}
      * @throws {RepoMutationError}
@@ -388,9 +402,8 @@ export function createRepoRegistry(opts) {
       if (!v.ok) throw invalid(v.problems);
       const repo = v.repo;
       if (entries.has(repo.id) || repoStore.get(repo.id)) throw new RepoMutationError(409, `repo "${repo.id}" already exists`);
-      if (repo.sourcePath) {
-        assertNoOverlap(repo.sourcePath);
-      }
+      if (repo.sourcePath) assertNoOverlap('sourcePath', repo.sourcePath);
+      if (repo.workspacePath) assertNoOverlap('workspacePath', repo.workspacePath);
       let token = null;
       if (repo.kind === 'https') {
         if (!given(body.token)) throw new RepoMutationError(400, 'https repos need a token');
@@ -401,12 +414,20 @@ export function createRepoRegistry(opts) {
       /** @type {Record<string, unknown>} */
       const details = { url: repo.url, kind: repo.kind, defaultBranch: repo.defaultBranch, sshKeyPath: repo.sshKeyPath };
       if (repo.sourcePath) details.source_path = repo.sourcePath;
+      if (repo.workspacePath) details.workspace_path = repo.workspacePath;
       for (const k of META_FIELDS) if (repo[k] != null) details[k] = repo[k];
-      repoStore.tx(() => {
-        repoStore.insertRepo(repo);
-        if (token !== null) details.token = tokenNote(repoStore.setToken(repo.id, token).hint);
-        audit(ctx, 'repo.create', repo.id, details);
-      });
+      try {
+        repoStore.tx(() => {
+          repoStore.insertRepo(repo);
+          if (token !== null) details.token = tokenNote(repoStore.setToken(repo.id, token).hint);
+          audit(ctx, 'repo.create', repo.id, details);
+        });
+      } catch (err) {
+        // The unique index decides when another writer stored the same folder after the overlap check above.
+        if (!/UNIQUE constraint failed: repos\.workspace_path/.test(String(err?.message))) throw err;
+        const owner = repoStore.list().find((r) => r.workspacePath === repo.workspacePath);
+        throw overlap('workspacePath', owner?.id ?? 'unknown', /** @type {string} */ (repo.workspacePath));
+      }
       const e = swap(repo.id);
       announce(ctx, 'repo.create', repo.id, details);
       return e.config;
@@ -615,6 +636,7 @@ export function createRepoRegistry(opts) {
         description: e.config.description,
         status_file: e.config.statusFile,
         source_path: e.config.sourcePath,
+        workspace_path: e.config.workspacePath,
         in_place: e.config.sourcePath != null,
         workspace_dir: e.workspaceDir,
         cloned: e.config.sourcePath == null && fs.existsSync(path.join(e.workspaceDir, '.git')),
