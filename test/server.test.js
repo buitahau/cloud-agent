@@ -598,13 +598,22 @@ async function withAdminDb(fn, { trustProxy = false, existingSourceRoots = [] } 
   const app = createApp({ config: { apiKey: KEY, trustProxy }, store, worker, repos: registry, logger: silent, adminRouter });
   const server = await startServer(app, 0, '127.0.0.1');
   try {
-    await fn({ base: `http://127.0.0.1:${server.address().port}`, store, registry, db, pokes: () => pokes });
+    await fn({ base: `http://127.0.0.1:${server.address().port}`, store, registry, db, workspaceRoot, pokes: () => pokes });
   } finally {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
     closeDb(db);
   }
 }
+
+test('admin: a clone repo reports the workspace folder the edit form shows (default workspace 002 AC1)', async () => {
+  await withAdminDb(async ({ base, workspaceRoot }) => {
+    assert.equal((await send(base, 'POST', '/admin/api/repos', LOCAL)).status, 201);
+    const repo = await (await get(base, '/admin/api/repos/loc', AUTH)).json();
+    assert.equal(repo.in_place, false);
+    assert.equal(repo.workspace_dir, path.join(workspaceRoot, 'loc'));
+  });
+});
 
 test('admin write: Basic auth before CSRF -> 401 with WWW-Authenticate', async () => {
   await withAdminDb(async ({ base }) => {

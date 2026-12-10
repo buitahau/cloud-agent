@@ -7,7 +7,7 @@ import { stripTypeScriptTypes } from 'node:module';
 import { validateRepoInput } from '../src/lib/repoValidate.js';
 
 const source = fs.readFileSync(new URL('../web/src/lib/repoRules.ts', import.meta.url), 'utf8');
-const { descriptionProblem, statusFileProblem, metaChanges, defaultWorkspacePath } = await import(
+const { descriptionProblem, statusFileProblem, metaChanges, defaultWorkspacePath, inPlacePatch } = await import(
   `data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(source))}`
 );
 const serverOk = (extra) => validateRepoInput({ id: 'web', url: 'https://h/o/r', ...extra }).ok;
@@ -46,4 +46,20 @@ test('defaultWorkspacePath shows the folder a new repo is cloned to (default wor
 test('defaultWorkspacePath trims the id and shows invalid characters as typed (default workspace 001 AC2)', () => {
   assert.equal(defaultWorkspacePath('/srv/ws', '  web  '), '/srv/ws/web');
   assert.equal(defaultWorkspacePath('/srv/ws', 'My_Repo'), '/srv/ws/My_Repo');
+});
+
+const IN_PLACE = { source_path: '/srv/a', project_type: 'dev', description: 'd', status_file: 's.md' };
+const SAME = { sourcePath: '/srv/a', projectType: 'dev', description: 'd', statusFile: 's.md' };
+
+test('inPlacePatch sends sourcePath only when the trimmed path changed (default workspace 002 AC3)', () => {
+  assert.deepEqual(inPlacePatch(IN_PLACE, { ...SAME, sourcePath: '/srv/b' }), { sourcePath: '/srv/b' });
+  assert.deepEqual(inPlacePatch(IN_PLACE, { ...SAME, sourcePath: '  /srv/b ' }), { sourcePath: '/srv/b' });
+  assert.deepEqual(inPlacePatch(IN_PLACE, SAME), {});
+  assert.deepEqual(inPlacePatch(IN_PLACE, { ...SAME, sourcePath: ' /srv/a ' }), {});
+});
+
+test('inPlacePatch adds only the changed metadata (default workspace 002 AC3)', () => {
+  assert.deepEqual(inPlacePatch(IN_PLACE, { ...SAME, description: 'new' }), { description: 'new' });
+  assert.deepEqual(inPlacePatch(IN_PLACE, { ...SAME, sourcePath: '/srv/b', projectType: 'deploy' }),
+    { projectType: 'deploy', sourcePath: '/srv/b' });
 });

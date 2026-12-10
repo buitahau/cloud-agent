@@ -1,6 +1,6 @@
 // Client-side mirror of src/lib/validate.js (validateRepoUrl, isValidRepoId), the project metadata rules of
 // src/lib/repoValidate.js and the token rule in src/repoRegistry.js update(). Hints only: the server re-validates everything.
-import type { ProjectMeta, ProjectType, RepoKind, RepoStatus } from '../api/types';
+import type { ProjectMeta, ProjectType, RepoKind, RepoPatch, RepoStatus } from '../api/types';
 
 export const REPO_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 export const RESERVED_REPO_IDS = ['admin', 'health', 'repos', 'run-agent'];
@@ -102,4 +102,15 @@ export function metaChanges(v: MetaValues, cur?: Pick<RepoStatus, 'project_type'
   if (description !== (cur?.description ?? '')) out.description = description;
   if (statusFile !== (cur?.status_file ?? '')) out.statusFile = statusFile;
   return out;
+}
+
+/** The PATCH body of the in-place edit form: changed metadata, plus `sourcePath` only when the trimmed path differs. */
+export function inPlacePatch(
+  repo: Pick<RepoStatus, 'source_path' | 'project_type' | 'description' | 'status_file'>,
+  values: MetaValues & { sourcePath?: string },
+): RepoPatch {
+  const patch: RepoPatch = metaChanges(values, repo);
+  const next = (values.sourcePath ?? '').trim();
+  if (next !== (repo.source_path ?? '')) patch.sourcePath = next;
+  return patch;
 }

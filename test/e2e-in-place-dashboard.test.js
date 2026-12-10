@@ -42,6 +42,7 @@ const BASIC = `Basic ${Buffer.from(`${ADMIN_USER}:${ADMIN_PASS}`).toString('base
 const IN_PLACE_LABEL = 'Use default workspace';
 const IN_PLACE_TOOLTIP = 'Set EXISTING_SOURCE_ROOTS on the server to use another folder';
 const PATH_LABEL = 'Source folder on the server';
+const SOURCE_FIXED_TOOLTIP = "The source location can't be changed after the repo is added. Delete and add the repo again to switch.";
 const EDITABLE_PATH = `!!document.querySelector('#sourcePath:not([disabled])')`;
 
 let tmp = '';
@@ -270,6 +271,22 @@ async function repoGitInfo(page) {
   }, { timeout: 30000, what: 'in-place git info on the repo page' });
 }
 
+/** Hovers the "Use default workspace" checkbox until the tooltip text is on the page (auto-wait, no fixed sleep). */
+async function expectHoverTooltip(page, text) {
+  await until(async () => {
+    await hoverCheckbox(page, IN_PLACE_LABEL);
+    return (await bodyText(page)).includes(text);
+  }, { what: `tooltip "${text}"` });
+}
+
+/** Opens the repo page of `id` on `origin` and its Edit dialog, and waits for the source folder box. */
+async function openEditDialog(page, origin, id) {
+  await page.goto(`${origin}/admin/repos/${id}`);
+  await clickButton(page, 'Edit');
+  await waitText(page, `Edit ${id}`);
+  await until(() => hasLabel(page, PATH_LABEL), { what: 'source folder box in the edit dialog' });
+}
+
 /** Wraps a test body: on failure, saves a screenshot and adds its path to the error. */
 function withShot(name, fn) {
   return async () => {
@@ -439,6 +456,7 @@ describe('in-place dashboard in headless Chrome (existing-source-folder 007)', {
       await until(() => hasLabel(page, PATH_LABEL), { what: 'path field in the edit dialog' });
       const state = await checkboxState(page, IN_PLACE_LABEL);
       assert.deepEqual(state, { checked: false, disabled: true }, 'checkbox must be unticked (in-place) and read-only');
+      await expectHoverTooltip(page, SOURCE_FIXED_TOOLTIP); // task 002 / F9: the edit form always explains the read-only checkbox
       assert.equal(await hasLabel(page, 'Access token'), false, 'token section must be hidden');
       assert.equal(await fieldValue(page, PATH_LABEL), projects.edit);
       await fill(page, PATH_LABEL, projects.other);
@@ -600,5 +618,96 @@ describe('in-place dashboard in headless Chrome (existing-source-folder 007)', {
       } finally {
         fx.cleanup();
       }
+    }));
+
+  // ---- default-workspace-option (task 002): the edit forms show the same checkbox, fixed by the repo's mode ----
+
+  test('E2E-6 / AC1, AC4: editing a clone repo shows the ticked read-only checkbox with its tooltip and the workspace folder; a new description saves and the clone stays a clone',
+    { timeout: 120000 }, withShot('E2E-6', async () => {
+      const id = 'dw-edit-clone';
+      const fx = createGitFixture();
+      try {
+        const wsRoot = (await api(base, 'GET', '/admin/api/summary')).body.workspace_root;
+        const created = await api(base, 'POST', '/admin/api/repos', { id, url: fx.originUrl, defaultBranch: 'main' });
+        assert.ok(created.status === 200 || created.status === 201, `create failed: ${created.status} ${JSON.stringify(created.body)}`);
+        const before = (await api(base, 'GET', `/admin/api/repos/${id}`)).body;
+        assert.equal(before.in_place, false);
+        assert.equal(before.workspace_dir, `${wsRoot}/${id}`);
+        await openEditDialog(page, base, id);
+        assert.deepEqual(await checkboxState(page, IN_PLACE_LABEL), { checked: true, disabled: true }, 'checkbox must be ticked and read-only');
+        assert.deepEqual(await previewBox(page), { value: `${wsRoot}/${id}`, disabled: true }, 'box must show the workspace folder, disabled');
+        await expectHoverTooltip(page, SOURCE_FIXED_TOOLTIP);
+        assert.equal((await bodyText(page)).includes(IN_PLACE_TOOLTIP), false, 'the no-roots tooltip must not appear on the edit form');
+        assert.equal(await hasLabel(page, 'Git URL'), true, 'URL field stays on a clone edit');
+        assert.equal(await hasLabel(page, 'Default branch'), true, 'branch field stays on a clone edit');
+        await fill(page, 'Description', 'E2E-6 new description');
+        await clickButton(page, 'Save changes');
+        const saved = await until(async () => {
+          const r = await api(base, 'GET', `/admin/api/repos/${id}`);
+          return r.body.description === 'E2E-6 new description' ? r.body : null;
+        }, { what: 'the new description to be saved' });
+        assert.equal(saved.in_place, false, 'the repo must stay a clone');
+        assert.equal(saved.workspace_dir, before.workspace_dir, 'the clone folder must not change');
+        assert.equal(saved.url_display, before.url_display, 'the URL must not change');
+      } finally {
+        fx.cleanup();
+      }
+    }));
+
+  test('AC4 (gap, not in the E2E scenarios): on a server without roots the clone edit form shows the read-only tooltip and never the no-roots tooltip',
+    { timeout: 120000 }, withShot('AC4-gap-edit-no-roots', async () => {
+      const id = 'dw-edit-noroot';
+      const fx = createGitFixture();
+      try {
+        const created = await api(noRootBase, 'POST', '/admin/api/repos', { id, url: fx.originUrl, defaultBranch: 'main' });
+        assert.ok(created.status === 200 || created.status === 201, `create failed: ${created.status} ${JSON.stringify(created.body)}`);
+        await openEditDialog(page, noRootBase, id);
+        assert.deepEqual(await checkboxState(page, IN_PLACE_LABEL), { checked: true, disabled: true });
+        await expectHoverTooltip(page, SOURCE_FIXED_TOOLTIP);
+        assert.equal((await bodyText(page)).includes(IN_PLACE_TOOLTIP), false, 'the no-roots tooltip must not appear on the edit form');
+      } finally {
+        fx.cleanup();
+      }
+    }));
+
+  test('E2E-7 / AC2, AC3, AC4: editing an in-place repo keeps the checkbox unticked and read-only with its tooltip; a changed path saves and shows on the repo page',
+    { timeout: 120000 }, withShot('E2E-7', async () => {
+      const id = 'ip-edit-7';
+      const folder = makeProject('proj-e7');
+      const newFolder = makeProject('proj-e7-new');
+      const created = await api(base, 'POST', '/admin/api/repos', { id, sourcePath: folder });
+      assert.ok(created.status === 200 || created.status === 201, `create failed: ${created.status} ${JSON.stringify(created.body)}`);
+      await openEditDialog(page, base, id);
+      assert.deepEqual(await checkboxState(page, IN_PLACE_LABEL), { checked: false, disabled: true }, 'checkbox must be unticked and read-only');
+      await expectHoverTooltip(page, SOURCE_FIXED_TOOLTIP);
+      assert.equal(await fieldValue(page, PATH_LABEL), folder, 'the box shows the stored source_path');
+      await fill(page, PATH_LABEL, newFolder);
+      await clickButton(page, 'Save changes');
+      const saved = await until(async () => {
+        const r = await api(base, 'GET', `/admin/api/repos/${id}`);
+        return r.body.source_path === newFolder ? r.body : null;
+      }, { what: 'the new source folder to be saved' });
+      assert.equal(saved.in_place, true);
+      await page.goto(`${base}/admin/repos/${id}`);
+      await waitText(page, `In-place: ${newFolder}`);
+    }));
+
+  test('E2E-8 / AC3: changing an in-place repo path to one outside the allowed roots shows the server problem on the box and keeps the stored path',
+    { timeout: 120000 }, withShot('E2E-8', async () => {
+      const id = 'ip-edit-8';
+      const folder = makeProject('proj-e8');
+      const created = await api(base, 'POST', '/admin/api/repos', { id, sourcePath: folder });
+      assert.ok(created.status === 200 || created.status === 201, `create failed: ${created.status} ${JSON.stringify(created.body)}`);
+      await openEditDialog(page, base, id);
+      // Absolute, so the client rule passes; outside EXISTING_SOURCE_ROOTS, so the server answers 400 with problems.
+      await fill(page, PATH_LABEL, '/etc');
+      await clickButton(page, 'Save changes');
+      const msg = await until(async () => {
+        const e = await fieldError(page, PATH_LABEL);
+        return /outside/i.test(e) ? e : null;
+      }, { what: 'server problem shown on the path field' });
+      assert.match(msg, /outside/i);
+      const stored = (await api(base, 'GET', `/admin/api/repos/${id}`)).body;
+      assert.equal(stored.source_path, folder, 'the stored path must be unchanged');
     }));
 });
