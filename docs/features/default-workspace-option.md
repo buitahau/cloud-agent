@@ -9,6 +9,8 @@
 ## Summary
 The add/edit repo form gets a "Use default workspace" checkbox, ticked by default, and a "Source folder on the server" text box that is always visible. While ticked, the box is disabled and shows where the repo will be cloned (`<WORKSPACE_ROOT>/<id>`); unticking it enables the box so the admin can type the path of an existing source folder, which makes the repo an in-place project. This replaces the current "Use an existing source folder on the server" checkbox with an inverted, more explicit control, so admins can see at a glance whether a repo lives in the default workspace or in another folder.
 
+> Follow-up (2026-12-11): user decisions 1 and 2 of 2026-12-10 (unticked means run in place; custom paths need `EXISTING_SOURCE_ROOTS`) are reversed by [custom-workspace-path](custom-workspace-path.md) (Todo): unticked will mean "clone into, or reuse a clone in, any custom folder". The Done records below are unchanged.
+
 **Priority:** Must (the whole feature is the MVP; 2 tasks). Depends only on the Done [existing-source-folder](existing-source-folder.md) feature; backend behaviour of both modes is unchanged.
 
 ## User stories

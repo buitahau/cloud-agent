@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-07
 - **Feature:** [existing-source-folder](../features/existing-source-folder.md) (task 002)
+- **Follow-up (2026-12-11):** [custom-workspace-path](../features/custom-workspace-path.md) adds a separate additive column `workspace_path` for clone repos in a custom folder, following this decision; the decision here is unchanged.
 
 ## Context
 In-place projects run `claude` directly in an existing folder instead of a clone. The `repos` table needs a place to store that folder. Rebuilding `repos` (create new, copy, `DROP TABLE repos`) is unsafe: `openDb` sets `PRAGMA foreign_keys=ON`, the pragma cannot be changed inside the `BEGIN IMMEDIATE` transaction each migration runs in, and dropping `repos` would cascade-delete every `repo_secrets` row (the encrypted tokens).

@@ -1,6 +1,6 @@
 # Feature progress
 
-_Last updated: 2026-12-10_
+_Last updated: 2026-12-11_
 
 Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
@@ -14,8 +14,9 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | orchestrator-chat | Done | 8 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 | default-workspace-option | Done | 2 / 2 | | [spec](default-workspace-option.md) |
+| custom-workspace-path | Todo | 0 / 7 | | [spec](custom-workspace-path.md) |
 
-Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
+Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). custom-workspace-path (Must; reverses the 2026-12-10 "unticked = in place" decision: unticked clones into or reuses any custom folder): MVP 001–007: 001 → 002 and 007 (parallel) → 003 and 004 (parallel, after 002) → 005 → 006; release to `main` only after 006 and 007. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
 
 ## existing-source-folder
 
@@ -83,3 +84,15 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 |---|---|---|---|---|
 | 001 | [Create form: "Use default workspace" checkbox and source folder box](../tasks/default-workspace-option/001-create-form-default-workspace.md) | Done | `feat/default-workspace-option` | Adds `workspace_root` to the summary; shared `SourceLocation`; README; `ALLOW_LOCAL_REPOS` in the dashboard E2E; moves the in-place dashboard and project-metadata E2E suites to the new label |
 | 002 | [Edit forms: read-only "Use default workspace" and source folder box](../tasks/default-workspace-option/002-edit-form-read-only-mode.md) | Done | `feat/default-workspace-edit-form` | Depends on 001; `inPlacePatch` helper + tests; no API change. Developer items done (unit 606/606); review approved (cycle 1, 0 🔴 / 0 🟡); E2E 16/16 passed (in-place suite, incl. E2E-6..8 and 2 gap tests) |
+
+## custom-workspace-path
+
+| # | Task | Status | Assignee | Notes |
+|---|---|---|---|---|
+| 001 | [Store and validate a custom workspace path (create API)](../tasks/custom-workspace-path/001-store-and-validate-custom-path.md) | Todo | | Migration 6 (`workspace_path`); ADR-0004 (Proposed) |
+| 002 | [Check an existing folder's content when a custom path is set](../tasks/custom-workspace-path/002-check-existing-folder-content.md) | Todo | | Depends on 001; refuses an origin with embedded credentials (Q9); transport-mismatch hint (Q10) |
+| 003 | [Run jobs in a custom workspace path](../tasks/custom-workspace-path/003-run-jobs-in-custom-path.md) | Todo | | Depends on 001, 002; job-time guard and origin checks; real claude E2E |
+| 004 | [Delete, URL change and path change for custom-path repos](../tasks/custom-workspace-path/004-custom-path-lifecycle-rules.md) | Todo | | Depends on 001, 002 |
+| 005 | [Create form: unticked means "clone into this folder"](../tasks/custom-workspace-path/005-create-form-custom-path.md) | Todo | | Depends on 001–004, 007; README; moves existing dashboard E2E scenarios |
+| 006 | [Edit form and repo page for custom-path repos](../tasks/custom-workspace-path/006-edit-form-and-repo-page.md) | Todo | | Depends on 004, 005; Must (MVP) |
+| 007 | [Re-check stored custom paths at startup](../tasks/custom-workspace-path/007-startup-check-custom-paths.md) | Todo | | Depends on 001; Must (MVP), merge before 005; split out of 003 |

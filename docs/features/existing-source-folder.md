@@ -13,6 +13,8 @@ Today every project is cloned into `WORKSPACE_ROOT/<id>`, and every job runs `gi
 
 > Follow-up (2026-12-10): the form control described here (checkbox "Use an existing source folder on the server") was redesigned as an inverted "Use default workspace" checkbox by [default-workspace-option](default-workspace-option.md). The backend behaviour and the Done records of this feature are unchanged.
 
+> Follow-up (2026-12-11): [custom-workspace-path](custom-workspace-path.md) (Todo) lets the unticked option clone into any custom folder without `EXISTING_SOURCE_ROOTS`, and allows the normal destructive sync in that guarded folder outside `WORKSPACE_ROOT`. In-place projects of this feature are kept as a legacy mode. The Done records below are unchanged.
+
 ## User stories
 - As an admin, I want to tick "Use an existing source folder on the server" and type a path when I add a project, so that jobs run in that folder instead of a fresh clone.
 - As an admin, I want the service to refuse paths outside the configured roots or overlapping another project, so that a typo cannot expose credentials or let two projects edit one tree.
