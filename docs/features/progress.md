@@ -89,7 +89,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 
 | # | Task | Status | Assignee | Notes |
 |---|---|---|---|---|
-| 001 | [Store and validate a custom workspace path (create API)](../tasks/custom-workspace-path/001-store-and-validate-custom-path.md) | Todo | | Migration 6 (`workspace_path`); ADR-0004 (Proposed) |
+| 001 | [Store and validate a custom workspace path (create API)](../tasks/custom-workspace-path/001-store-and-validate-custom-path.md) | Todo | | Migration 6 (`workspace_path`); ADR-0004 (Accepted) |
 | 002 | [Check an existing folder's content when a custom path is set](../tasks/custom-workspace-path/002-check-existing-folder-content.md) | Todo | | Depends on 001; refuses an origin with embedded credentials (Q9); transport-mismatch hint (Q10) |
 | 003 | [Run jobs in a custom workspace path](../tasks/custom-workspace-path/003-run-jobs-in-custom-path.md) | Todo | | Depends on 001, 002; job-time guard and origin checks; real claude E2E |
 | 004 | [Delete, URL change and path change for custom-path repos](../tasks/custom-workspace-path/004-custom-path-lifecycle-rules.md) | Todo | | Depends on 001, 002 |

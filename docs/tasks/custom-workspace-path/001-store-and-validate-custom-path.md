@@ -7,7 +7,7 @@
 - **Branch / PR:** not started (suggested `feat/custom-workspace-path-api`)
 
 ## Description
-Add the `repos.workspace_path` column and let `POST /admin/api/repos` create a normal clone repo (URL, branch, token/ssh key) whose workspace is a custom absolute folder instead of `WORKSPACE_ROOT/<id>`. Validate the path with the deny-list of feature F3 and the overlap rule of F4, and expose it in the repo status. The folder's content (existing clone, other remote) is checked in task 002; jobs in the folder are task 003 and the startup re-check of stored paths is task 007. Also write ADR-0004 (`Proposed`). `validateWorkspacePath` takes an option to skip the existence and writability checks, so task 007 can reuse it at startup.
+Add the `repos.workspace_path` column and let `POST /admin/api/repos` create a normal clone repo (URL, branch, token/ssh key) whose workspace is a custom absolute folder instead of `WORKSPACE_ROOT/<id>`. Validate the path with the deny-list of feature F3 and the overlap rule of F4, and expose it in the repo status. The folder's content (existing clone, other remote) is checked in task 002; jobs in the folder are task 003 and the startup re-check of stored paths is task 007. Also write ADR-0004 (`Accepted`). `validateWorkspacePath` takes an option to skip the existence and writability checks, so task 007 can reuse it at startup.
 
 ## Acceptance criteria
 - [ ] AC1: Given a DB with repos and stored tokens, when migration 6 runs, then `repos.workspace_path` exists, all existing rows have `workspace_path = NULL`, the index `repos_workspace_path` (partial, `WHERE workspace_path IS NOT NULL`) exists, the schema version is 6, and every `repo_secrets` row is still present and decryptable.
@@ -26,7 +26,7 @@ Add the `repos.workspace_path` column and let `POST /admin/api/repos` create a n
 - `src/repoStore.js` `checkStoredRepos`: not changed here (startup re-check is task 007). Until 007 ships, a row with `workspacePath` goes through the normal clone checks only, which is safe because no release happens before the MVP (001–007) is merged.
 - `src/admin.js`: pass the new rules into the registry (`index.js` wiring).
 - `web/src/api/types.ts`: `RepoStatus.workspace_path: string | null` (type only; UI is task 005).
-- Write `docs/adr/0004-custom-workspace-paths.md` (`Proposed`): context (reversal of the 2026-12-10 decisions and of the "destructive commands only inside `WORKSPACE_ROOT`" rule), options (reuse `source_path` with a mode flag vs a new `workspace_path` column; full sync vs ff-only), decision per the feature's assumptions, consequences. Link it from the feature spec and add the ADR-0004 link to the existing follow-up line in ADR-0001.
+- Write `docs/adr/0004-custom-workspace-paths.md` (`Accepted`): context (reversal of the 2026-12-10 decisions and of the "destructive commands only inside `WORKSPACE_ROOT`" rule), options (reuse `source_path` with a mode flag vs a new `workspace_path` column; full sync vs ff-only), decision per the feature's answered open questions, consequences. Link it from the feature spec and add the ADR-0004 link to the existing follow-up line in ADR-0001.
 - Edge: two creates racing on the same path: the synchronous overlap check plus the unique index decide; a unique-index violation maps to 409, not 500.
 
 ## Unit tests
@@ -44,6 +44,6 @@ Add the `repos.workspace_path` column and let `POST /admin/api/repos` create a n
 - [ ] [developer] Unit tests written for every AC and passing (`npm test`)
 - [ ] [developer] Lint (N/A, none configured), type-check (`npm run test:web`) and build (`npm run build`) pass
 - [ ] [developer] Migration 6 appended (earlier entries unchanged) and applied on a copy of a populated DB in a test
-- [ ] [developer] `docs/adr/0004-custom-workspace-paths.md` written (`Proposed`), linked from the feature spec and from the follow-up line in ADR-0001
+- [ ] [developer] `docs/adr/0004-custom-workspace-paths.md` written (`Accepted`), linked from the feature spec and from the follow-up line in ADR-0001
 - [ ] [tester] Every E2E scenario automated in `test/e2e.test.js` ("custom workspace path" block) and passing against the real service (API-level; no browser flow in this task)
 - [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
