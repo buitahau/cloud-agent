@@ -11,6 +11,8 @@ Today every project is cloned into `WORKSPACE_ROOT/<id>`, and every job runs `gi
 
 **Priority:** Must (MVP). Can start in parallel with the agent-resume-needs-input CLI spike.
 
+> Follow-up (2026-12-10): the form control described here (checkbox "Use an existing source folder on the server") is being redesigned as an inverted "Use default workspace" checkbox by [default-workspace-option](default-workspace-option.md). The backend behaviour and the Done records of this feature are unchanged.
+
 ## User stories
 - As an admin, I want to tick "Use an existing source folder on the server" and type a path when I add a project, so that jobs run in that folder instead of a fresh clone.
 - As an admin, I want the service to refuse paths outside the configured roots or overlapping another project, so that a typo cannot expose credentials or let two projects edit one tree.

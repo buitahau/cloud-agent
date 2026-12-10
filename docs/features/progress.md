@@ -13,8 +13,9 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | project-status-digest | Done | 4 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Done | 8 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
+| default-workspace-option | Todo | 0 / 2 | | [spec](default-workspace-option.md) |
 
-Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
+Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) can start now: 001 then 002. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
 
 ## existing-source-folder
 
@@ -75,3 +76,10 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 003 | [Zalo adapter: inbound messages](../tasks/chat-channel-zalo/003-zalo-inbound.md) | Todo | | Depends on 001, 002 |
 | 004 | [Zalo adapter: outbound messages and notifications](../tasks/chat-channel-zalo/004-zalo-outbound.md) | Todo | | Depends on 003 |
 | 005 | [Dashboard: conversation selector for channel conversations](../tasks/chat-channel-zalo/005-dashboard-conversation-selector.md) | Todo | | Depends on 003, orchestrator-chat 002 |
+
+## default-workspace-option
+
+| # | Task | Status | Assignee | Notes |
+|---|---|---|---|---|
+| 001 | [Create form: "Use default workspace" checkbox and source folder box](../tasks/default-workspace-option/001-create-form-default-workspace.md) | Todo | | Adds `workspace_root` to the summary; shared `SourceLocation`; README; `ALLOW_LOCAL_REPOS` in the dashboard E2E; moves the in-place dashboard and project-metadata E2E suites to the new label |
+| 002 | [Edit forms: read-only "Use default workspace" and source folder box](../tasks/default-workspace-option/002-edit-form-read-only-mode.md) | Todo | | Depends on 001; `inPlacePatch` helper + tests; no API change |
