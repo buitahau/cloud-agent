@@ -4,7 +4,7 @@ import { useCreateRepo, useSummary, useUpdateRepo } from '../api/queries';
 import { ApiError } from '../api/client';
 import type { RepoCreate, RepoKind, RepoPatch, RepoStatus } from '../api/types';
 import {
-  defaultWorkspacePath, descriptionProblem, hasCredentials, httpsOrigin, isAbsPath, MAX_DESCRIPTION_LENGTH, MAX_TOKEN_LENGTH, metaChanges, REPO_ID_RE,
+  defaultWorkspacePath, descriptionProblem, hasCredentials, httpsOrigin, inPlacePatch, isAbsPath, MAX_DESCRIPTION_LENGTH, MAX_TOKEN_LENGTH, metaChanges, REPO_ID_RE,
   RESERVED_REPO_IDS, statusFileProblem, TOKEN_BAD, tokenHint, tokenRequirement, tokenWillDrop, urlKind, type MetaValues,
 } from '../lib/repoRules';
 import { ApiErrorAlert } from './QueryError';
@@ -51,6 +51,7 @@ function UrlField({ kind }: { kind: RepoKind | null }) {
 }
 
 export const IN_PLACE_TOOLTIP = 'Set EXISTING_SOURCE_ROOTS on the server to use another folder';
+const SOURCE_FIXED_TOOLTIP = "The source location can't be changed after the repo is added. Delete and add the repo again to switch.";
 const DEFAULT_WS_LABEL = 'Use default workspace';
 const PATH_LABEL = 'Source folder on the server';
 
@@ -268,9 +269,7 @@ function InPlaceEditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => 
   const roots = summary.data?.existing_source_roots ?? [];
 
   const submit = (v: Values) => {
-    const next = (v.sourcePath ?? '').trim();
-    const patch: RepoPatch = metaChanges(v, r);
-    if (next !== (r.source_path ?? '')) patch.sourcePath = next;
+    const patch = inPlacePatch(r, v);
     if (!Object.keys(patch).length) { message.info('No changes to save'); onDone(); return; }
     update.mutate(patch, { onSuccess: () => { form.resetFields(); message.success(`Saved ${r.id}`); onDone(); } });
   };
@@ -283,10 +282,8 @@ function InPlaceEditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => 
       initialValues={{ useDefaultWorkspace: false, sourcePath: r.source_path ?? '', ...metaInitial(r) }}
       disabled={update.isPending} onValuesChange={() => { if (err) update.reset(); }} onFinish={submit}>
       {err && !pathProblems && <ApiErrorAlert error={err} />}
-      <Form.Item name="useDefaultWorkspace" valuePropName="checked" style={{ marginBottom: 12 }}>
-        <Checkbox disabled>{DEFAULT_WS_LABEL}</Checkbox>
-      </Form.Item>
-      <SourcePathField roots={roots} serverError={pathProblems ? problemsOf(err) : []} />
+      <SourceLocation useDefault={false} readOnly defaultPath={r.workspace_dir} roots={roots}
+        serverError={pathProblems ? problemsOf(err) : []} disabledReason={SOURCE_FIXED_TOOLTIP} />
       <InPlaceWarning mode={summary.data?.claude_permission_mode} />
       <MetaFields />
       <FormActions pending={update.isPending} okText="Save changes" onCancel={onDone} />
@@ -333,9 +330,10 @@ function EditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void })
 
   return (
     <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
-      initialValues={{ url: r.url_display, defaultBranch: r.default_branch, sshKeyPath: r.auth.ssh_key_path ?? '', ...metaInitial(r) }}
+      initialValues={{ useDefaultWorkspace: true, url: r.url_display, defaultBranch: r.default_branch, sshKeyPath: r.auth.ssh_key_path ?? '', ...metaInitial(r) }}
       disabled={update.isPending} onValuesChange={() => { if (update.error) update.reset(); }} onFinish={submit}>
       <ApiErrorAlert error={update.error} />
+      <SourceLocation useDefault readOnly defaultPath={r.workspace_dir} roots={[]} serverError={[]} disabledReason={SOURCE_FIXED_TOOLTIP} />
       <UrlField kind={kind} />
       {urlChanged && (
         <Alert type="warning" showIcon style={{ marginBottom: 16 }} title="Changing the URL"

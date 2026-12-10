@@ -13,9 +13,9 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | project-status-digest | Done | 4 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Done | 8 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
-| default-workspace-option | In progress | 1 / 2 | | [spec](default-workspace-option.md) |
+| default-workspace-option | Done | 2 / 2 | | [spec](default-workspace-option.md) |
 
-Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) can start now: 001 then 002. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
+Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
 
 ## existing-source-folder
 
@@ -82,4 +82,4 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | # | Task | Status | Assignee | Notes |
 |---|---|---|---|---|
 | 001 | [Create form: "Use default workspace" checkbox and source folder box](../tasks/default-workspace-option/001-create-form-default-workspace.md) | Done | `feat/default-workspace-option` | Adds `workspace_root` to the summary; shared `SourceLocation`; README; `ALLOW_LOCAL_REPOS` in the dashboard E2E; moves the in-place dashboard and project-metadata E2E suites to the new label |
-| 002 | [Edit forms: read-only "Use default workspace" and source folder box](../tasks/default-workspace-option/002-edit-form-read-only-mode.md) | Todo | | Depends on 001; `inPlacePatch` helper + tests; no API change |
+| 002 | [Edit forms: read-only "Use default workspace" and source folder box](../tasks/default-workspace-option/002-edit-form-read-only-mode.md) | Done | `feat/default-workspace-edit-form` | Depends on 001; `inPlacePatch` helper + tests; no API change. Developer items done (unit 606/606); review approved (cycle 1, 0 🔴 / 0 🟡); E2E 16/16 passed (in-place suite, incl. E2E-6..8 and 2 gap tests) |

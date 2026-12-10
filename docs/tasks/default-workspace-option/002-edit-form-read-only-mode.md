@@ -1,7 +1,7 @@
 # 002. Edit forms: read-only "Use default workspace" and source folder box
 
 - **Feature:** [default-workspace-option](../../features/default-workspace-option.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 001 (`SourceLocation`, `ALLOW_LOCAL_REPOS` E2E setup)
 - **Branch / PR:** `feat/default-workspace-edit-form`
@@ -10,10 +10,10 @@
 Show the same "Use default workspace" checkbox and "Source folder on the server" box in both edit forms, with the mode fixed: clone repos show it ticked with their workspace folder (disabled), in-place repos show it unticked with their editable `source_path`. Covers feature AC8 and AC9. Frontend only; the `PATCH /admin/api/repos/:id` payloads are unchanged.
 
 ## Acceptance criteria
-- [ ] AC1 (feature AC8): Clone repo edit form: the checkbox is ticked and read-only, directly above a disabled "Source folder on the server" box showing the repo's `workspace_dir`; the box is not sent in the patch; URL, branch, ssh-key, token and metadata fields behave exactly as before.
-- [ ] AC2 (feature AC9): In-place repo edit form: the checkbox is unticked and read-only; the box shows `source_path` and is editable with the existing rules; the in-place warning is shown; no URL/branch/token fields.
-- [ ] AC3 (feature AC9): In-place edit: saving a changed valid path sends only `sourcePath` (plus changed metadata); an unchanged path is not sent; a 400 shows `problems` on the box; a 409 (job queued or running, or an open request) shows the server message in the alert.
-- [ ] AC4 (feature AC8, AC9): In both edit forms, hovering the read-only checkbox shows "The source location can't be changed after the repo is added. Delete and add the repo again to switch." This tooltip is always shown on the edit forms, whether or not `EXISTING_SOURCE_ROOTS` is configured; the no-roots tooltip never appears there.
+- [x] AC1 (feature AC8): Clone repo edit form: the checkbox is ticked and read-only, directly above a disabled "Source folder on the server" box showing the repo's `workspace_dir`; the box is not sent in the patch; URL, branch, ssh-key, token and metadata fields behave exactly as before.
+- [x] AC2 (feature AC9): In-place repo edit form: the checkbox is unticked and read-only; the box shows `source_path` and is editable with the existing rules; the in-place warning is shown; no URL/branch/token fields.
+- [x] AC3 (feature AC9): In-place edit: saving a changed valid path sends only `sourcePath` (plus changed metadata); an unchanged path is not sent; a 400 shows `problems` on the box; a 409 (job queued or running, or an open request) shows the server message in the alert.
+- [x] AC4 (feature AC8, AC9): In both edit forms, hovering the read-only checkbox shows "The source location can't be changed after the repo is added. Delete and add the repo again to switch." This tooltip is always shown on the edit forms, whether or not `EXISTING_SOURCE_ROOTS` is configured; the no-roots tooltip never appears there.
 
 ## Implementation notes
 - `web/src/components/RepoForm.tsx`: reuse `SourceLocation` from task 001 in `EditForm` and `InPlaceEditForm` (pass `readOnly` and `disabledReason` = the F9 read-only text). Do not change `CreateForm` or `SourceLocation`'s create-form behaviour.
@@ -37,8 +37,8 @@ Show the same "Use default workspace" checkbox and "Source folder on the server"
 - **E2E-8** (AC3): As an admin, I want to change an in-place repo's path to one outside the allowed roots, so that the server's problem is shown on the box and the stored path is unchanged.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion (AC1–AC4) implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written and passing (`npm test`): `inPlacePatch` cases (AC3) and the clone `workspace_dir` test (AC1); AC2/AC4 rendering covered by E2E as stated in `## Unit tests`
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [tester] Every E2E scenario (E2E-6 to E2E-8) automated in `test/e2e-in-place-dashboard.test.js` and passing in a real browser against the running service; the existing in-place edit scenario keeps its assertions plus the new tooltip hover; the create-form scenarios from task 001 re-run and still pass
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion (AC1–AC4) implemented and ticked in `## Acceptance criteria` — AC1–AC4 ticked; AC3 patch and AC1 `workspace_dir` by unit tests, form behaviour (AC1–AC4) checked in headless Chrome with a temporary script (fake claude), 3/3 passed · 2026-12-10; unit tests, type-check and build re-run in cycle 1 (browser script not re-run)
+- [x] [developer] Unit tests written and passing (`npm test`): `inPlacePatch` cases (AC3) and the clone `workspace_dir` test (AC1); AC2/AC4 rendering covered by E2E as stated in `## Unit tests` — 606/606 passed, 0 failed · `npm test` · re-run 2026-12-10 (cycle 1)
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — both passed · `npm run test:web`, `npm run build` · re-run 2026-12-10 (cycle 1)
+- [x] [tester] Every E2E scenario (E2E-6 to E2E-8) automated in `test/e2e-in-place-dashboard.test.js` and passing in a real browser against the running service; the existing in-place edit scenario keeps its assertions plus the new tooltip hover; the create-form scenarios from task 001 re-run and still pass — 16/16 passed (incl. 2 gap tests) · `E2E=1 node --test test/e2e-in-place-dashboard.test.js` · 2026-12-10
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

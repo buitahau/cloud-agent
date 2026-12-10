@@ -1,10 +1,10 @@
 # "Use default workspace" option in the repo form
 
 - **Slug:** `default-workspace-option`
-- **Status:** In progress
+- **Status:** Done
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/default-workspace-option/`)
 - **Tasks:** [docs/tasks/default-workspace-option/](../tasks/default-workspace-option/)
-- **Related ADRs / architecture:** Follows on from [existing-source-folder](existing-source-folder.md) (Done; provides the in-place backend, validation and the current checkbox); [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md); [ADR-0001](../adr/0001-in-place-projects-without-table-rebuild.md). No new ADR needed (no architectural change).
+- **Related ADRs / architecture:** Follows on from [existing-source-folder](existing-source-folder.md) (Done; provides the in-place backend, validation and the original checkbox); [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md); [ADR-0001](../adr/0001-in-place-projects-without-table-rebuild.md). No new ADR needed (no architectural change).
 
 ## Summary
 The add/edit repo form gets a "Use default workspace" checkbox, ticked by default, and a "Source folder on the server" text box that is always visible. While ticked, the box is disabled and shows where the repo will be cloned (`<WORKSPACE_ROOT>/<id>`); unticking it enables the box so the admin can type the path of an existing source folder, which makes the repo an in-place project. This replaces the current "Use an existing source folder on the server" checkbox with an inverted, more explicit control, so admins can see at a glance whether a repo lives in the default workspace or in another folder.
@@ -36,16 +36,16 @@ The add/edit repo form gets a "Use default workspace" checkbox, ticked by defaul
 - Usability: the default path the form shows for a new repo equals the `workspace_dir` the server reports after creation.
 
 ## Acceptance criteria
-- [ ] AC1: Given any server, when an admin calls `GET /admin/api/summary`, then the response contains `workspace_root` equal to the absolute `WORKSPACE_ROOT`.
-- [ ] AC2: Given the create form opens on a server with `EXISTING_SOURCE_ROOTS` set, then "Use default workspace" is ticked and enabled, the "Source folder on the server" box is disabled and shows `<workspace_root>/<id>` (literal `<id>` while the id is empty, the typed id once entered; the preview uses the id after trimming, invalid characters are shown as typed and the "Repo id" field shows its own validation error), the clone fields are shown, and the old "Use an existing source folder on the server" checkbox no longer exists.
-- [ ] AC3: Given the box ticked, when the admin saves a valid clone repo, then the request body has no `sourcePath`, the repo is created in clone mode, and its repo page shows a workspace path equal to the path the form displayed.
-- [ ] AC4: Given roots are configured, when the admin unticks the checkbox, then the box is enabled, empty and required with the "Allowed roots" hint, the URL/branch/token/ssh-key fields are hidden and the in-place warning is shown; re-ticking restores the disabled default path and the clone fields and drops the typed path.
-- [ ] AC5: Given the box unticked with a valid folder inside a root, when the admin saves, then the request body is `{id, sourcePath, ...metadata}` without `url`, `defaultBranch`, `token` or `sshKeyPath`, and the repo page shows "In-place: `<path>`".
-- [ ] AC6: Given the box unticked, when the path is relative, then the form shows "The path must be an absolute path (start with /)" without calling the API; when the server rejects the path (400), its `problems` are shown on the box.
-- [ ] AC7: Given `EXISTING_SOURCE_ROOTS` is unset, when the create form opens, then the checkbox is ticked and disabled with the tooltip "Set EXISTING_SOURCE_ROOTS on the server to use another folder", and a clone repo can still be added.
-- [ ] AC8: Given a clone repo, when the admin opens its edit form (whether or not roots are configured), then the checkbox is ticked and read-only, the box is disabled and shows the repo's `workspace_dir`, the read-only tooltip (F9) is shown on hover, and saving other fields works as before.
-- [ ] AC9: Given an in-place repo, when the admin opens its edit form, then the checkbox is unticked and read-only, the box shows `source_path` and is editable; saving a new valid path stores it, a 400 shows `problems` on the box, and a 409 (job queued or running, or an open request) shows the server message in the alert.
-- [ ] AC10: README describes the "Use default workspace" option and no longer mentions "Use an existing source folder on the server".
+- [x] AC1: Given any server, when an admin calls `GET /admin/api/summary`, then the response contains `workspace_root` equal to the absolute `WORKSPACE_ROOT`.
+- [x] AC2: Given the create form opens on a server with `EXISTING_SOURCE_ROOTS` set, then "Use default workspace" is ticked and enabled, the "Source folder on the server" box is disabled and shows `<workspace_root>/<id>` (literal `<id>` while the id is empty, the typed id once entered; the preview uses the id after trimming, invalid characters are shown as typed and the "Repo id" field shows its own validation error), the clone fields are shown, and the old "Use an existing source folder on the server" checkbox no longer exists.
+- [x] AC3: Given the box ticked, when the admin saves a valid clone repo, then the request body has no `sourcePath`, the repo is created in clone mode, and its repo page shows a workspace path equal to the path the form displayed.
+- [x] AC4: Given roots are configured, when the admin unticks the checkbox, then the box is enabled, empty and required with the "Allowed roots" hint, the URL/branch/token/ssh-key fields are hidden and the in-place warning is shown; re-ticking restores the disabled default path and the clone fields and drops the typed path.
+- [x] AC5: Given the box unticked with a valid folder inside a root, when the admin saves, then the request body is `{id, sourcePath, ...metadata}` without `url`, `defaultBranch`, `token` or `sshKeyPath`, and the repo page shows "In-place: `<path>`".
+- [x] AC6: Given the box unticked, when the path is relative, then the form shows "The path must be an absolute path (start with /)" without calling the API; when the server rejects the path (400), its `problems` are shown on the box.
+- [x] AC7: Given `EXISTING_SOURCE_ROOTS` is unset, when the create form opens, then the checkbox is ticked and disabled with the tooltip "Set EXISTING_SOURCE_ROOTS on the server to use another folder", and a clone repo can still be added.
+- [x] AC8: Given a clone repo, when the admin opens its edit form (whether or not roots are configured), then the checkbox is ticked and read-only, the box is disabled and shows the repo's `workspace_dir`, the read-only tooltip (F9) is shown on hover, and saving other fields works as before.
+- [x] AC9: Given an in-place repo, when the admin opens its edit form, then the checkbox is unticked and read-only, the box shows `source_path` and is editable; saving a new valid path stores it, a 400 shows `problems` on the box, and a 409 (job queued or running, or an open request) shows the server message in the alert.
+- [x] AC10: README describes the "Use default workspace" option and no longer mentions "Use an existing source folder on the server".
 
 ## E2E scenarios
 - **E2E-1** (AC2, AC3): As an admin on a server with roots configured, I want to open "Add repo", type an id and save a clone repo with "Use default workspace" ticked, so that the disabled box showed `<WORKSPACE_ROOT>/<id>` with the hint "The repo is cloned here; the folder is reset and cleaned before every job.", and the new repo page shows that same workspace path.
@@ -91,8 +91,8 @@ E2E setup: dashboard flows are automated in `test/e2e-in-place-dashboard.test.js
 - Decided (user, 2026-12-10), not open: (1) unticked means run in place, same as today's existing source folder; (2) the `EXISTING_SOURCE_ROOTS` allowlist stays and the custom path option is unavailable without it; (3) the mode is fixed after create (checkbox read-only on edit, custom path editable).
 
 ## Completion checklist
-- [ ] [developer] All tasks in [docs/tasks/default-workspace-option/](../tasks/default-workspace-option/) are `Done`
-- [ ] [developer] Every acceptance criterion (AC1–AC10) is met and ticked
-- [ ] [tester] All E2E scenarios (E2E-1 to E2E-8) pass in a real browser against the running service, and the updated existing E2E scenarios still pass: the existing-source-folder dashboard scenarios in `test/e2e-in-place-dashboard.test.js` and the create-form scenario in `test/e2e-project-metadata-fields.test.js`
+- [x] [developer] All tasks in [docs/tasks/default-workspace-option/](../tasks/default-workspace-option/) are `Done` — 001 and 002 `Done` · 2026-12-10
+- [x] [developer] Every acceptance criterion (AC1–AC10) is met and ticked — covered by the ticked criteria of tasks 001 (AC1–AC7, AC10) and 002 (AC8, AC9); `npm test` 606/606; AC10 re-checked (README diff in task 001, grep for the old labels returns nothing) · 2026-12-10
+- [x] [tester] All E2E scenarios (E2E-1 to E2E-8) pass in a real browser against the running service, and the updated existing E2E scenarios still pass: the existing-source-folder dashboard scenarios in `test/e2e-in-place-dashboard.test.js` and the create-form scenario in `test/e2e-project-metadata-fields.test.js` — in-place dashboard suite 16/16 (E2E-1 to E2E-8 and the existing scenarios; task 002) and project-metadata suite 6/6, incl. the create-form scenario (`E2E=1 node --test test/e2e-project-metadata-fields.test.js`) · 2026-12-10
 - [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` — Q1–Q4 each have a recorded user answer, so no default was adopted as an assumption · `## Open questions` · 2026-12-10
-- [ ] [developer] `progress.md`, README and `docs/architecture/` are up to date; the Done [existing-source-folder](existing-source-folder.md) records are unchanged apart from the forward pointer to this feature
+- [x] [developer] `progress.md`, README and `docs/architecture/` are up to date; the Done [existing-source-folder](existing-source-folder.md) records are unchanged apart from the forward pointer to this feature — `progress.md` and README checked; `docs/architecture/` does not describe the form or the summary fields, so no change; existing-source-folder only carries the pointer · 2026-12-10
