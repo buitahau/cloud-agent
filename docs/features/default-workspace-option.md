@@ -84,10 +84,10 @@ E2E setup: dashboard flows are automated in `test/e2e-in-place-dashboard.test.js
 - No DB migration; no change to repo create/update payloads or job APIs.
 
 ## Open questions
-- Q1: Should the disabled box show `WORKSPACE_ROOT` itself or the actual clone folder `WORKSPACE_ROOT/<id>`? **Recommended default:** `<WORKSPACE_ROOT>/<id>`, live as the id is typed, because that is the real folder. Assumption: `<WORKSPACE_ROOT>/<id>`.
-- Q2: When the admin unticks, should the box start empty or keep the default path for editing? **Recommended default:** empty with a placeholder under the first root; a path inside `WORKSPACE_ROOT` is always rejected by the server, so prefilling it would only produce an error. Assumption: empty.
-- Q3: When `EXISTING_SOURCE_ROOTS` is unset, should the checkbox be hidden or shown disabled? **Recommended default:** shown ticked and disabled with a tooltip, so admins learn the option exists (same pattern as today). Assumption: disabled with tooltip.
-- Q4: Should the repo page and card rename "In-place: `<path>`" to match the new wording (e.g. "Custom folder")? **Recommended default:** no, keep it in this feature; a later polish task can rename it. Assumption: unchanged (out of scope).
+- Q1: Should the disabled box show `WORKSPACE_ROOT` itself or the actual clone folder `WORKSPACE_ROOT/<id>`? **Recommended default:** `<WORKSPACE_ROOT>/<id>`, live as the id is typed, because that is the real folder. **Answer (user, 2026-12-10):** `<WORKSPACE_ROOT>/<id>`.
+- Q2: When the admin unticks, should the box start empty or keep the default path for editing? **Recommended default:** empty with a placeholder under the first root; a path inside `WORKSPACE_ROOT` is always rejected by the server, so prefilling it would only produce an error. **Answer (user, 2026-12-10):** empty.
+- Q3: When `EXISTING_SOURCE_ROOTS` is unset, should the checkbox be hidden or shown disabled? **Recommended default:** shown ticked and disabled with a tooltip, so admins learn the option exists (same pattern as today). **Answer (user, 2026-12-10):** disabled with tooltip.
+- Q4: Should the repo page and card rename "In-place: `<path>`" to match the new wording (e.g. "Custom folder")? **Recommended default:** no, keep it in this feature; a later polish task can rename it. **Answer (user, 2026-12-10):** unchanged (out of scope).
 - Decided (user, 2026-12-10), not open: (1) unticked means run in place, same as today's existing source folder; (2) the `EXISTING_SOURCE_ROOTS` allowlist stays and the custom path option is unavailable without it; (3) the mode is fixed after create (checkbox read-only on edit, custom path editable).
 
 ## Completion checklist
