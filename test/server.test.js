@@ -390,7 +390,7 @@ test('SSE: client disconnect unsubscribes; closeStreams() ends open streams', as
 
 // ---- admin dashboard (/admin) ------------------------------------------------------------------------------
 
-const ADMIN = { adminUser: 'ops', adminPassword: 'admin-secret-pw', existingSourceRoots: ['/srv/projects'], claudePermissionMode: 'acceptEdits' };
+const ADMIN = { adminUser: 'ops', adminPassword: 'admin-secret-pw', existingSourceRoots: ['/srv/projects'], claudePermissionMode: 'acceptEdits', workspaceRoot: '/srv/workspaces' };
 const basic = (u, p) => ({ authorization: `Basic ${Buffer.from(`${u}:${p}`).toString('base64')}` });
 const AUTH = basic(ADMIN.adminUser, ADMIN.adminPassword);
 
@@ -501,6 +501,7 @@ test('admin: summary, repos (health from job history), repo detail, jobs list, j
     assert.equal(sum.persistence, true);
     assert.equal(sum.repos, 2);
     assert.deepEqual(sum.existing_source_roots, ['/srv/projects']);
+    assert.equal(sum.workspace_root, ADMIN.workspaceRoot);
     assert.equal(sum.claude_permission_mode, 'acceptEdits');
 
     const list = await (await get(base, '/admin/api/repos', AUTH)).json();
@@ -806,6 +807,10 @@ test('adminConfigFrom passes existingSourceRoots through from the loaded service
   assert.deepEqual(c.existingSourceRoots, ['/srv/projects']);
   assert.equal(c.maxConcurrentJobs, 2);
   assert.equal('apiKey' in c, false);
+});
+
+test('adminConfigFrom passes workspaceRoot through, so the summary can report it (default workspace 001 AC1)', () => {
+  assert.equal(adminConfigFrom({ workspaceRoot: '/srv/workspaces' }).workspaceRoot, '/srv/workspaces');
 });
 
 test('admin write: in-place POST -> 201 with source_path/in_place; bad path -> 400 with problems; list shows in_place for all', async () => {

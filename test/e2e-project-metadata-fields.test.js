@@ -455,10 +455,14 @@ describe('project metadata fields in headless Chrome (project-status-digest 001)
       assert.equal(await selectedLabel(page, 'projectType'), 'Development', 'the create form starts with Development');
 
       await typeIn(page, '#id', id);
-      const ticked = await page.eval(`(() => { const l = [...document.querySelectorAll('.ant-modal .ant-checkbox-wrapper')]
-        .find((x) => x.textContent.includes('Use an existing source folder on the server')); l?.click(); return !!l; })()`);
-      assert.equal(ticked, true, 'the "Use an existing source folder" checkbox must exist');
-      await until(() => exists(page, '#sourcePath'), { what: 'folder path field' });
+      // "Use default workspace" starts ticked; clicking it unticks it (in-place), which mounts the editable folder field.
+      const found = await page.eval(`(() => { const l = [...document.querySelectorAll('.ant-modal .ant-checkbox-wrapper')]
+        .find((x) => x.textContent.includes('Use default workspace')); l?.click(); return !!l; })()`);
+      assert.equal(found, true, 'the "Use default workspace" checkbox must exist');
+      await until(() => page.eval(`(() => { const l = [...document.querySelectorAll('.ant-modal .ant-checkbox-wrapper')]
+        .find((x) => x.textContent.includes('Use default workspace')); return !!l && l.querySelector('input').checked === false; })()`),
+      { what: 'the "Use default workspace" checkbox unticked' });
+      await until(() => page.eval(`!!document.querySelector('#sourcePath:not([disabled])')`), { what: 'editable folder path field' });
       await typeIn(page, '#sourcePath', projects.create);
       await pickOption(page, 'projectType', 'Deployment');
       await typeIn(page, '#description', DESCRIPTION);

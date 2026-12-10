@@ -4,13 +4,13 @@ import { useCreateRepo, useSummary, useUpdateRepo } from '../api/queries';
 import { ApiError } from '../api/client';
 import type { RepoCreate, RepoKind, RepoPatch, RepoStatus } from '../api/types';
 import {
-  descriptionProblem, hasCredentials, httpsOrigin, isAbsPath, MAX_DESCRIPTION_LENGTH, MAX_TOKEN_LENGTH, metaChanges, REPO_ID_RE,
+  defaultWorkspacePath, descriptionProblem, hasCredentials, httpsOrigin, isAbsPath, MAX_DESCRIPTION_LENGTH, MAX_TOKEN_LENGTH, metaChanges, REPO_ID_RE,
   RESERVED_REPO_IDS, statusFileProblem, TOKEN_BAD, tokenHint, tokenRequirement, tokenWillDrop, urlKind, type MetaValues,
 } from '../lib/repoRules';
 import { ApiErrorAlert } from './QueryError';
 
 const enc = encodeURIComponent;
-type Values = MetaValues & { id?: string; url: string; defaultBranch: string; sshKeyPath?: string; token?: string; inPlace?: boolean; sourcePath?: string };
+type Values = MetaValues & { id?: string; url: string; defaultBranch: string; sshKeyPath?: string; token?: string; useDefaultWorkspace?: boolean; sourcePath?: string };
 
 const urlRules = [
   { required: true, whitespace: true, message: 'Enter the git URL' },
@@ -50,8 +50,9 @@ function UrlField({ kind }: { kind: RepoKind | null }) {
   );
 }
 
-export const IN_PLACE_TOOLTIP = 'Set EXISTING_SOURCE_ROOTS on the server to enable';
-const IN_PLACE_LABEL = 'Use an existing source folder on the server';
+export const IN_PLACE_TOOLTIP = 'Set EXISTING_SOURCE_ROOTS on the server to use another folder';
+const DEFAULT_WS_LABEL = 'Use default workspace';
+const PATH_LABEL = 'Source folder on the server';
 
 const pathRules = [
   { required: true, whitespace: true, message: 'Enter the folder path' },
@@ -70,13 +71,41 @@ const problemsOf = (e: unknown) => (e instanceof ApiError ? (e.problems.length ?
 const isPathError = (e: unknown) => e instanceof ApiError && e.status === 400 && e.problems.length > 0
   && !e.problems.some((p) => /^(projectType|description|statusFile) /.test(p));
 
-function SourcePathField({ roots, serverError }: { roots: string[]; serverError: string[] }) {
+function SourcePathField({ roots, serverError, autoFocus }: { roots: string[]; serverError: string[]; autoFocus?: boolean }) {
   return (
-    <Form.Item name="sourcePath" label="Folder path on the server" rules={pathRules}
+    <Form.Item name="sourcePath" label={PATH_LABEL} rules={pathRules}
       {...(serverError.length ? { validateStatus: 'error' as const, help: serverError.join(' · ') } : {})}
       extra={`Allowed roots: ${roots.join(', ') || 'none'}`}>
-      <Input className="mono" autoComplete="off" spellCheck={false} placeholder={`${roots[0] ?? '/srv/projects'}/my-project`} />
+      <Input className="mono" autoComplete="off" spellCheck={false} autoFocus={autoFocus} placeholder={`${roots[0] ?? '/srv/projects'}/my-project`} />
     </Form.Item>
+  );
+}
+
+/**
+ * "Use default workspace" and the source folder box. Ticked: a disabled preview of the clone folder, never submitted.
+ * Unticked: the editable `sourcePath` field, focused when the checkbox can be changed (i.e. the user just unticked it).
+ */
+function SourceLocation({ useDefault, readOnly, defaultPath, roots, serverError, disabledReason }: {
+  useDefault: boolean; readOnly: boolean; defaultPath: string; roots: string[]; serverError: string[]; disabledReason?: string;
+}) {
+  return (
+    <>
+      <div style={{ marginBottom: 12 }}>
+        <Tooltip title={disabledReason}>
+          <span style={{ display: 'inline-block' }}>
+            <Form.Item name="useDefaultWorkspace" valuePropName="checked" noStyle>
+              {/* undefined (not false) keeps the form-wide disabled state while saving */}
+              <Checkbox disabled={readOnly || undefined}>{DEFAULT_WS_LABEL}</Checkbox>
+            </Form.Item>
+          </span>
+        </Tooltip>
+      </div>
+      {useDefault ? (
+        <Form.Item label={PATH_LABEL} extra="The repo is cloned here; the folder is reset and cleaned before every job.">
+          <Input className="mono" disabled value={defaultPath} aria-label={PATH_LABEL} />
+        </Form.Item>
+      ) : <SourcePathField roots={roots} serverError={serverError} autoFocus={!readOnly} />}
+    </>
   );
 }
 
@@ -173,12 +202,14 @@ function CreateForm({ onDone }: { onDone: () => void }) {
   const kind = urlKind((Form.useWatch('url', form) ?? '').trim());
   const summary = useSummary();
   const roots = summary.data?.existing_source_roots ?? [];
-  const inPlace = Boolean(Form.useWatch('inPlace', form));
+  // undefined on the first render, before the field registers: the default is ticked.
+  const inPlace = Form.useWatch('useDefaultWorkspace', form) === false;
+  const id = Form.useWatch('id', form) ?? '';
   // In-place validation problems (HTTP 400) go on the path field; other errors stay in the general alert.
   const pathProblems = inPlace && isPathError(create.error);
 
   const submit = (v: Values) => {
-    if (v.inPlace) {
+    if (v.useDefaultWorkspace === false) {
       const body: RepoCreate = { id: (v.id ?? '').trim(), sourcePath: (v.sourcePath ?? '').trim(), ...metaChanges(v) };
       create.mutate(body, { onSuccess: (r) => { form.resetFields(); message.success(`Added ${r.id}`); onDone(); nav(`/repos/${enc(r.id)}`); } });
       return;
@@ -200,7 +231,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
 
   return (
     <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
-      initialValues={{ defaultBranch: 'main', projectType: 'dev' }} disabled={create.isPending}
+      initialValues={{ useDefaultWorkspace: true, defaultBranch: 'main', projectType: 'dev' }} disabled={create.isPending}
       onValuesChange={() => { if (create.error) create.reset(); }} onFinish={submit}>
       {!pathProblems && <ApiErrorAlert error={create.error} />}
       <Form.Item name="id" label="Repo id" rules={[
@@ -210,16 +241,10 @@ function CreateForm({ onDone }: { onDone: () => void }) {
       ]} extra="Used in API paths (POST /<id>/run-agent) and as the workspace folder name. Can’t be changed later.">
         <Input className="mono" autoComplete="off" spellCheck={false} placeholder="web" autoFocus />
       </Form.Item>
-      <div style={{ marginBottom: 12 }}>
-        <Tooltip title={summary.isLoading || roots.length ? undefined : IN_PLACE_TOOLTIP}>
-          <span style={{ display: 'inline-block' }}>
-            <Form.Item name="inPlace" valuePropName="checked" noStyle>
-              <Checkbox disabled={summary.isLoading || !roots.length}>{IN_PLACE_LABEL}</Checkbox>
-            </Form.Item>
-          </span>
-        </Tooltip>
-      </div>
-      {inPlace && <SourcePathField roots={roots} serverError={pathProblems ? problemsOf(create.error) : []} />}
+      <SourceLocation useDefault={!inPlace} readOnly={!roots.length} roots={roots}
+        defaultPath={defaultWorkspacePath(summary.data?.workspace_root, id)}
+        serverError={pathProblems ? problemsOf(create.error) : []}
+        disabledReason={summary.data && !summary.isError && !roots.length ? IN_PLACE_TOOLTIP : undefined} />
       {inPlace && <InPlaceWarning mode={summary.data?.claude_permission_mode} />}
       {!inPlace && <UrlField kind={kind} />}
       {!inPlace && <BranchField />}
@@ -255,11 +280,11 @@ function InPlaceEditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => 
   const pathProblems = isPathError(err);
   return (
     <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
-      initialValues={{ inPlace: true, sourcePath: r.source_path ?? '', ...metaInitial(r) }}
+      initialValues={{ useDefaultWorkspace: false, sourcePath: r.source_path ?? '', ...metaInitial(r) }}
       disabled={update.isPending} onValuesChange={() => { if (err) update.reset(); }} onFinish={submit}>
       {err && !pathProblems && <ApiErrorAlert error={err} />}
-      <Form.Item name="inPlace" valuePropName="checked" style={{ marginBottom: 12 }}>
-        <Checkbox disabled>{IN_PLACE_LABEL}</Checkbox>
+      <Form.Item name="useDefaultWorkspace" valuePropName="checked" style={{ marginBottom: 12 }}>
+        <Checkbox disabled>{DEFAULT_WS_LABEL}</Checkbox>
       </Form.Item>
       <SourcePathField roots={roots} serverError={pathProblems ? problemsOf(err) : []} />
       <InPlaceWarning mode={summary.data?.claude_permission_mode} />

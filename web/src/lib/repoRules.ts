@@ -21,6 +21,11 @@ export function urlKind(url: string): RepoKind | null {
 /** Absolute POSIX path (client-side hint; the server checks it against EXISTING_SOURCE_ROOTS). */
 export const isAbsPath = (p: string) => /^\/[^\x00-\x1f\x7f]*$/.test(p);
 
+/** Where the server clones a repo (`<WORKSPACE_ROOT>/<id>`), for display only. */
+export function defaultWorkspacePath(root: string | null | undefined, id: string): string {
+  return `${(root ?? 'WORKSPACE_ROOT').replace(/\/$/, '')}/${id.trim() || '<id>'}`;
+}
+
 /** https origin a stored token is bound to (src/secrets.js originOf), or null. */
 export function httpsOrigin(url: string): string | null {
   try {

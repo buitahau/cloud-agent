@@ -42,6 +42,7 @@ export interface Summary {
   repos: number;
   persistence: boolean;
   existing_source_roots: string[];
+  workspace_root: string;
   claude_permission_mode: string | null;
 }
 

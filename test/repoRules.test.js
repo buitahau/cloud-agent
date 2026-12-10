@@ -2,11 +2,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { stripTypeScriptTypes } from 'node:module';
 import { validateRepoInput } from '../src/lib/repoValidate.js';
 
 const source = fs.readFileSync(new URL('../web/src/lib/repoRules.ts', import.meta.url), 'utf8');
-const { descriptionProblem, statusFileProblem, metaChanges } = await import(
+const { descriptionProblem, statusFileProblem, metaChanges, defaultWorkspacePath } = await import(
   `data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(source))}`
 );
 const serverOk = (extra) => validateRepoInput({ id: 'web', url: 'https://h/o/r', ...extra }).ok;
@@ -29,4 +30,20 @@ test('metaChanges sends only what differs (digest 001 AC4)', () => {
   assert.deepEqual(metaChanges({ projectType: 'deploy', description: 'd', statusFile: 's.md' }, cur), {});
   assert.deepEqual(metaChanges({ projectType: 'dev', description: '', statusFile: '' }, cur),
     { projectType: 'dev', description: '', statusFile: '' });
+});
+
+test('defaultWorkspacePath shows the folder a new repo is cloned to (default workspace 001 AC2)', () => {
+  assert.equal(defaultWorkspacePath('/srv/ws', 'web'), '/srv/ws/web');
+  assert.equal(defaultWorkspacePath('/srv/ws/', 'web'), '/srv/ws/web');
+  assert.equal(defaultWorkspacePath('/', 'web'), '/web');
+  // The server reports workspace_dir as path.join(WORKSPACE_ROOT, id) (src/repoRegistry.js).
+  for (const root of ['/srv/ws', '/']) assert.equal(defaultWorkspacePath(root, 'my-repo'), path.join(root, 'my-repo'));
+  for (const id of ['', '   ']) assert.equal(defaultWorkspacePath('/srv/ws', id), '/srv/ws/<id>');
+  for (const root of [undefined, null]) assert.equal(defaultWorkspacePath(root, 'web'), 'WORKSPACE_ROOT/web');
+  assert.equal(defaultWorkspacePath(undefined, ''), 'WORKSPACE_ROOT/<id>');
+});
+
+test('defaultWorkspacePath trims the id and shows invalid characters as typed (default workspace 001 AC2)', () => {
+  assert.equal(defaultWorkspacePath('/srv/ws', '  web  '), '/srv/ws/web');
+  assert.equal(defaultWorkspacePath('/srv/ws', 'My_Repo'), '/srv/ws/My_Repo');
 });

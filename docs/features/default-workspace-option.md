@@ -1,7 +1,7 @@
 # "Use default workspace" option in the repo form
 
 - **Slug:** `default-workspace-option`
-- **Status:** Todo
+- **Status:** In progress
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/default-workspace-option/`)
 - **Tasks:** [docs/tasks/default-workspace-option/](../tasks/default-workspace-option/)
 - **Related ADRs / architecture:** Follows on from [existing-source-folder](existing-source-folder.md) (Done; provides the in-place backend, validation and the current checkbox); [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md); [ADR-0001](../adr/0001-in-place-projects-without-table-rebuild.md). No new ADR needed (no architectural change).
@@ -94,5 +94,5 @@ E2E setup: dashboard flows are automated in `test/e2e-in-place-dashboard.test.js
 - [ ] [developer] All tasks in [docs/tasks/default-workspace-option/](../tasks/default-workspace-option/) are `Done`
 - [ ] [developer] Every acceptance criterion (AC1–AC10) is met and ticked
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-8) pass in a real browser against the running service, and the updated existing E2E scenarios still pass: the existing-source-folder dashboard scenarios in `test/e2e-in-place-dashboard.test.js` and the create-form scenario in `test/e2e-project-metadata-fields.test.js`
-- [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:`
+- [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` — Q1–Q4 each have a recorded user answer, so no default was adopted as an assumption · `## Open questions` · 2026-12-10
 - [ ] [developer] `progress.md`, README and `docs/architecture/` are up to date; the Done [existing-source-folder](existing-source-folder.md) records are unchanged apart from the forward pointer to this feature
