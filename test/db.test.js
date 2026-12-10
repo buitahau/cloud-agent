@@ -331,7 +331,47 @@ test('migration 5 (chat 001 AC1) creates chat_messages with CHECKs and its index
     assert.throws(() => ins('bot', null), /CHECK constraint failed/);
     assert.throws(() => ins('user', 'done'), /CHECK constraint failed/);
     assert.equal(db.prepare('SELECT meta FROM chat_messages WHERE id = 1').get().meta, '{}');
+    migrate(db); // the store expects the current schema
     const store = createRepoStore({ db, keyRing: ring });
     for (const r of store.list()) assert.equal(store.getToken(r.id), `ghp_token_${r.id}_1234567890`);
   } finally { closeDb(db); }
+});
+
+test('migration 6 (custom-workspace-path 001 AC1) adds workspace_path on a copy of a populated v5 DB and keeps every secret', async () => {
+  const { createKeyRing, encryptSecret, originOf } = await import('../src/secrets.js');
+  const { createRepoStore } = await import('../src/repoStore.js');
+  const ring = createKeyRing(Buffer.alloc(32, 11));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mig6-'));
+  const original = path.join(dir, 'v5.db');
+  const v5 = openDb(original);
+  try {
+    migrate(v5, MIGRATIONS.slice(0, 5));
+    for (const id of ['one', 'two']) {
+      const url = `https://github.com/o/${id}.git`;
+      v5.prepare("INSERT INTO repos (id,url,kind,created_at,updated_at) VALUES (?,?,'https','t','t')").run(id, url);
+      const e = encryptSecret(ring, `ghp_token_${id}_1234567890`, { repoId: id, name: 'token', origin: originOf(url) });
+      v5.prepare('INSERT INTO repo_secrets (repo_id,name,alg,key_id,iv,ciphertext,tag,hint,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(id, 'token', e.alg, e.key_id, e.iv, e.ciphertext, e.tag, e.hint, 't');
+    }
+  } finally { closeDb(v5); }
+  const copy = path.join(dir, 'copy.db');
+  fs.copyFileSync(original, copy);
+  const db = openDb(copy);
+  try {
+    assert.deepEqual(migrate(db), { from: 5, to: 6 });
+    assert.equal(SCHEMA_VERSION, 6);
+    assert.deepEqual(db.prepare('SELECT workspace_path FROM repos').all().map((r) => r.workspace_path), [null, null]);
+    const idx = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='repos_workspace_path'").get();
+    assert.match(idx.sql, /UNIQUE INDEX .*\(workspace_path\) WHERE workspace_path IS NOT NULL/);
+    assert.equal(count(db, 'repo_secrets'), 2);
+    const store = createRepoStore({ db, keyRing: ring });
+    for (const r of store.list()) {
+      assert.equal(r.workspacePath, null);
+      assert.equal(store.getToken(r.id), `ghp_token_${r.id}_1234567890`);
+    }
+    assert.deepEqual(store.verifySecrets(), []);
+  } finally {
+    closeDb(db);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

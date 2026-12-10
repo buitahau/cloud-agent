@@ -368,6 +368,35 @@ test('admin API: a repo created over HTTP is persisted and loaded on the next st
   } finally { s2.child.kill('SIGKILL'); s2.cleanup(); }
 });
 
+test('wiring: the running service refuses custom workspace paths that overlap its own folders (custom-workspace-path 001)', async () => {
+  const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wiring-ws-')));
+  const claudeDir = path.join(outside, 'claude', 'cfg');
+  fs.mkdirSync(claudeDir, { recursive: true });
+  const s = startService({ ADMIN_PASSWORD: 'admin-pw-123456', CLAUDE_CONFIG_DIR: claudeDir }, { repos: null });
+  try {
+    const port = (await s.waitFor(/Listening on :(\d+)/))[1];
+    const create = (workspacePath) => fetch(`http://127.0.0.1:${port}/admin/api/repos`, {
+      method: 'POST',
+      headers: {
+        authorization: `Basic ${Buffer.from('admin:admin-pw-123456').toString('base64')}`,
+        'content-type': 'application/json',
+        'x-admin-request': '1',
+      },
+      body: JSON.stringify({ id: 'loc', url: path.join(s.cwd, 'loc.git'), workspacePath }),
+    });
+    for (const [p, label] of [[path.join(s.cwd, 'data'), /DB_FILE/], [path.dirname(claudeDir), /CLAUDE_CONFIG_DIR/]]) {
+      const res = await create(p);
+      assert.equal(res.status, 400, p);
+      assert.ok((await res.json()).problems.some((x) => label.test(x)), p);
+    }
+    assert.equal((await create(path.join(outside, 'app'))).status, 201);
+  } finally {
+    s.child.kill('SIGKILL');
+    s.cleanup();
+    fs.rmSync(outside, { recursive: true, force: true });
+  }
+});
+
 test('task 005 AC6: JOBS_FILE unset -> exactly one warning that history is lost but input requests survive; none when set', async () => {
   const re = /WARNING: JOBS_FILE is not set: job history and paused job context are lost on restart; input requests still survive/g;
   for (const [jobsFile, count] of [['', 1], ['./jobs.jsonl', 0]]) {

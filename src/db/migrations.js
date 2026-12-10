@@ -92,6 +92,12 @@ CREATE TABLE chat_messages (
 );
 CREATE INDEX chat_messages_conv ON chat_messages(conversation_id, id);
 `,
+  // 6: custom workspace folder of a clone project (docs/adr/0004-custom-workspace-paths.md). NULL = <WORKSPACE_ROOT>/<id>.
+  // Plain ALTER, no table rebuild (see ADR-0001).
+  `
+ALTER TABLE repos ADD COLUMN workspace_path TEXT;
+CREATE UNIQUE INDEX repos_workspace_path ON repos(workspace_path) WHERE workspace_path IS NOT NULL;
+`,
 ]);
 
 /** Schema version this code expects (= number of migrations). */

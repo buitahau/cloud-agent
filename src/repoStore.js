@@ -21,6 +21,7 @@ export const TOKEN = 'token';
  * @property {string} defaultBranch
  * @property {string|null} sshKeyPath
  * @property {string|null} sourcePath  absolute folder of an in-place project; null = clone project
+ * @property {string|null} workspacePath  custom clone folder of a clone project; null = <WORKSPACE_ROOT>/<id>
  * @property {'dev'|'deploy'} projectType
  * @property {string|null} description
  * @property {string|null} statusFile  path relative to the project workspace
@@ -51,6 +52,7 @@ function toRecord(row) {
     defaultBranch: row.default_branch,
     sshKeyPath: row.ssh_key_path ?? null,
     sourcePath: row.source_path ?? null,
+    workspacePath: row.workspace_path ?? null,
     projectType: row.project_type,
     description: row.description ?? null,
     statusFile: row.status_file ?? null,
@@ -70,8 +72,8 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     list: db.prepare('SELECT * FROM repos ORDER BY rowid'),
     get: db.prepare('SELECT * FROM repos WHERE id = ?'),
     insertRepo: db.prepare(
-      `INSERT INTO repos (id,url,kind,default_branch,ssh_key_path,source_path,project_type,description,status_file,enabled,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,1,?,?)`,
+      `INSERT INTO repos (id,url,kind,default_branch,ssh_key_path,source_path,workspace_path,project_type,description,status_file,enabled,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
     ),
     secret: db.prepare('SELECT s.*, r.url FROM repo_secrets s JOIN repos r ON r.id = s.repo_id WHERE s.repo_id = ? AND s.name = ?'),
     upsertSecret: db.prepare(
@@ -84,7 +86,7 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
     setMeta: db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'),
     insertAudit: db.prepare('INSERT INTO audit_log (at,actor,ip,action,repo_id,details) VALUES (?,?,?,?,?,?)'),
-    updateRepo: db.prepare('UPDATE repos SET url=?, kind=?, default_branch=?, ssh_key_path=?, source_path=?, project_type=?, description=?, status_file=?, updated_at=? WHERE id=?'),
+    updateRepo: db.prepare('UPDATE repos SET url=?, kind=?, default_branch=?, ssh_key_path=?, source_path=?, workspace_path=?, project_type=?, description=?, status_file=?, updated_at=? WHERE id=?'),
     setEnabled: db.prepare('UPDATE repos SET enabled=?, updated_at=? WHERE id=?'),
     deleteRepo: db.prepare('DELETE FROM repos WHERE id=?'),
     deleteSecret: db.prepare('DELETE FROM repo_secrets WHERE repo_id=? AND name=?'),
@@ -132,7 +134,7 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     insertRepo(repo) {
       const t = now();
       q.insertRepo.run(repo.id, repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, repo.sourcePath ?? null,
-        repo.projectType ?? 'dev', repo.description ?? null, repo.statusFile ?? null, t, t);
+        repo.workspacePath ?? null, repo.projectType ?? 'dev', repo.description ?? null, repo.statusFile ?? null, t, t);
     },
     /**
      * Encrypt and store (or replace) the https token of a repo. No transaction opened.
@@ -154,12 +156,12 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     },
     /** @param {string} id @param {import('./lib/repoValidate.js').ValidRepo} repo  validated; no transaction opened */
     updateRepo(id, repo) {
-      // A repo object without a `sourcePath` / `projectType` / `description` / `statusFile` key keeps the stored value;
+      // A repo object without a `sourcePath` / `workspacePath` / `projectType` / `description` / `statusFile` key keeps the stored value;
       // pass `null` to clear one explicitly.
       const row = q.get.get(id);
       const keep = (key, column) => (key in repo ? (repo[key] ?? null) : (row?.[column] ?? null));
       q.updateRepo.run(repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, keep('sourcePath', 'source_path'),
-        keep('projectType', 'project_type'), keep('description', 'description'), keep('statusFile', 'status_file'), now(), id);
+        keep('workspacePath', 'workspace_path'), keep('projectType', 'project_type'), keep('description', 'description'), keep('statusFile', 'status_file'), now(), id);
     },
     /** @param {string} id @param {boolean} enabled */
     setEnabled(id, enabled) {
@@ -306,7 +308,8 @@ export function checkStoredRepos(store, { allowLocal, sshKeysDir, existingSource
       }
       continue;
     }
-    const v = validateRepoInput(rec, { allowLocal, sshKeysDir, checkKeyFile: false });
+    // TODO(custom-workspace-path 007): re-check the stored workspacePath here; until then only the clone rules apply.
+    const v = validateRepoInput({ ...rec, workspacePath: null }, { allowLocal, sshKeysDir, checkKeyFile: false });
     if (!v.ok) {
       for (const p of v.problems) problems.push(`repo "${rec.id}": ${p}`);
       continue;

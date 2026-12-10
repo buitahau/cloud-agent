@@ -293,3 +293,46 @@ test('.env.example documents the orchestrator vars (AC1)', () => {
   const env = fs.readFileSync(path.join(import.meta.dirname, '..', '.env.example'), 'utf8');
   for (const k of ['ORCHESTRATOR_MODEL', 'ORCHESTRATOR_TIMEOUT_SECONDS', 'ORCHESTRATOR_DAILY_TURNS']) assert.match(env, new RegExp(`^${k}=`, 'm'));
 });
+
+// ---- protected paths for custom workspace paths (custom-workspace-path 001) ----
+
+test('protectedPaths lists the service folders; the jobs file dir only when JOBS_FILE is set', () => {
+  const env = { ...BASE, HOME: '/h/u', DB_FILE: '/var/db/x.db', WORKSPACE_ROOT: '/var/ws', SSH_KEYS_DIR: '/var/keys' };
+  const serviceDir = path.resolve(import.meta.dirname, '..');
+  const without = loadConfig(env, { cwd });
+  assert.deepEqual(without.protectedPaths.map(([, p]) => p), [serviceDir, cwd, '/var/db', '/var/ws', '/var/keys']);
+  const withJobs = loadConfig({ ...env, JOBS_FILE: '/var/jobs/j.jsonl' }, { cwd });
+  assert.deepEqual(withJobs.protectedPaths.at(-1), ['the jobs file directory (JOBS_FILE)', '/var/jobs']);
+  assert.equal(withJobs.protectedPaths.length, without.protectedPaths.length + 1);
+  assert.equal(without.homeDir, '/h/u');
+});
+
+test('homeDenied is .claude, .ssh and .config; CLAUDE_CONFIG_DIR joins protectedPaths only when set', () => {
+  const env = { ...BASE, HOME: '/h/u' };
+  const base = [['$HOME/.claude', '/h/u/.claude'], ['$HOME/.ssh', '/h/u/.ssh'], ['$HOME/.config', '/h/u/.config']];
+  const labels = (c) => c.protectedPaths.map(([label]) => label);
+  for (const extra of [{}, { CLAUDE_CONFIG_DIR: ' ' }]) {
+    const c = loadConfig({ ...env, ...extra }, { cwd });
+    assert.deepEqual(c.homeDenied, base);
+    assert.ok(!labels(c).includes('CLAUDE_CONFIG_DIR'));
+  }
+  const set = loadConfig({ ...env, CLAUDE_CONFIG_DIR: '/srv/claude' }, { cwd });
+  assert.deepEqual(set.homeDenied, base);
+  assert.deepEqual(set.protectedPaths.at(-1), ['CLAUDE_CONFIG_DIR', '/srv/claude']);
+});
+
+test('CLAUDE_CONFIG_DIR does not change the EXISTING_SOURCE_ROOTS check', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cfg-roots-'));
+  after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const env = { ...BASE, HOME: '/nonexistent-home', EXISTING_SOURCE_ROOTS: root, CLAUDE_CONFIG_DIR: path.join(root, 'claude') };
+  assert.equal(loadConfig(env, { cwd }).existingSourceRoots.length, 1);
+});
+
+test('EXISTING_SOURCE_ROOTS may not overlap the jobs file directory', () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-roots-'));
+  after(() => fs.rmSync(base, { recursive: true, force: true }));
+  const jobsDir = path.join(base, 'roots', 'jobs');
+  fs.mkdirSync(jobsDir, { recursive: true });
+  const env = { ...BASE, HOME: '/nonexistent-home', EXISTING_SOURCE_ROOTS: jobsDir, JOBS_FILE: path.join(jobsDir, 'j.jsonl') };
+  assert.ok(problemsOf(env).some((p) => /inside the jobs file directory \(JOBS_FILE\)/.test(p)));
+});

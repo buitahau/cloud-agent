@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { validateRepoInput, validateToken, isSameOrInside, MAX_TOKEN_LENGTH } from '../src/lib/repoValidate.js';
+import { validateRepoInput, validateToken, validateWorkspacePath, isSameOrInside, MAX_TOKEN_LENGTH } from '../src/lib/repoValidate.js';
 
 const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rv-')));
 after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -209,4 +209,153 @@ test('metadata also applies to in-place projects', () => {
   assert.ok(r.ok);
   assert.deepEqual([r.repo.projectType, r.repo.statusFile], ['deploy', 'STATUS.md']);
   hasProblem({ ...input, statusFile: '../x' }, /statusFile must be a relative path/, { existingRoots: [root] });
+});
+
+// ---- custom workspace path (custom-workspace-path 001) -------------------------------------------------------------
+
+const isRoot = process.getuid?.() === 0;
+const wsBase = path.join(dir, 'custom');
+const mk = (...p) => { const d = path.join(wsBase, ...p); fs.mkdirSync(d, { recursive: true }); return d; };
+const link = (target, ...p) => { const l = path.join(wsBase, ...p); fs.symlinkSync(target, l); return l; };
+
+const home = mk('home', 'u');
+const PROTECTED = ['service', 'cwd', 'db', 'jobs', 'keys', 'ws'].map((n) => [`the ${n} dir`, mk('srv', n, 'dir')]);
+const claudeCfg = mk('claude-cfg');
+const RULES = {
+  protectedPaths: [...PROTECTED, ['CLAUDE_CONFIG_DIR', claudeCfg]],
+  homeDir: home,
+  homeDenied: [['$HOME/.claude', path.join(home, '.claude')], ['$HOME/.ssh', path.join(home, '.ssh')], ['$HOME/.config', path.join(home, '.config')]],
+};
+
+function wsProblems(raw, opts, rules = RULES) {
+  const r = validateWorkspacePath(raw, rules, opts);
+  assert.equal(r.ok, false, `expected problems for ${String(raw)}`);
+  for (const p of r.problems) assert.match(p, /^workspacePath /);
+  return r.problems;
+}
+const wsHas = (raw, re, opts, rules) => {
+  const p = wsProblems(raw, opts, rules);
+  assert.ok(p.some((x) => re.test(x)), `${re}: ${p.join(' | ')}`);
+};
+const wsOk = (raw, expected = raw, opts, rules = RULES) => assert.deepEqual(validateWorkspacePath(raw, rules, opts), { ok: true, path: expected });
+
+test('workspacePath format rules (AC3)', () => {
+  wsHas(5, /must be a string/);
+  wsHas('', /must not be empty/);
+  wsHas(` ${wsBase}/x`, /whitespace/);
+  wsHas(`${wsBase}/x `, /whitespace/);
+  wsHas('relative/x', /absolute/);
+  wsHas(`/${'a'.repeat(1024)}`, /at most 1024/);
+  wsHas(`${wsBase}/a\u0001b`, /control characters/);
+  wsHas(`${wsBase}/a\u007fb`, /control characters/);
+  assert.equal(wsProblems(`rel/\u0001`).length, 2, 'one entry per broken rule');
+  wsHas('/', /must not be \//);
+});
+
+test('workspacePath: every protected path refuses equal, inside and containing, typed and symlinked (AC3)', () => {
+  for (const [label, p] of PROTECTED) {
+    const re = new RegExp(`inside ${label}$`);
+    wsHas(p, re);
+    wsHas(path.join(p, 'sub'), re);
+    wsHas(path.dirname(p), re);
+    const l = link(p, `link-${label.split(' ')[1]}`);
+    wsHas(l, re);
+    wsHas(path.join(l, 'new'), re);
+  }
+});
+
+test('workspacePath: a protected path that is itself a symlink is refused by both names (AC3)', () => {
+  const target = mk('real-target', 'data');
+  const alias = link(target, 'db-alias');
+  const rules = { ...RULES, protectedPaths: [['the database directory (DB_FILE)', alias]] };
+  wsHas(alias, /DB_FILE/, undefined, rules);
+  wsHas(path.join(target, 'x'), /DB_FILE/, undefined, rules);
+  wsHas(path.dirname(target), /DB_FILE/, undefined, rules);
+});
+
+test('workspacePath $HOME rules: home and parents refused, folders inside allowed, credential dirs refused (AC3)', () => {
+  wsHas(home, /must not be \$HOME or one of its parents/);
+  wsHas(path.dirname(home), /\$HOME or one of its parents/);
+  wsHas(link(home, 'home-link'), /\$HOME or one of its parents/);
+  wsOk(path.join(home, 'code', 'app'));
+  wsOk(path.join(home, '.claude-projects'));
+  for (const name of ['.claude', '.ssh', '.config']) {
+    wsHas(path.join(home, name), new RegExp(`be inside \\$HOME/\\${name}$`));
+    wsHas(path.join(home, name, 'x', 'y'), new RegExp(`\\$HOME/\\${name}$`));
+  }
+  const ssh = mk('home', 'u', '.ssh');
+  wsHas(link(ssh, 'ssh-link'), /\$HOME\/\.ssh/);
+});
+
+test('workspacePath: CLAUDE_CONFIG_DIR refuses equal, inside and containing, only when it is in the rules (AC3)', () => {
+  const nested = mk('claude-parent', 'cfg');
+  const rules = { ...RULES, protectedPaths: [['CLAUDE_CONFIG_DIR', nested]] };
+  for (const p of [nested, path.join(nested, 'x'), path.dirname(nested), link(nested, 'cfg-link')]) {
+    wsHas(p, /be inside CLAUDE_CONFIG_DIR$/, undefined, rules);
+  }
+  wsOk(nested, nested, undefined, { ...RULES, protectedPaths: [] });
+});
+
+test('workspacePath normalization: missing and empty folders, trailing slash, "..", symlinked ancestor (AC2)', () => {
+  const real = mk('norm', 'real');
+  const alias = link(real, 'norm', 'alias');
+  wsOk(path.join(real, 'missing', 'deeper'));
+  wsOk(mk('norm', 'empty'));
+  wsOk(`${real}/`, real);
+  wsOk(`${real}/x/../y`, path.join(real, 'y'));
+  wsOk(path.join(alias, 'new', 'app'), path.join(real, 'new', 'app'));
+});
+
+test('workspacePath: a file, a file as ancestor and a broken symlink are refused (AC3)', () => {
+  const f = path.join(mk('files'), 'f');
+  fs.writeFileSync(f, 'x');
+  wsHas(f, /not a directory/);
+  wsHas(path.join(f, 'sub'), /not a directory/);
+  const dangling = link(path.join(home, '.claude', 'nowhere'), 'files', 'dangling');
+  wsHas(dangling, /broken symlink/);
+  wsHas(path.join(dangling, 'sub'), /broken symlink/);
+});
+
+test('workspacePath: non-writable folder or ancestor is refused; checkFs false accepts it (AC3, AC6)', { skip: isRoot }, () => {
+  const ro = mk('ro');
+  fs.chmodSync(ro, 0o500);
+  try {
+    wsHas(ro, /not writable by the service user/);
+    wsHas(path.join(ro, 'new'), /cannot be created: .* is not writable/);
+    wsOk(ro, ro, { checkFs: false });
+    wsOk(path.join(ro, 'new'), path.join(ro, 'new'), { checkFs: false });
+  } finally { fs.chmodSync(ro, 0o700); }
+});
+
+test('workspacePath checkFs false: no statSync/accessSync, still normalizes and applies format and deny rules (AC6)', (t) => {
+  const real = mk('nofs', 'real');
+  const alias = link(real, 'nofs', 'alias');
+  const stat = t.mock.method(fs, 'statSync');
+  const access = t.mock.method(fs, 'accessSync');
+  const off = { checkFs: false };
+  wsOk(path.join(alias, 'missing'), path.join(real, 'missing'), off);
+  wsHas(PROTECTED[0][1], /service dir/, off);
+  wsHas(home, /\$HOME/, off);
+  wsHas('rel', /absolute/, off);
+  assert.equal(stat.mock.callCount(), 0);
+  assert.equal(access.mock.callCount(), 0);
+});
+
+test('validateRepoInput: workspacePath on the clone branch (AC2, AC3, AC4)', () => {
+  const base = { id: 'web', url: 'https://h/o/r.git' };
+  const opts = { pathRules: RULES };
+  const target = path.join(mk('vri'), 'app');
+  assert.equal(validateRepoInput({ ...base, workspacePath: `${target}/` }, opts).repo.workspacePath, target);
+  for (const workspacePath of [null, undefined]) {
+    const r = validateRepoInput({ ...base, workspacePath }, opts);
+    assert.ok(r.ok);
+    assert.equal('workspacePath' in r.repo, false);
+  }
+  hasProblem({ ...base, workspacePath: 'rel' }, /^workspacePath must be an absolute path$/, opts);
+  // without pathRules it is refused, never silently dropped or returned unchecked
+  hasProblem({ ...base, workspacePath: target }, /^workspacePath is not supported here$/);
+  // URL rules still apply
+  hasProblem({ id: 'loc', url: '/srv/x.git', workspacePath: target }, /ALLOW_LOCAL_REPOS/, opts);
+  hasProblem({ id: 'api', url: 'git@h:o/r', workspacePath: target }, /set sshKeyPath/, opts);
+  hasProblem({ id: 'ip', sourcePath: target, workspacePath: target }, /^workspacePath cannot be combined with sourcePath$/, opts);
 });

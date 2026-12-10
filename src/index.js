@@ -57,7 +57,8 @@ import { createApp, startServer } from './server.js';
  *       console.log(`Jobs file: <file> (<n> jobs loaded, <m> interrupted)`)
  *     else console.warn (job history is lost on restart; input requests, stored in the database, survive)
  *     requests = createRequestStore({ db, insertAudit: repoStore.insertAudit })   (given to worker, app and admin router)
- *     repos  = createRepoRegistry({ repoStore, jobs: store, hasOpenRequest, workspaceRoot, gitTimeoutMs, secretEnvNames, allowLocal, sshKeysDir })
+ *     repos  = createRepoRegistry({ repoStore, jobs: store, hasOpenRequest, workspaceRoot, gitTimeoutMs, secretEnvNames, allowLocal, sshKeysDir,
+ *                                   existingSourceRoots, protectedPaths, homeDir, homeDenied })
  *              (one GitSync per stored repo; mutable at runtime through the admin API, which needs the job store to
  *              refuse changes while jobs are active and the validation rules for new/edited repos)
  *     runner = createClaudeRunner({ claudeBin, permissionMode, maxTurns, timeoutMs: jobTimeoutMs, secretEnvNames })   (shared)
@@ -199,6 +200,9 @@ export async function main() {
     allowLocal: config.allowLocalRepos,
     sshKeysDir: config.sshKeysDir,
     existingSourceRoots: config.existingSourceRoots,
+    protectedPaths: config.protectedPaths,
+    homeDir: config.homeDir,
+    homeDenied: config.homeDenied,
   });
   const runner = createClaudeRunner({
     claudeBin: config.claudeBin,

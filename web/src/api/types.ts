@@ -67,6 +67,8 @@ export interface RepoStatus {
   description: string | null;
   status_file: string | null;
   source_path: string | null;
+  /** Custom clone folder of a clone project; null = default workspace or in-place. */
+  workspace_path: string | null;
   in_place: boolean;
   git?: RepoGit | null;
   /** True until the first background git read of an in-place project has finished. */

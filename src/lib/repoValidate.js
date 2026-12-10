@@ -1,7 +1,7 @@
 // src/lib/repoValidate.js
 // Validation of one repo definition (id, url, defaultBranch, sshKeyPath, project metadata) and of a repo token. Shared by the
-// repos.json importer, the startup check of stored repos and the admin API. Pure apart from
-// fs.existsSync for the ssh key file. Never puts token values in error messages.
+// repos.json importer, the startup check of stored repos and the admin API. Pure apart from fs reads: the ssh key
+// file and the folders of sourcePath / workspacePath. Never puts token values in error messages.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,6 +12,7 @@ export const MAX_TOKEN_LENGTH = 1000;
 export const PROJECT_TYPES = Object.freeze(['dev', 'deploy']);
 export const MAX_DESCRIPTION_LENGTH = 500;
 export const MAX_STATUS_FILE_LENGTH = 200;
+export const MAX_WORKSPACE_PATH_LENGTH = 1024;
 
 /**
  * Project metadata. Only keys present in the input appear in the result (absent = keep the stored / default value);
@@ -61,6 +62,106 @@ export function isSameOrInside(child, parent) {
 }
 
 /**
+ * Rules for a custom workspace path (feature custom-workspace-path F3), built from the config.
+ * @typedef {Object} PathRules
+ * @property {[string, string][]} protectedPaths  [label, absolute path]: the folder must not equal, contain or be inside it
+ * @property {string} homeDir  the folder must not equal or contain it (being inside it is fine)
+ * @property {[string, string][]} homeDenied  [label, absolute path]: the folder must not equal or be inside it
+ */
+
+/**
+ * Realpath of the deepest existing ancestor of `p` joined with the remaining segments (`..` is collapsed first).
+ * @param {string} p  absolute
+ * @returns {{ path: string, ancestor: string, rest: string[], errorCode: string|null }}  errorCode = a resolve
+ *   failure other than "missing" (e.g. EACCES, ELOOP) met on the way up
+ */
+function resolveDeepest(p) {
+  let dir = path.resolve(p);
+  /** @type {string[]} */
+  const rest = [];
+  /** @type {string|null} */
+  let errorCode = null;
+  for (;;) {
+    try {
+      const ancestor = fs.realpathSync(dir);
+      return { path: path.join(ancestor, ...rest), ancestor, rest, errorCode };
+    } catch (err) {
+      if (err.code !== 'ENOENT' && err.code !== 'ENOTDIR') errorCode ??= err.code ?? 'error';
+      const parent = path.dirname(dir);
+      if (parent === dir) return { path: path.join(dir, ...rest), ancestor: dir, rest, errorCode };
+      rest.unshift(path.basename(dir));
+      dir = parent;
+    }
+  }
+}
+
+/** Existence and writability of a resolved workspace folder. @param {ReturnType<typeof resolveDeepest>} r @returns {string|null} */
+function folderProblem({ path: target, ancestor, rest, errorCode }) {
+  if (errorCode) return `workspacePath cannot be resolved (${errorCode}): ${target}`;
+  const missing = rest.length > 0;
+  try {
+    if (!fs.statSync(ancestor).isDirectory()) return `workspacePath is not a directory: ${ancestor}`;
+    // A dangling symlink looks "missing" to realpath, but a clone would follow it past the rules above.
+    if (missing && fs.lstatSync(path.join(ancestor, rest[0]), { throwIfNoEntry: false })?.isSymbolicLink()) {
+      return `workspacePath must not go through a broken symlink: ${path.join(ancestor, rest[0])}`;
+    }
+  } catch (err) {
+    return `workspacePath cannot be resolved (${err.code ?? 'error'}): ${target}`;
+  }
+  try {
+    fs.accessSync(ancestor, fs.constants.W_OK);
+  } catch {
+    return missing
+      ? `workspacePath cannot be created: ${ancestor} is not writable by the service user`
+      : `workspacePath is not writable by the service user: ${target}`;
+  }
+  return null;
+}
+
+/**
+ * Validate a custom workspace path. Collects one problem per broken rule; every problem starts with "workspacePath ".
+ * @param {unknown} raw
+ * @param {PathRules} rules
+ * @param {{ checkFs?: boolean }} [opts]  false = skip the existence and writability rules (startup re-check)
+ * @returns {{ ok: true, path: string } | { ok: false, problems: string[] }}  path = normalized
+ */
+export function validateWorkspacePath(raw, rules, { checkFs = true } = {}) {
+  if (typeof raw !== 'string') return { ok: false, problems: ['workspacePath must be a string'] };
+  if (raw === '') return { ok: false, problems: ['workspacePath must not be empty'] };
+  /** @type {string[]} */
+  const problems = [];
+  if (raw !== raw.trim()) problems.push('workspacePath must not start or end with whitespace');
+  if (!path.isAbsolute(raw.trim())) problems.push('workspacePath must be an absolute path');
+  if (raw.length > MAX_WORKSPACE_PATH_LENGTH) problems.push(`workspacePath must be at most ${MAX_WORKSPACE_PATH_LENGTH} characters`);
+  // eslint-disable-next-line no-control-regex
+  if (/[\x00-\x1f\x7f]/.test(raw)) problems.push('workspacePath must not contain control characters');
+  if (problems.length) return { ok: false, problems };
+
+  const resolved = resolveDeepest(raw);
+  const target = resolved.path;
+  // Each rule path is compared both as configured and with its symlinks resolved.
+  const forms = (p) => [path.resolve(p), resolveDeepest(p).path];
+
+  if (target === path.parse(target).root) problems.push('workspacePath must not be /');
+  for (const [label, p] of rules.protectedPaths) {
+    if (forms(p).some((q) => isSameOrInside(target, q) || isSameOrInside(q, target))) {
+      problems.push(`workspacePath must not be, contain or be inside ${label}`);
+    }
+  }
+  if (forms(rules.homeDir).some((q) => isSameOrInside(q, target))) {
+    problems.push('workspacePath must not be $HOME or one of its parents');
+  }
+  for (const [label, p] of rules.homeDenied) {
+    if (forms(p).some((q) => isSameOrInside(target, q))) problems.push(`workspacePath must not be or be inside ${label}`);
+  }
+  if (checkFs) {
+    const problem = folderProblem(resolved);
+    if (problem) problems.push(problem);
+  }
+  return problems.length ? { ok: false, problems } : { ok: true, path: target };
+}
+
+/**
  * @typedef {Object} ValidRepo
  * @property {string} id
  * @property {string} url
@@ -68,6 +169,7 @@ export function isSameOrInside(child, parent) {
  * @property {string} defaultBranch
  * @property {string|null} sshKeyPath  absolute (ssh only)
  * @property {string} [sourcePath]  realpath of the folder (in-place projects only; then url === sourcePath, kind 'local')
+ * @property {string} [workspacePath]  normalized custom clone folder (only when given)
  * @property {'dev'|'deploy'} [projectType]  only when given
  * @property {string|null} [description]  only when given
  * @property {string|null} [statusFile]  only when given
@@ -75,12 +177,13 @@ export function isSameOrInside(child, parent) {
 
 /**
  * Validate a repo definition. Collects every problem. Extra input fields are ignored.
- * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, projectType?, description?, statusFile? }
- * @param {{ allowLocal?: boolean, sshKeysDir?: string|null, checkKeyFile?: boolean, existingRoots?: string[], workspaceRoot?: string|null }} [opts]
+ * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, workspacePath?, projectType?, description?, statusFile? }
+ * @param {{ allowLocal?: boolean, sshKeysDir?: string|null, checkKeyFile?: boolean, existingRoots?: string[], workspaceRoot?: string|null, pathRules?: PathRules|null }} [opts]
  *   existingRoots = EXISTING_SOURCE_ROOTS (realpaths); empty = in-place projects are off.
+ *   pathRules = rules of a custom `workspacePath`; without them a clone repo's `workspacePath` is a problem.
  * @returns {{ ok: true, repo: ValidRepo } | { ok: false, problems: string[] }}
  */
-export function validateRepoInput(input, { allowLocal = false, sshKeysDir = null, checkKeyFile = true, existingRoots = [], workspaceRoot = null } = {}) {
+export function validateRepoInput(input, { allowLocal = false, sshKeysDir = null, checkKeyFile = true, existingRoots = [], workspaceRoot = null, pathRules = null } = {}) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) return { ok: false, problems: ['must be an object'] };
   const r = /** @type {Record<string, unknown>} */ (input);
   /** @type {string[]} */
@@ -126,6 +229,15 @@ export function validateRepoInput(input, { allowLocal = false, sshKeysDir = null
     }
   }
 
+  /** @type {string|undefined} */
+  let workspacePath;
+  if (r.workspacePath !== undefined && r.workspacePath !== null) {
+    const w = pathRules ? validateWorkspacePath(r.workspacePath, pathRules) : null;
+    if (!w) problems.push('workspacePath is not supported here');
+    else if (w.ok) workspacePath = w.path;
+    else problems.push(...w.problems);
+  }
+
   if (urlCheck.ok) {
     if (urlCheck.kind === 'ssh' && !hasKey) problems.push('ssh repos need their own credential: set sshKeyPath');
     if (urlCheck.kind !== 'ssh' && hasKey) problems.push('sshKeyPath only applies to ssh URLs');
@@ -140,6 +252,7 @@ export function validateRepoInput(input, { allowLocal = false, sshKeysDir = null
       kind: /** @type {'https'|'ssh'|'local'} */ (urlCheck.ok && urlCheck.kind),
       defaultBranch: /** @type {string} */ (defaultBranch),
       sshKeyPath,
+      ...(workspacePath === undefined ? {} : { workspacePath }),
       ...meta,
     },
   };
@@ -157,7 +270,7 @@ export function validateRepoInput(input, { allowLocal = false, sshKeysDir = null
 function validateInPlace(r, problems, meta, { existingRoots, workspaceRoot }) {
   const defaultBranch = r.defaultBranch ?? 'main';
   if (!isValidBranchName(defaultBranch)) problems.push('defaultBranch is not a valid branch name');
-  for (const f of ['url', 'sshKeyPath', 'token']) {
+  for (const f of ['url', 'sshKeyPath', 'token', 'workspacePath']) {
     if (r[f] !== undefined && r[f] !== null) problems.push(`${f} cannot be combined with sourcePath`);
   }
   const sp = r.sourcePath;

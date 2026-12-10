@@ -160,7 +160,7 @@ ignores them. Any other variable holding a stored repo token gets a warning and 
   `EXISTING_SOURCE_ROOTS` instead (an in-place project).
 - `EXISTING_SOURCE_ROOTS` (optional, comma-separated absolute dirs, e.g. `/srv/projects`): enables in-place projects
   under these folders. Each entry must exist and be a directory. It must not be, contain or sit inside the service
-  dir, the working directory (which must not be `/`), the DB dir, `WORKSPACE_ROOT`, `SSH_KEYS_DIR` (default included) or `$HOME`. Warning: claude edits these
+  dir, the working directory (which must not be `/`), the DB dir, the `JOBS_FILE` dir (when set), `WORKSPACE_ROOT`, `SSH_KEYS_DIR` (default included) or `$HOME`. Warning: claude edits these
   folders in place. In Docker the folder must also be mounted into the container.
   An in-place project's `sourcePath` is a path on the server (inside the container in Docker), and the folder must be
   writable by the service user (uid 1000 in the image). Jobs never run `fetch`, `checkout`, `reset` or `clean` there:
