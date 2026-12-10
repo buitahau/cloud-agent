@@ -1,0 +1,39 @@
+# Custom workspace path: sync flow
+
+Feature: [custom-workspace-path](../features/custom-workspace-path.md) (tasks 002, 003 and 007). Shows what happens to a repo's custom folder at create/update time and at the start of each job.
+
+```mermaid
+flowchart TD
+  A[Admin saves workspacePath] --> B{Path rules F3 + overlap F4}
+  B -- broken --> X1[400 / 409, nothing saved]
+  B -- ok --> C{Folder state}
+  C -- origin has credentials --> X3[400: remove them with git remote set-url]
+  C -- missing or empty --> S[Saved]
+  C -- clone of same remote --> S
+  C -- other remote incl. ssh vs https / no origin / subfolder / non-git files / git error --> X2[400 with workspacePath problem]
+
+  S --> J[Job starts: pulling]
+  J --> G{Guard: normalized path == stored and rules still pass}
+  G -- no --> F1[Job failed in pulling, no git command run, claude not started]
+  G -- yes --> R{Resume job?}
+  R -- yes --> CL[claude --resume in the folder, no git]
+  R -- no --> D{Folder has .git?}
+  D -- yes --> OC{origin has credentials?}
+  OC -- yes --> F4[Job failed: origin contains credentials]
+  OC -- no --> O{"origin (config --get remote.origin.url, same rule as create) == repo URL?"}
+  O -- no --> F2[Job failed: clone of a different repo; use that URL or git remote set-url origin]
+  O -- yes --> SY[fetch, checkout -f -B, reset --hard, clean -fdx -e node_modules]
+  D -- no, non-empty --> F3[Job failed: folder is not empty and is not a clone of this repo]
+  D -- no, missing or empty --> K[git clone --no-checkout into the folder]
+  K -- fails --> KF[Existed before: empty it; created: remove it, intermediate parents stay. Job failed]
+  K -- ok --> SY
+  SY --> RUN[claude -p with cwd = folder]
+
+  ST[Service starts, task 007] --> SC{Stored path: format, deny-list, overlap}
+  SC -- broken --> SX[Startup fails naming the repo]
+  SC -- ok --> SM{Folder exists?}
+  SM -- no --> SW[One warning line: will be cloned on next job, check bind mount]
+  SM -- yes --> SOK[Continue]
+```
+
+Startup does not check existence or writability (they are checked at create, update and by the job-time guard), so a forgotten Docker bind mount cannot stop the whole service.
