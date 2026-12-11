@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import type { DigestRun, RepoStatus } from '../api/types';
 import { runTimes } from '../lib/digest';
 import { dur, shortId } from '../lib/format';
+import { CustomPathInfo } from './CustomPathInfo';
 import { InPlaceInfo } from './InPlaceInfo';
 import { AuthInfo } from './RepoAuth';
 import { DisabledTag, HealthTag, healthTone, StatusTag } from './StatusTag';
@@ -38,6 +39,9 @@ export function RepoCard({ repo: r, run }: { repo: RepoStatus; run?: DigestRun }
           </>
         )}
       </div>
+      {r.workspace_path && (
+        <div className="muted" style={{ fontSize: 12, marginTop: -6 }}><CustomPathInfo repo={r} /></div>
+      )}
 
       {r.description && (
         <Typography.Paragraph type="secondary" ellipsis={{ rows: 2, tooltip: r.description }} style={{ margin: 0, fontSize: 13 }}>

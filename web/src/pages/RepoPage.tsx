@@ -7,6 +7,7 @@ import { useState } from 'react';
 import { Link, useParams } from 'react-router';
 import { useRepo } from '../api/queries';
 import { AuditLog } from '../components/AuditLog';
+import { CustomPathInfo } from '../components/CustomPathInfo';
 import { JobsTable } from '../components/JobsTable';
 import { QueryError } from '../components/QueryError';
 import { DeleteRepoModal, EnabledSwitch } from '../components/RepoActions';
@@ -18,6 +19,7 @@ import { RunModal } from '../components/RunModal';
 import { TokenModal } from '../components/TokenModal';
 import { CopyButton, PageHeader, Panel, StatTile, StatusDistribution, TimeAgo } from '../components/ui';
 import { dur, shortId } from '../lib/format';
+import { workspaceLabel } from '../lib/repoRules';
 
 export function RepoPage() {
   const { id = '' } = useParams();
@@ -34,6 +36,7 @@ export function RepoPage() {
   const finished = c.succeeded + c.failed + c.timeout;
   const rate = finished ? Math.round((c.succeeded / finished) * 100) : null;
   const ls = r.last_sync;
+  const folder = workspaceLabel(r);
 
   return (
     <>
@@ -146,12 +149,19 @@ export function RepoPage() {
       <Panel style={{ marginTop: 16 }}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'space-between', marginBottom: 8, fontSize: 13 }}>
           <strong>{total} job{total === 1 ? '' : 's'} in memory</strong>
-          <Tooltip title={r.in_place ? 'Source folder on the server' : 'Workspace directory on the server'}>
-            <span className="muted mono" style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-              <FolderOutlined /> {r.workspace_dir}
+          {folder.kind === 'custom' ? (
+            <span className="muted" style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <FolderOutlined /> <CustomPathInfo repo={r} />
               <CopyButton text={r.workspace_dir} label="Copy workspace path" />
             </span>
-          </Tooltip>
+          ) : (
+            <Tooltip title={folder.tooltip}>
+              <span className="muted mono" style={{ fontSize: 12, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <FolderOutlined /> {r.workspace_dir}
+                <CopyButton text={r.workspace_dir} label="Copy workspace path" />
+              </span>
+            </Tooltip>
+          )}
         </div>
         <StatusDistribution counts={c} />
       </Panel>

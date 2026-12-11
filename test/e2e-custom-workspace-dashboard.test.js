@@ -1,4 +1,5 @@
-// Browser E2E for the custom workspace path in the "Add repository" form (custom-workspace-path task 005, E2E-1..4).
+// Browser E2E for the custom workspace path in the "Add repository" form (custom-workspace-path task 005, E2E-1..4)
+// and in the edit form, repo page, card and delete dialog (custom-workspace-path task 006, "006 E2E-1..5").
 // Opt-in: E2E=1 node --test test/e2e-custom-workspace-dashboard.test.js
 //
 // How it runs: starts two service instances (child processes, temp DB/JOBS/WORKSPACE folders, never the project .env or DB):
@@ -270,6 +271,40 @@ function cloneInto(dir, url) {
   return dir;
 }
 
+// ---- edit form and repo page (custom-workspace-path 006) ----------------------------------------------------------
+const SOURCE_FIXED_TOOLTIP = "The source location can't be changed after the repo is added. Delete and add the repo again to switch.";
+const URL_NOTE = 'The folder is not deleted. To switch to a different remote, run';
+const CUSTOM_TOOLTIP = 'Custom workspace folder on the server';
+const CUSTOM_PATH = '[data-testid="custom-path"]';
+
+/** Creates a repo through the admin API on `origin` and asserts 201. */
+async function createRepo(origin, body) {
+  const res = await api(origin, 'POST', '/admin/api/repos', body);
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return res.body;
+}
+
+/** Opens the repo page and its Edit dialog, and waits for the form. */
+async function openEdit(p, origin, id) {
+  await p.goto(`${origin}/admin/repos/${id}`);
+  await until(() => p.eval(`!!${findButton('Edit')}`), { what: 'Edit button on the repo page' });
+  await clickButton(p, 'Edit');
+  await until(async () => (await checkboxState(p, DEFAULT_WS_LABEL)) !== null, { what: 'edit form' });
+}
+
+/** Text of the repo page / card custom folder line, or null when it is not shown. */
+const customPathText = (p) => p.eval(`document.querySelector(${q(CUSTOM_PATH)})?.textContent ?? null`);
+
+/** Text of the first error alert in the page, or '' (the general alert of a rejected save). */
+const errorAlertText = (p) => p.eval(`(() => { const a = document.querySelector('.ant-alert-error'); return a ? a.textContent : ''; })()`);
+
+/** Moves the mouse over the first element matching `selector`, so its tooltip opens. */
+async function hoverSelector(p, selector) {
+  const pos = await until(() => p.eval(`(() => { const e = document.querySelector(${q(selector)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`),
+    { what: `element ${selector}` });
+  await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pos.x, y: pos.y });
+}
+
 // ---- suite --------------------------------------------------------------------------------------------------------
 
 describe('custom workspace path in the create form, headless Chrome (custom-workspace-path 005)', { skip: SKIP }, () => {
@@ -437,5 +472,133 @@ describe('custom workspace path in the create form, headless Chrome (custom-work
       } finally {
         fx.cleanup();
       }
+    }));
+
+  test('006 E2E-1 / AC1, AC2: the edit form of a custom-path repo shows the unticked read-only checkbox with its tooltip and the editable folder box; a new folder saves and the repo page shows it',
+    { timeout: 120000 }, withShot('006 E2E-1', async () => {
+      const id = 'cw6-e1';
+      const fx = createGitFixture();
+      const dir = path.join(tmp, 'custom-006-e1', 'app');
+      const moved = path.join(tmp, 'custom-006-e1', 'moved');
+      try {
+        await createRepo(noRootBase, { id, url: fx.originUrl, workspacePath: dir });
+        await openEdit(page, noRootBase, id);
+        assert.deepEqual(await checkboxState(page, DEFAULT_WS_LABEL), { checked: false, disabled: true }, 'the checkbox must be unticked and read-only');
+        await hoverCheckbox(page, DEFAULT_WS_LABEL);
+        await waitText(page, SOURCE_FIXED_TOOLTIP);
+        assert.equal(await fieldValue(page, PATH_LABEL), dir, 'the box must show the stored folder');
+        assert.equal(await page.eval(`document.getElementById('workspacePath').disabled`), false, 'the folder box must be editable');
+        await waitText(page, WARNING_TEXT);
+        assert.equal(await hasLabel(page, 'Git URL'), true, 'the URL field must be shown');
+        assert.equal(await hasLabel(page, 'Default branch'), true, 'the branch field must be shown');
+
+        // AC2: a changed folder is saved with PATCH; the repo page shows it.
+        await fill(page, PATH_LABEL, moved);
+        await clickButton(page, 'Save changes');
+        await until(async () => (await repoOf(noRootBase, id)).workspace_path === moved, { what: 'the new folder to be saved' });
+        await until(async () => (await customPathText(page)) === `Custom folder: ${moved}`, { what: 'the repo page to show the new folder' });
+
+        // AC2: an unchanged form saves nothing.
+        await openEdit(page, noRootBase, id);
+        await clickButton(page, 'Save changes');
+        await waitText(page, 'No changes to save');
+        assert.equal((await repoOf(noRootBase, id)).workspace_path, moved, 'the stored folder must not change');
+      } finally {
+        fx.cleanup();
+      }
+    }));
+
+  test('006 E2E-2 / AC2: a relative folder shows the client error; a folder inside WORKSPACE_ROOT shows the server problem on the box and the stored folder stays',
+    { timeout: 120000 }, withShot('006 E2E-2', async () => {
+      const id = 'cw6-e2';
+      const fx = createGitFixture();
+      const dir = path.join(tmp, 'custom-006-e2', 'app');
+      try {
+        await createRepo(noRootBase, { id, url: fx.originUrl, workspacePath: dir });
+        const wsRoot = (await api(noRootBase, 'GET', '/admin/api/summary')).body.workspace_root;
+        await openEdit(page, noRootBase, id);
+
+        await fill(page, PATH_LABEL, 'projects/relative');
+        await waitText(page, RELATIVE_MSG);
+        assert.equal(await fieldError(page, PATH_LABEL), RELATIVE_MSG);
+
+        await fill(page, PATH_LABEL, path.join(wsRoot, 'inside'));
+        await until(async () => (await fieldError(page, PATH_LABEL)) === '', { what: 'client error cleared' });
+        await clickButton(page, 'Save changes');
+        const problem = await until(async () => {
+          const e = await fieldError(page, PATH_LABEL);
+          return /WORKSPACE_ROOT/.test(e) ? e : null;
+        }, { what: 'WORKSPACE_ROOT problem on the folder box' });
+        assert.match(problem, /^workspacePath /, 'the problem must read as a workspacePath problem');
+        assert.equal((await repoOf(noRootBase, id)).workspace_path, dir, 'the stored folder must not change');
+      } finally {
+        fx.cleanup();
+      }
+    }));
+
+  test('006 E2E-3 / AC3: changing the URL of a custom-path repo shows the "not deleted" note; saving a URL that is another remote shows the server refusal in the alert and keeps the URL',
+    { timeout: 120000 }, withShot('006 E2E-3', async () => {
+      const id = 'cw6-e3';
+      const first = createGitFixture();
+      const other = createGitFixture();
+      const dir = cloneInto(path.join(tmp, 'custom-006-e3', 'app'), first.originUrl);
+      try {
+        await createRepo(noRootBase, { id, url: first.originUrl, workspacePath: dir });
+        await openEdit(page, noRootBase, id);
+        await fill(page, 'Git URL', other.originUrl);
+        await waitText(page, URL_NOTE);
+        assert.equal((await bodyText(page)).includes('the workspace clone is deleted'), false, 'the deleted-clone note must not be shown');
+        await clickButton(page, 'Save changes');
+        const refusal = await until(async () => (await errorAlertText(page)) || null, { what: 'the server refusal in the alert' });
+        assert.match(refusal, /clone of|different remote/, refusal);
+        assert.equal((await repoOf(noRootBase, id)).url_display, first.originUrl, 'the stored URL must not change');
+        assert.equal(fs.existsSync(path.join(dir, '.git')), true, 'the folder must not be touched');
+      } finally {
+        first.cleanup();
+        other.cleanup();
+      }
+    }));
+
+  test('006 E2E-4 / AC4: the repo page and card show "Custom folder: <path>" with its tooltip; the delete dialog says the folder is not touched and it stays on disk after delete',
+    { timeout: 120000 }, withShot('006 E2E-4', async () => {
+      const id = 'cw6-e4';
+      const fx = createGitFixture();
+      const dir = cloneInto(path.join(tmp, 'custom-006-e4', 'app'), fx.originUrl);
+      try {
+        await createRepo(noRootBase, { id, url: fx.originUrl, workspacePath: dir });
+        await page.goto(`${noRootBase}/admin/repos/${id}`);
+        await until(async () => (await customPathText(page)) === `Custom folder: ${dir}`, { what: 'custom folder line on the repo page' });
+        await hoverSelector(page, CUSTOM_PATH);
+        await waitText(page, CUSTOM_TOOLTIP);
+
+        await page.goto(`${noRootBase}/admin/`);
+        await waitText(page, `Custom folder: ${dir}`);
+
+        await page.goto(`${noRootBase}/admin/repos/${id}`);
+        await clickButton(page, 'Delete');
+        await waitText(page, `The folder ${dir} on the server is not touched.`);
+        await until(() => page.eval(`(() => { const i = document.getElementById('confirm-repo-id'); if (!i) return false; i.focus(); return true; })()`), { what: 'confirm field' });
+        await page.send('Input.insertText', { text: id });
+        await clickButton(page, 'Delete repository');
+        await until(async () => (await api(noRootBase, 'GET', `/admin/api/repos/${id}`)).status === 404, { what: 'repo deleted' });
+        assert.equal(fs.existsSync(path.join(dir, '.git')), true, 'the custom folder must stay on disk after delete');
+      } finally {
+        fx.cleanup();
+      }
+    }));
+
+  test('006 E2E-5 / AC5: a legacy in-place project keeps the "In-place" line, the in-place edit form (read-only unticked checkbox, "Nothing is reset" warning) and no custom-folder text',
+    { timeout: 120000 }, withShot('006 E2E-5', async () => {
+      const id = 'cw6-e5';
+      const dir = path.join(fs.realpathSync(roots), id);
+      fs.mkdirSync(dir, { recursive: true });
+      await createRepo(rootsBase, { id, sourcePath: dir });
+      await page.goto(`${rootsBase}/admin/repos/${id}`);
+      await waitText(page, `In-place: ${dir}`);
+      assert.equal(await customPathText(page), null, 'no custom folder line may be shown');
+      await openEdit(page, rootsBase, id);
+      assert.deepEqual(await checkboxState(page, DEFAULT_WS_LABEL), { checked: false, disabled: true }, 'the in-place checkbox must be unticked and read-only');
+      await waitText(page, IN_PLACE_WARNING);
+      assert.equal((await bodyText(page)).includes(WARNING_TEXT), false, 'the default-workspace reset warning must not be shown');
     }));
 });

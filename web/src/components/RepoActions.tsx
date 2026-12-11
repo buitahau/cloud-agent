@@ -5,6 +5,8 @@ import { errorMessage } from '../api/client';
 import { useDeleteRepo, useUpdateRepo } from '../api/queries';
 import type { RepoStatus } from '../api/types';
 import { plural } from '../lib/format';
+import { workspaceLabel } from '../lib/repoRules';
+import { MonoPart } from './CustomPathInfo';
 import { ApiErrorAlert } from './QueryError';
 
 /** Enable/disable switch. Disabling asks for confirmation first. */
@@ -54,12 +56,11 @@ function DeleteForm({ repo: r, onCancel }: { repo: RepoStatus; onCancel: () => v
   const del = useDeleteRepo(r.id, () => { nav('/', { replace: true }); message.success(`Deleted ${r.id}`); });
   const [typed, setTyped] = useState(''); // the repo id, not a secret
   const active = r.queued + r.counts.queued + r.counts.pulling + r.counts.running > 0 || Boolean(r.running_job_id);
+  const label = workspaceLabel(r);
   return (
     <form onSubmit={(e) => { e.preventDefault(); if (typed === r.id) del.mutate(); }}>
       <p style={{ marginTop: 0 }}>
-        {r.in_place
-          ? <>This removes the project from the service. The folder <span className="mono">{r.source_path}</span> on the server is not touched. Job history is kept.</>
-          : 'This removes the repository, its stored token and its workspace clone on the server. Job history is kept.'}
+        {label.kind === 'default' ? label.deleteNote : <MonoPart text={label.deleteNote} part={label.path} />}
         {' '}This can’t be undone.
       </p>
       {active && (

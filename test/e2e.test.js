@@ -543,6 +543,21 @@ describe('in-place runs through the real claude CLI (existing-source-folder 004)
     assert.equal(fs.readFileSync(path.join(fx.plainDir, 'e2e-004.txt'), 'utf8').trim(), 'plain-004');
     assert.equal(job.workspace?.in_place, true, JSON.stringify(job.workspace));
   });
+
+  test('006 E2E-6 / AC5: a job on a legacy in-place project created through the API succeeds and the folder HEAD and branch are unchanged', T, async () => {
+    const branchOf = (cwd) => execFileSync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, encoding: 'utf8' }).trim();
+    const head = gitHead(fx.gitDir);
+    const branch = branchOf(fx.gitDir);
+    const res = await submit4(GIT_ID, { prompt: 'Reply with exactly: OK. Do not change, create or commit any file.' });
+    assert.equal(res.status, 202);
+    const { id } = await res.json();
+    const job = await waitInPlace(GIT_ID, id);
+    assert.equal(job.status, 'succeeded', explain(job));
+    assert.equal(job.workspace?.in_place, true, JSON.stringify(job.workspace));
+    assert.equal(gitHead(fx.gitDir), head, 'the folder HEAD must not move');
+    assert.equal(branchOf(fx.gitDir), branch, 'the folder branch must not change');
+    assert.equal(fs.existsSync(path.join(fx.dir, 'workspaces', GIT_ID)), false, 'nothing cloned into WORKSPACE_ROOT');
+  });
 });
 
 // ---- agent-resume-needs-input 003: per-run args and pre-assigned session id (real claude CLI) ----------------------
