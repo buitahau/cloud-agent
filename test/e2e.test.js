@@ -2776,3 +2776,249 @@ describe('custom workspace path startup check (custom-workspace-path 007, no rea
     }
   });
 });
+
+// ---- custom workspace path, run jobs (custom-workspace-path 003) --------------------------------------------------------
+// Each test has its own temp DB, temp WORKSPACE_ROOT, temp folders and its own service, with ALLOW_LOCAL_REPOS=true so the
+// repo URL is a local bare repo from createGitFixture(). The service runs the REAL claude CLI (CLAUDE_BIN=claude, the
+// machine's subscription login, short prompts that write one file). E2E-1 and E2E-2 write a file in the folder (cwd
+// evidence: the file lands in the custom folder). E2E-3..5 also start with one real run; their refused job never starts
+// claude, so their "claude was not started" evidence is the status sequence (pulling, failed: no running step).
+// Named "003 E2E-n" like the blocks above.
+
+describe('custom workspace path run jobs (custom-workspace-path 003, real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 900_000 }, () => {
+  const RJ_ADMIN_USER = 'e2e-admin';
+  const writePrompt = (name, text) => `Create a file named ${name} in the current directory containing exactly the text ${text}. Do not commit anything.`;
+
+  /** One test's world: DB under dir/db, default workspaces, a custom folder dir/custom/app. */
+  async function setup(name) {
+    const { createGitFixture } = await import('../test-support/gitFixture.js');
+    const fixture = createGitFixture();
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `e2e-run-custom-${name}-`)));
+    const st = {
+      fixture,
+      dir,
+      db: path.join(dir, 'db', 'cloud-agent.db'),
+      workspaces: path.join(dir, 'workspaces'),
+      custom: path.join(dir, 'custom', 'app'),
+      apiKey: crypto.randomBytes(24).toString('base64url'),
+      adminPassword: crypto.randomBytes(24).toString('base64url'),
+      masterKey: crypto.randomBytes(32).toString('base64'),
+      svc: null,
+    };
+    st.env = () => ({
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: st.db,
+      WORKSPACE_ROOT: st.workspaces,
+      ALLOW_LOCAL_REPOS: 'true',
+      API_KEY: st.apiKey,
+      MASTER_KEY: st.masterKey,
+      ADMIN_USER: RJ_ADMIN_USER,
+      ADMIN_PASSWORD: st.adminPassword,
+      CLAUDE_BIN: 'claude',
+    });
+    return st;
+  }
+
+  async function teardown(st) {
+    if (!st) return;
+    await stopIsolatedService(st.svc);
+    st.fixture.cleanup();
+    fs.rmSync(st.dir, { recursive: true, force: true });
+  }
+
+  const startWith = async (st) => { st.svc = await spawnIsolatedService(st.env()); return st.svc; };
+
+  /** Clones the test repo by hand into the custom folder (what an operator does before adopting it). */
+  function cloneCustom(st) {
+    fs.mkdirSync(path.dirname(st.custom), { recursive: true });
+    execFileSync('git', ['clone', st.fixture.originUrl, st.custom], { stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  const gitIn = (dir, args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+  async function addRepo(st, id, workspacePath) {
+    const res = await fetch(`${st.svc.base}/admin/api/repos`, {
+      method: 'POST',
+      headers: {
+        authorization: `Basic ${Buffer.from(`${RJ_ADMIN_USER}:${st.adminPassword}`).toString('base64')}`,
+        'content-type': 'application/json',
+        'x-admin-request': '1',
+      },
+      body: JSON.stringify({ id, url: st.fixture.originUrl, defaultBranch: 'main', workspacePath }),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+  }
+
+  async function submitJob(st, repoId, body) {
+    const res = await fetch(`${st.svc.base}/${repoId}/run-agent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': st.apiKey },
+      body: JSON.stringify(body),
+    });
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    return JSON.parse(text).id;
+  }
+
+  /** Polls the job (2s interval, JOB_WAIT_MS cap) until it is terminal. */
+  async function finish(st, repoId, jobId) {
+    const end = Date.now() + JOB_WAIT_MS;
+    for (;;) {
+      const job = await (await fetch(`${st.svc.base}/${repoId}/run-agent/${jobId}`, { headers: { 'x-api-key': st.apiKey } })).json();
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) return job;
+      if (Date.now() > end) throw new Error(`job ${jobId} did not finish, status=${job.status}`);
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+
+  /** The SSE frames of a job's events (replayed from the buffer); the stream is cut after 3s if it stays open. */
+  async function eventsOf(st, repoId, jobId) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), 3000);
+    let text = '';
+    try {
+      const res = await fetch(`${st.svc.base}/${repoId}/run-agent/${jobId}/events`, { headers: { 'x-api-key': st.apiKey }, signal: ac.signal });
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+      }
+    } catch { /* cut by the timer: keep what arrived */ } finally { clearTimeout(timer); }
+    return text;
+  }
+
+  /** Status values of the `status` events, in order. */
+  const statusSeq = (sse) => sse.split('\n\n')
+    .map((f) => ({ type: /^event: (.*)$/m.exec(f)?.[1], data: /^data: (.*)$/m.exec(f)?.[1] }))
+    .filter((e) => e.type === 'status' && e.data)
+    .map((e) => JSON.parse(e.data).status);
+
+  test('003 E2E-1 / AC1: a real claude run on a custom-path repo whose folder does not exist clones into it and writes the file in the folder; commit is origin/main, and WORKSPACE_ROOT/<id> is not created', T, async () => {
+    const st = await setup('missing');
+    try {
+      fs.mkdirSync(path.dirname(st.custom), { recursive: true }); // the parent exists, the folder does not
+      await startWith(st);
+      await addRepo(st, 'run-missing', st.custom);
+      const id = await submitJob(st, 'run-missing', { prompt: writePrompt('e2e-003.txt', 'custom-003') });
+      const job = await finish(st, 'run-missing', id);
+      assert.equal(job.status, 'succeeded', explain(job));
+      assert.ok(fs.existsSync(path.join(st.custom, '.git')), 'the folder holds the clone');
+      assert.equal(fs.readFileSync(path.join(st.custom, 'README.md'), 'utf8'), 'main\n', 'the clone has the repo files');
+      assert.equal(fs.readFileSync(path.join(st.custom, 'e2e-003.txt'), 'utf8').trim(), 'custom-003', 'claude wrote the file in the folder (cwd)');
+      assert.ok(st.fixture.head('main').startsWith(job.commit), `commit ${job.commit} is not the head of main ${st.fixture.head('main')}`);
+      assert.ok(!fs.existsSync(path.join(st.workspaces, 'run-missing')), 'WORKSPACE_ROOT/<id> was not created');
+    } finally {
+      await teardown(st);
+    }
+  });
+
+  test('003 E2E-2 / AC2: a real claude run with branch "dev" on a hand-made clone runs on dev without cloning; commit is the dev head, the file is in the folder, and the clone\'s .git/config marker is still there', T, async () => {
+    const st = await setup('reuse');
+    try {
+      cloneCustom(st);
+      gitIn(st.custom, ['config', 'e2e.marker', 'keep-me']);
+      await startWith(st);
+      await addRepo(st, 'run-reuse', st.custom);
+      const id = await submitJob(st, 'run-reuse', { prompt: writePrompt('e2e-003.txt', 'dev-003'), branch: 'dev' });
+      const job = await finish(st, 'run-reuse', id);
+      assert.equal(job.status, 'succeeded', explain(job));
+      assert.ok(st.fixture.head('dev').startsWith(job.commit), `commit ${job.commit} is not the head of dev ${st.fixture.head('dev')}`);
+      assert.equal(fs.readFileSync(path.join(st.custom, 'README.md'), 'utf8'), 'dev\n', 'the folder was checked out on dev');
+      assert.equal(fs.readFileSync(path.join(st.custom, 'e2e-003.txt'), 'utf8').trim(), 'dev-003', 'claude wrote the file in the folder (cwd)');
+      assert.equal(gitIn(st.custom, ['config', '--get', 'e2e.marker']), 'keep-me', 'the clone was reused, not re-cloned');
+      assert.ok(!/\[git\] \$ git clone/.test(job.logs_tail), `no clone runs:\n${job.logs_tail}`);
+    } finally {
+      await teardown(st);
+    }
+  });
+
+  test('003 E2E-3 / AC3: after the custom folder is replaced with a symlink, a new job fails in pulling with "git validate failed", claude does not start (no running step) and the symlink target is unchanged', T, async () => {
+    const st = await setup('symlink');
+    try {
+      cloneCustom(st);
+      await startWith(st);
+      await addRepo(st, 'run-symlink', st.custom);
+      const first = await finish(st, 'run-symlink', await submitJob(st, 'run-symlink', { prompt: writePrompt('e2e-003.txt', 'first-003') }));
+      assert.equal(first.status, 'succeeded', explain(first));
+
+      const elsewhere = path.join(st.dir, 'elsewhere');
+      fs.mkdirSync(elsewhere);
+      fs.writeFileSync(path.join(elsewhere, 'keep.txt'), 'keep\n');
+      fs.rmSync(st.custom, { recursive: true, force: true });
+      fs.symlinkSync(elsewhere, st.custom, 'dir');
+
+      const id = await submitJob(st, 'run-symlink', { prompt: 'Reply with exactly: OK' });
+      const job = await finish(st, 'run-symlink', id);
+      assert.equal(job.status, 'failed', explain(job));
+      assert.match(job.error, /^git validate failed: /, explain(job));
+      assert.match(job.error, /symlink|different path/, explain(job));
+      assert.equal(job.commit, null, 'no commit was pulled');
+      const sse = await eventsOf(st, 'run-symlink', id);
+      assert.deepEqual(statusSeq(sse), ['pulling', 'failed'], sse);
+      assert.deepEqual(fs.readdirSync(elsewhere), ['keep.txt'], 'the symlink target is unchanged');
+    } finally {
+      await teardown(st);
+    }
+  });
+
+  test('003 E2E-4 / AC4: after the folder origin is re-pointed to another repo, a job fails in pulling with the "use that URL" message and the folder files and HEAD are unchanged', T, async () => {
+    const st = await setup('other-origin');
+    try {
+      cloneCustom(st);
+      await startWith(st);
+      await addRepo(st, 'run-other-origin', st.custom);
+      const first = await finish(st, 'run-other-origin', await submitJob(st, 'run-other-origin', { prompt: writePrompt('e2e-003.txt', 'first-003') }));
+      assert.equal(first.status, 'succeeded', explain(first));
+
+      const other = path.join(st.dir, 'other.git');
+      execFileSync('git', ['init', '--bare', other], { stdio: ['ignore', 'pipe', 'pipe'] });
+      gitIn(st.custom, ['remote', 'set-url', 'origin', other]);
+      const headBefore = gitIn(st.custom, ['rev-parse', 'HEAD']);
+      const readmeBefore = fs.readFileSync(path.join(st.custom, 'README.md'), 'utf8');
+
+      const id = await submitJob(st, 'run-other-origin', { prompt: 'Reply with exactly: OK' });
+      const job = await finish(st, 'run-other-origin', id);
+      assert.equal(job.status, 'failed', explain(job));
+      assert.match(job.error, /^git validate failed: workspace is a clone of .+, not .+; use that URL as the repo URL, or change the folder's origin with: git remote set-url origin /, explain(job));
+      assert.ok(job.error.includes(`change the folder's origin with: git remote set-url origin ${st.fixture.originUrl}`), explain(job));
+      assert.ok(!/delete/i.test(job.error), explain(job));
+      assert.ok(!/\[git\] \$ git (fetch|checkout|reset|clean)\b/.test(job.logs_tail), `a destructive git command ran:\n${job.logs_tail}`);
+      const sse = await eventsOf(st, 'run-other-origin', id);
+      assert.deepEqual(statusSeq(sse), ['pulling', 'failed'], sse);
+      assert.equal(gitIn(st.custom, ['rev-parse', 'HEAD']), headBefore, 'HEAD is unchanged');
+      assert.equal(fs.readFileSync(path.join(st.custom, 'README.md'), 'utf8'), readmeBefore, 'files are unchanged');
+    } finally {
+      await teardown(st);
+    }
+  });
+
+  test('003 E2E-5 / AC4: after the folder origin holds credentials, a job fails in pulling with the "origin contains credentials" message, secret123 appears nowhere in the job, its events or the service log, and no fetch runs', T, async () => {
+    const st = await setup('credentials');
+    try {
+      cloneCustom(st);
+      await startWith(st);
+      await addRepo(st, 'run-credentials', st.custom);
+      const first = await finish(st, 'run-credentials', await submitJob(st, 'run-credentials', { prompt: writePrompt('e2e-003.txt', 'first-003') }));
+      assert.equal(first.status, 'succeeded', explain(first));
+      gitIn(st.custom, ['remote', 'set-url', 'origin', 'https://x-access-token:secret123@example.invalid/org/repo']);
+
+      const id = await submitJob(st, 'run-credentials', { prompt: 'Reply with exactly: OK' });
+      const job = await finish(st, 'run-credentials', id);
+      assert.equal(job.status, 'failed', explain(job));
+      assert.match(job.error, /^git validate failed: workspace origin contains credentials; remove them with: git remote set-url origin https:\/\/example\.invalid\/org\/repo/, explain(job));
+      assert.ok(!/delete/i.test(job.error), explain(job));
+      const sse = await eventsOf(st, 'run-credentials', id);
+      assert.deepEqual(statusSeq(sse), ['pulling', 'failed'], sse);
+      for (const [where, text] of [['job record', JSON.stringify(job)], ['events', sse], ['service log', st.svc.log]]) {
+        assert.ok(!text.includes('secret123'), `secret appears in ${where}`);
+      }
+      assert.ok(!/\[git\] \$ git (fetch|checkout|reset|clean)\b/.test(job.logs_tail), `a git command ran after the origin check:\n${job.logs_tail}`);
+    } finally {
+      await teardown(st);
+    }
+  });
+});

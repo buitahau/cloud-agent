@@ -15,11 +15,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  createGitSync, createNoSync, normalizeRemote, readGitInfo as defaultReadGitInfo, inspectFolder as defaultInspectFolder,
+  createGitSync, createNoSync, GitSyncError, normalizeRemote, readGitInfo as defaultReadGitInfo, inspectFolder as defaultInspectFolder,
   folderProblemMessage, INSPECT_TIMEOUT_MS,
 } from './gitSync.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
-import { validateRepoInput, validateToken, isSameOrInside, findOverlaps } from './lib/repoValidate.js';
+import { validateRepoInput, validateToken, validateWorkspacePath, isSameOrInside, findOverlaps } from './lib/repoValidate.js';
 import { resolveStatusFile } from './lib/statusFile.js';
 import { validateRepoUrl } from './lib/validate.js';
 import { originOf } from './secrets.js';
@@ -173,6 +173,18 @@ export function createRepoRegistry(opts) {
     return c ? c.info : null;
   }
 
+  /**
+   * Job-time re-check of a custom workspace folder (it is outside WORKSPACE_ROOT and git is destructive there): the
+   * path rules, including writability, still hold and it still normalizes to the stored path (no swapped symlink).
+   * @param {string} stored  @returns {() => void}  throws GitSyncError('validate', …)
+   */
+  const customGuard = (stored) => () => {
+    if (!rules.pathRules) throw new GitSyncError('validate', 'workspacePath is not supported here');
+    const v = validateWorkspacePath(stored, rules.pathRules);
+    if (!v.ok) throw new GitSyncError('validate', v.problems.join('; '));
+    if (v.path !== stored) throw new GitSyncError('validate', 'workspacePath now resolves to a different path (symlink changed)');
+  };
+
   /** @param {import('./repoStore.js').RepoRecord} rec @returns {RepoEntry} */
   function buildEntry(rec) {
     const workspaceDir = rec.sourcePath ?? rec.workspacePath ?? path.join(opts.workspaceRoot, rec.id);
@@ -207,6 +219,7 @@ export function createRepoRegistry(opts) {
         getToken: () => repoStore.getToken(rec.id),
         timeoutMs: opts.gitTimeoutMs,
         secretEnvNames: opts.secretEnvNames ?? [],
+        ...(rec.workspacePath != null ? { customPath: true, guard: customGuard(rec.workspacePath) } : {}),
       }),
     };
   }

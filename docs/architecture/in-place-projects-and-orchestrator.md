@@ -11,6 +11,7 @@ This document holds the design decisions, risks and backlog behind four planned 
 |---|---|---|
 | `createNoSync` (`src/gitSync.js`) | Read-only "sync" for in-place projects: realpath re-check, branch/HEAD/dirty count; no write path | git via `buildGitEnv` |
 | `wipe()` guard (`src/repoRegistry.js`) | Deletes only strictly inside `realpath(WORKSPACE_ROOT)` | fs |
+| Custom workspace guard (`src/repoRegistry.js`, `src/gitSync.js`) | The only place destructive git runs outside `WORKSPACE_ROOT`: a custom-path folder, re-checked (path rules, unchanged normalized path, own git root with the repo's `origin`) before git or a resume run | `validateWorkspacePath`, `inspectFolder` |
 | `src/protocol.js` | Versioned needs-input protocol appended to every new run | `--append-system-prompt` |
 | `src/stuckDetector.js` | `detectAttention()` → asked / max_turns / timeout / failed | pure |
 | `src/requestStore.js` | Durable `input_requests`, one open per project | SQLite |
@@ -47,6 +48,7 @@ See [needs-input-resume-flow](../diagram/needs-input-resume-flow.md). Summary:
 |---|---|
 | `source_path IS NULL` is the mode; no `source_mode`/`sync_policy` columns; no `ff_only` in v1 | Minimal; `ff_only` can be added later without a schema break |
 | In-place mode is immutable after create | Avoids wipe/reuse edge cases; delete + recreate never touches the folder |
+| Destructive git outside `WORKSPACE_ROOT` only in a guarded custom workspace path; in-place folders are never written and `wipe()` never leaves the root ([ADR-0004](../adr/0004-custom-workspace-paths.md)) | `reset --hard` / `clean` in an admin's folder must not reach a swapped, protected or foreign checkout |
 | Keep a short deny-list for roots (service dir, DB dir, `WORKSPACE_ROOT`, `SSH_KEYS_DIR`, `$HOME`) | ~10 lines; one bad root cannot expose credentials |
 | Keep a cheap dirty count before/after in-place jobs | No clean slate in place; a killed job leaves half-done edits |
 | No thread tables; `resume_of` on the job; one durable `input_requests` table | Jobs are in memory and evicted; the open question must survive restarts and needs atomic state |

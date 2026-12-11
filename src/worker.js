@@ -240,8 +240,9 @@ export function createWorker(deps) {
  *     catch (e) { store.transition(id, 'failed', { error: e.message }); return }
  *     store.update(id, { commit })
  *     (if aborted during pulling -> 'failed' with error 'Service shutting down')
- *  A resume job (job.resume_of) skips step 2: no git at all, it only logs "resume: workspace left as-is" and, for an
- *  in-place project, runs gitSync.checkFolder() (a failure ends the job 'failed'). Its commit stays null.
+ *  A resume job (job.resume_of) skips step 2: no git at all, it only logs "resume: workspace left as-is" and runs the
+ *  folder check: gitSync.checkFolder() for an in-place project, gitSync.checkWorkspace() for a custom workspace path
+ *  (a failure ends the job 'failed'). Its commit stays null.
  *  3. store.transition(id, 'running')
  *  4. out = await claudeRunner.run({ sessionId: job.session_id (resumeSessionId instead when job.resume_of is set),
  *                                   prompt: job.prompt, cwd: (sync's cwd, i.e. the realpath, for in-place) ?? workspaceDir, log: line => store.appendLog(id, line),
@@ -292,6 +293,7 @@ export async function processJob(deps, id, signal) {
         log('resume: workspace left as-is');
         commit = null;
         if (inPlace) cwd = gitSync.checkFolder();
+        else gitSync.checkWorkspace?.();
       } else {
         ({ commit, cwd = workspaceDir, dirty: dirtyBefore = null } = await gitSync.sync(job.branch, log, signal));
       }

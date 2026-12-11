@@ -1243,3 +1243,91 @@ test('a resume job that asks again opens a new request keeping the original prom
     assert.deepEqual([next.job_id, next.prompt, r.request_id], [r.id, 'p', next.id]);
   });
 });
+
+// ---- custom workspace path jobs (custom-workspace-path 003) --------------------------------------------------------
+import { submitJob } from '../src/jobs.js';
+import { runProcess } from '../src/lib/processRunner.js';
+
+/** Worker + real registry + real git + fake claude, with one repo "web" pointing at a custom folder. */
+async function withCustomRepo(fn) {
+  const fx = createGitFixture();
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'wk-cw-')));
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+    const store = createJobStore();
+    const wsRoot = path.join(base, 'ws');
+    fs.mkdirSync(wsRoot);
+    const folder = path.join(base, 'srv', 'app');
+    fs.mkdirSync(path.dirname(folder));
+    const gitCalls = [];
+    const claudeCalls = [];
+    const reg = createRepoRegistry({
+      repoStore, jobs: store, workspaceRoot: wsRoot, gitTimeoutMs: 30_000, allowLocal: true, log: silent,
+      protectedPaths: [['WORKSPACE_ROOT', wsRoot]], homeDir: path.join(base, 'home'), homeDenied: [],
+      gitSyncFactory: (o) => createGitSync({ ...o, run: (s) => { gitCalls.push(s.args); return runProcess(s); } }),
+    });
+    reg.create({ id: 'web', url: fx.originUrl, workspacePath: folder }, { actor: 'ops', ip: null });
+    const real = createClaudeRunner({ claudeBin: FAKE_CLAUDE, permissionMode: 'bypassPermissions', maxTurns: 5, timeoutMs: 10_000, killGraceMs: 200 });
+    const claudeRunner = { run: (a) => { claudeCalls.push(a); return real.run(a); } };
+    const worker = createWorker({ store, repos: reg, claudeRunner, logger: silent });
+    const done = async (job) => { worker.enqueue(job.id); await worker.onIdle(); return job; };
+    await fn({ fx, base, folder, wsRoot, store, reg, worker, done, gitCalls, claudeCalls });
+  } finally {
+    closeDb(db);
+    fx.cleanup();
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+}
+
+test('custom 003 AC1/AC2: jobs clone into the folder, run claude there; later jobs reuse it, default branch when absent', async () => {
+  await withCustomRepo(async ({ fx, folder, wsRoot, store, reg, worker, gitCalls, claudeCalls }) => {
+    const submit = async (body) => {
+      const r = submitJob({ store, worker, logger: silent }, { repo: reg.get('web').config, body, actor: 'api' });
+      await worker.onIdle();
+      assert.equal(r.job.status, 'succeeded', r.job.error);
+      return r.job;
+    };
+    const first = await submit({ prompt: '[[fake:cat=README.md]]' });
+    assert.equal(first.branch, 'main');
+    assert.ok(fx.head('main').startsWith(first.commit));
+    assert.match(first.result, /main/);
+    assert.equal(claudeCalls[0].cwd, folder);
+    assert.equal(gitCalls[0][0], 'clone');
+    assert.equal(gitCalls[0].at(-1), folder);
+    assert.equal(fs.existsSync(path.join(wsRoot, 'web')), false);
+
+    gitCalls.length = 0;
+    const second = await submit({ prompt: '[[fake:cat=README.md]]', branch: 'dev' });
+    assert.ok(fx.head('dev').startsWith(second.commit));
+    assert.match(second.result, /dev/);
+    assert.ok(!gitCalls.some((a) => a[0] === 'clone'));
+  });
+});
+
+test('custom 003 AC3: a resume job passes the guard, runs no git and resumes claude in the folder', async () => {
+  await withCustomRepo(async ({ folder, store, done, gitCalls, claudeCalls }) => {
+    fs.mkdirSync(folder);
+    const job = await done(store.create({ prompt: 'blue', branch: 'main', repoId: 'web', ...RESUME }));
+    assert.equal(job.status, 'succeeded', job.error);
+    assert.deepEqual(gitCalls, []);
+    assert.deepEqual([claudeCalls[0].cwd, claudeCalls[0].resumeSessionId], [folder, 'sess-1']);
+  });
+});
+
+test('custom 003 AC3: new and resume jobs fail in pulling when the folder became a symlink; claude is not started', async () => {
+  await withCustomRepo(async ({ base, folder, store, done, gitCalls, claudeCalls }) => {
+    const target = path.join(base, 'target');
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, 'precious'), 'x');
+    fs.symlinkSync(target, folder);
+    for (const extra of [{}, RESUME]) {
+      const job = await done(store.create({ prompt: 'p', branch: 'main', repoId: 'web', ...extra }));
+      assert.deepEqual([job.status, job.error], ['failed', 'git validate failed: workspacePath now resolves to a different path (symlink changed)']);
+      assert.deepEqual(job.history.map((h) => h.status), ['queued', 'pulling', 'failed']);
+    }
+    assert.deepEqual([gitCalls, claudeCalls], [[], []]);
+    assert.deepEqual(fs.readdirSync(target), ['precious']);
+  });
+});
