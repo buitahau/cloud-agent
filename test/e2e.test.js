@@ -2613,3 +2613,166 @@ describe('custom workspace path folder check through the admin API (custom-works
     assert.deepEqual(statuses, [201, 409], `statuses: ${statuses}`);
   });
 });
+
+// ---- custom workspace path, startup check (custom-workspace-path 007) ---------------------------------------------------
+// Each test has its own temp DB and folders. A custom-path repo is added through the admin API while a service runs, the
+// service is stopped, the config or the folder is changed, and the service is started again (or its start is expected to
+// fail). The job in E2E-1 uses test-support/fake-claude.js as CLAUDE_BIN: the startup check is about the service and the
+// clone, not the claude CLI. CLAUDE_AUTH_PROBE=false keeps the subscription out of it. Named "007 E2E-n" like the blocks above.
+
+describe('custom workspace path startup check (custom-workspace-path 007, no real claude run)', { skip: SKIP, timeout: 300_000 }, () => {
+  const FAKE_CLAUDE = path.join(ROOT, 'test-support', 'fake-claude.js');
+  const SU_ADMIN_USER = 'e2e-admin';
+
+  /** One test's world: DB under dir/db (never inside a WORKSPACE_ROOT), default workspaces, a custom folder dir/custom/app. */
+  async function setup(name) {
+    const { createGitFixture } = await import('../test-support/gitFixture.js');
+    const fixture = createGitFixture();
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), `e2e-startup-${name}-`)));
+    const st = {
+      fixture,
+      dir,
+      db: path.join(dir, 'db', 'cloud-agent.db'),
+      workspaces: path.join(dir, 'workspaces'),
+      custom: path.join(dir, 'custom', 'app'),
+      apiKey: crypto.randomBytes(24).toString('base64url'),
+      adminPassword: crypto.randomBytes(24).toString('base64url'),
+      masterKey: crypto.randomBytes(32).toString('base64'),
+      svc: null,
+    };
+    st.env = (workspaceRoot) => ({
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: st.db,
+      WORKSPACE_ROOT: workspaceRoot,
+      ALLOW_LOCAL_REPOS: 'true',
+      API_KEY: st.apiKey,
+      MASTER_KEY: st.masterKey,
+      ADMIN_USER: SU_ADMIN_USER,
+      ADMIN_PASSWORD: st.adminPassword,
+      CLAUDE_BIN: FAKE_CLAUDE,
+      CLAUDE_AUTH_PROBE: 'false',
+    });
+    return st;
+  }
+
+  async function teardown(st) {
+    if (!st) return;
+    await stopIsolatedService(st.svc);
+    st.fixture.cleanup();
+    fs.rmSync(st.dir, { recursive: true, force: true });
+  }
+
+  const adminCall = (st, method, p, body) => fetch(`${st.svc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${SU_ADMIN_USER}:${st.adminPassword}`).toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  /** Starts (or restarts) the service on the given WORKSPACE_ROOT. */
+  const start = async (st, workspaceRoot) => { st.svc = await spawnIsolatedService(st.env(workspaceRoot)); return st.svc; };
+  const stop = async (st) => { await stopIsolatedService(st.svc); st.svc = null; };
+
+  /** Starts the service with the env and waits for it to exit; returns its exit code and combined log. */
+  function startExpectingExit(env) {
+    return new Promise((resolve, reject) => {
+      const child = spawn(process.execPath, [path.join(ROOT, 'src', 'index.js')], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+      let log = '';
+      child.stdout.setEncoding('utf8').on('data', (c) => { log += c; });
+      child.stderr.setEncoding('utf8').on('data', (c) => { log += c; });
+      const killer = setTimeout(() => { child.kill('SIGTERM'); reject(new Error(`service still running after 60s:\n${log}`)); }, 60_000);
+      child.on('exit', (code) => { clearTimeout(killer); resolve({ code, log }); });
+    });
+  }
+
+  /** Clones the test repo by hand into the custom folder (what an operator does before adopting it). */
+  function cloneCustom(st) {
+    fs.mkdirSync(path.dirname(st.custom), { recursive: true });
+    execFileSync('git', ['clone', st.fixture.originUrl, st.custom], { stdio: ['ignore', 'pipe', 'pipe'] });
+  }
+
+  async function addCustomRepo(st, id, workspacePath) {
+    const res = await adminCall(st, 'POST', '/admin/api/repos', { id, url: st.fixture.originUrl, defaultBranch: 'main', workspacePath });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+  }
+
+  const customLines = (log) => log.split('\n').filter((l) => /custom folder/.test(l));
+
+  test('007 E2E-1 / AC3: after the custom folder is removed, a restart starts with exactly one bind-mount warning for that repo, and the next job clones into the folder', async () => {
+    const st = await setup('missing');
+    try {
+      cloneCustom(st);
+      await start(st, st.workspaces);
+      await addCustomRepo(st, 'startup-missing', st.custom);
+      await stop(st);
+
+      fs.rmSync(st.custom, { recursive: true, force: true });
+      await start(st, st.workspaces);
+      assert.match(st.svc.log, /Listening on :\d+/);
+      const lines = customLines(st.svc.log);
+      assert.deepEqual(lines, [`[startup] repo startup-missing: custom folder ${st.custom} does not exist; it will be cloned on the next job (in Docker, check the bind mount)`], st.svc.log);
+
+      const res = await fetch(`${st.svc.base}/startup-missing/run-agent`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-api-key': st.apiKey },
+        body: JSON.stringify({ prompt: 'say hello' }),
+      });
+      const queued = await res.text();
+      assert.equal(res.status, 202, queued);
+      const id = JSON.parse(queued).id;
+      let job;
+      const end = Date.now() + 120_000;
+      while (Date.now() < end) {
+        job = await (await fetch(`${st.svc.base}/startup-missing/run-agent/${id}`, { headers: { 'x-api-key': st.apiKey } })).json();
+        if (['succeeded', 'failed', 'timeout'].includes(job.status)) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      assert.equal(job.status, 'succeeded', `status=${job.status} error=${job.error}\nlogs_tail:\n${job.logs_tail}`);
+      assert.ok(fs.existsSync(path.join(st.custom, '.git')), 'the job cloned into the custom folder');
+      assert.ok(fs.existsSync(path.join(st.custom, 'README.md')), 'the clone has the repo files');
+      assert.ok(!fs.existsSync(path.join(st.workspaces, 'startup-missing')), 'nothing cloned into the default workspace');
+    } finally {
+      await teardown(st);
+    }
+  });
+
+  test('007 E2E-2 / AC1: a restart with WORKSPACE_ROOT changed to a parent of a stored custom path refuses to start; the startup error names the repo and the rule', async () => {
+    const st = await setup('inside');
+    try {
+      cloneCustom(st);
+      await start(st, st.workspaces);
+      await addCustomRepo(st, 'startup-inside', st.custom);
+      await stop(st);
+
+      // dir/custom is the new WORKSPACE_ROOT: it contains the stored custom path and does not contain the DB (dir/db).
+      const { code, log } = await startExpectingExit(st.env(path.join(st.dir, 'custom')));
+      assert.notEqual(code, 0, log);
+      assert.match(log, /Invalid repos in /, log);
+      assert.match(log, /repo "startup-inside": workspacePath must not be, contain or be inside WORKSPACE_ROOT/, log);
+      assert.ok(!/Listening on :/.test(log), 'the service did not start');
+    } finally {
+      await teardown(st);
+    }
+  });
+
+  test('gap 007 (AC3): with the custom folder present, a restart logs no custom-folder line and starts', async () => {
+    const st = await setup('present');
+    try {
+      cloneCustom(st);
+      await start(st, st.workspaces);
+      await addCustomRepo(st, 'startup-present', st.custom);
+      await stop(st);
+
+      await start(st, st.workspaces);
+      assert.match(st.svc.log, /Listening on :\d+/);
+      assert.deepEqual(customLines(st.svc.log), [], st.svc.log);
+    } finally {
+      await teardown(st);
+    }
+  });
+});

@@ -58,7 +58,20 @@ function validateMeta(r, problems) {
  */
 export function isSameOrInside(child, parent) {
   const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  // A name that only starts with ".." (e.g. "..sub") is a child; only a ".." segment leaves the parent.
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+}
+
+/**
+ * The overlap rule of project folders (feature custom-workspace-path F4): the entries whose folder equals, contains
+ * or is inside `folder`. Entries without a folder (default workspace) never overlap.
+ * @template {{ folder: string|null }} T
+ * @param {string} folder  absolute
+ * @param {T[]} others
+ * @returns {T[]} in the order given
+ */
+export function findOverlaps(folder, others) {
+  return others.filter((o) => o.folder && (isSameOrInside(folder, o.folder) || isSameOrInside(o.folder, folder)));
 }
 
 /**

@@ -41,7 +41,8 @@ import { createApp, startServer } from './server.js';
  *       db = openDb(DB_FILE); migrate(db); repoStore = createRepoStore(...)
  *       verifyAndRotateSecrets: every stored token must decrypt with MASTER_KEY / MASTER_KEY_PREVIOUS; tokens
  *         on a previous key are re-encrypted to MASTER_KEY ("Re-encrypted N secret(s) to key <kid>")
- *       checkStoredRepos: invalid rows are fatal; missing ssh key / missing https token only warn
+ *       checkStoredRepos: invalid rows are fatal (incl. a stored custom workspace path that breaks the path or overlap
+ *         rules); missing ssh key / missing https token only warn; a missing custom folder logs one "[startup]" line
  *     console.log(`Database: <file> (schema vN[, migrated from vM], key <kid>)`)
  *       tokenVars = findEnvVarsHoldingTokens(repoStore, process.env): env vars holding a stored token -> one WARNING each
  *     secretEnvNames = their names (hidden from claude and git; GIT_TOKEN* are always stripped)
@@ -113,7 +114,13 @@ export async function main() {
     const { from, to } = migrate(db);
     repoStore = createRepoStore({ db, keyRing: config.keyRing });
     verifyAndRotateSecrets({ store: repoStore, keyRing: config.keyRing, log });
-    const checked = checkStoredRepos(repoStore, { allowLocal: config.allowLocalRepos, sshKeysDir: config.sshKeysDir, existingSourceRoots: config.existingSourceRoots });
+    const checked = checkStoredRepos(repoStore, {
+      allowLocal: config.allowLocalRepos,
+      sshKeysDir: config.sshKeysDir,
+      existingSourceRoots: config.existingSourceRoots,
+      pathRules: { protectedPaths: config.protectedPaths, homeDir: config.homeDir, homeDenied: config.homeDenied },
+      log,
+    });
     for (const w of checked.warnings) console.warn(`WARNING: ${w}`);
     if (checked.problems.length) throw new Error(`Invalid repos in ${config.dbFile}:\n  - ${checked.problems.join('\n  - ')}`);
     tokenVars = findEnvVarsHoldingTokens(repoStore, process.env);

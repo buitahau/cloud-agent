@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import { tx } from './db.js';
 import { encryptSecret, decryptSecret, needsRotation, reencryptSecret, originOf, SecretDecryptError } from './secrets.js';
-import { validateRepoInput, validateToken, isSameOrInside } from './lib/repoValidate.js';
+import { validateRepoInput, validateToken, validateWorkspacePath, findOverlaps, isSameOrInside } from './lib/repoValidate.js';
 
 /** Name of the per-repo https token in repo_secrets. */
 export const TOKEN = 'token';
@@ -280,17 +280,64 @@ export function verifyAndRotateSecrets({ store, keyRing, log = { info: console.l
 }
 
 /**
- * Startup: re-validate stored repos against the current rules (ALLOW_LOCAL_REPOS, SSH_KEYS_DIR).
+ * Startup: overlaps between stored folders where at least one side is a custom workspace path. Each pair once.
+ * Compares the stored (normalized at create time) strings; symlinks added later are for the job-time guard (task 003).
+ * @param {RepoRecord[]} records
+ * @returns {{ problems: string[], ids: Set<string> }}  problems name both repos; ids = every repo in an overlap
+ */
+function customOverlaps(records) {
+  const problems = [];
+  /** @type {Set<string>} */
+  const ids = new Set();
+  /** @type {{ id: string, folder: string, custom: boolean }[]} */
+  const seen = [];
+  for (const rec of records) {
+    const folder = rec.sourcePath ?? rec.workspacePath;
+    if (!folder) continue;
+    const custom = rec.sourcePath == null;
+    for (const other of findOverlaps(folder, seen)) {
+      if (!custom && !other.custom) continue; // two in-place rows: not a custom workspace path matter
+      problems.push(`repo "${rec.id}": ${custom ? 'workspacePath' : 'sourcePath'} ${folder} overlaps project "${other.id}" (${other.folder})`);
+      ids.add(rec.id).add(other.id);
+    }
+    seen.push({ id: rec.id, folder, custom });
+  }
+  return { problems, ids };
+}
+
+/**
+ * True only when nothing is at `p`. A lookup that fails otherwise (e.g. EACCES) does not tell, so it is not "missing".
+ * @param {string} p
+ */
+function isMissing(p) {
+  try {
+    fs.statSync(p);
+    return false;
+  } catch (err) {
+    return err.code === 'ENOENT' || err.code === 'ENOTDIR';
+  }
+}
+
+/**
+ * Startup: re-validate stored repos against the current rules (ALLOW_LOCAL_REPOS, SSH_KEYS_DIR, and for custom
+ * workspace paths the format, deny-list and overlap rules).
+ * Custom-path rows get the clone rules too. Existence and writability of a custom folder are not required (they can
+ * change at run time): a missing one only logs a line.
  * @param {Pick<RepoStore, 'list'|'tokenInfo'>} store
  * In-place rows (sourcePath != null; never test `kind`, clone-from-local-path rows are also 'local') skip the
  * ALLOW_LOCAL_REPOS rule: their folder must exist (warning) and lie inside existingSourceRoots (fatal).
- * @param {{ allowLocal: boolean, sshKeysDir: string|null, existingSourceRoots?: string[] }} opts
+ * @param {{ allowLocal: boolean, sshKeysDir: string|null, existingSourceRoots?: string[],
+ *           pathRules?: import('./lib/repoValidate.js').PathRules|null, log?: { warn: (m: string) => void } }} opts
+ *   pathRules = rules of a custom `workspacePath`, from the config; without them a stored custom path is a problem.
+ *   log receives the missing-folder lines (printed as they are, without a "WARNING: " prefix).
  * @returns {{ problems: string[], warnings: string[] }}  problems are fatal; warnings only affect that repo's jobs
  */
-export function checkStoredRepos(store, { allowLocal, sshKeysDir, existingSourceRoots = [] }) {
+export function checkStoredRepos(store, { allowLocal, sshKeysDir, existingSourceRoots = [], pathRules = null, log = { warn: console.warn } }) {
   const problems = [];
   const warnings = [];
-  for (const rec of store.list()) {
+  const records = store.list();
+  const overlaps = customOverlaps(records);
+  for (const rec of records) {
     if (rec.sourcePath != null) {
       if (!existingSourceRoots.length) {
         problems.push(`repo "${rec.id}": in-place project but EXISTING_SOURCE_ROOTS is not set (feature off)`);
@@ -308,7 +355,17 @@ export function checkStoredRepos(store, { allowLocal, sshKeysDir, existingSource
       }
       continue;
     }
-    // TODO(custom-workspace-path 007): re-check the stored workspacePath here; until then only the clone rules apply.
+    if (rec.workspacePath != null) {
+      const w = pathRules
+        ? validateWorkspacePath(rec.workspacePath, pathRules, { checkFs: false })
+        : { ok: false, problems: ['workspacePath is not supported here'] };
+      if (!w.ok) {
+        for (const p of w.problems) problems.push(`repo "${rec.id}": ${p}`);
+      } else if (!overlaps.ids.has(rec.id) && isMissing(rec.workspacePath)) {
+        log.warn(`[startup] repo ${rec.id}: custom folder ${rec.workspacePath} does not exist; it will be cloned on the next job (in Docker, check the bind mount)`);
+      }
+    }
+    // The path is checked above (without the existence rules of a create), so it is left out here.
     const v = validateRepoInput({ ...rec, workspacePath: null }, { allowLocal, sshKeysDir, checkKeyFile: false });
     if (!v.ok) {
       for (const p of v.problems) problems.push(`repo "${rec.id}": ${p}`);
@@ -325,6 +382,7 @@ export function checkStoredRepos(store, { allowLocal, sshKeysDir, existingSource
       warnings.push(`repo "${rec.id}": no token stored (its jobs will fail to authenticate)`);
     }
   }
+  problems.push(...overlaps.problems);
   return { problems, warnings };
 }
 

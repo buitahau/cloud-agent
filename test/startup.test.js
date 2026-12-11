@@ -465,3 +465,46 @@ test('wiring: DELETE of a project with an open request is 409 until it is abando
     s.cleanup();
   }
 });
+
+/** Import three local repos into a fresh cwd, then set stored custom paths directly (import has no workspacePath). */
+function withCustomPaths(paths) {
+  const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'startup-')));
+  const ids = ['one', 'two', 'three'];
+  fs.writeFileSync(path.join(cwd, 'repos.json'), JSON.stringify({ repos: ids.map((id) => ({ id, url: path.join(cwd, `${id}.git`) })) }));
+  const err = [];
+  assert.equal(runCli(['import', 'repos.json'], { env: { API_KEY: 'k', MASTER_KEY: MK, ALLOW_LOCAL_REPOS: 'true' }, cwd, out: () => {}, err: (m) => err.push(m) }), 0, err.join('\n'));
+  const db = openDb(path.join(cwd, 'data', 'cloud-agent.db'));
+  for (const [id, p] of Object.entries(paths(cwd))) db.prepare('UPDATE repos SET workspace_path = ? WHERE id = ?').run(p, id);
+  closeDb(db);
+  return cwd;
+}
+
+test('custom workspace paths: starts, with exactly one line per missing folder and none otherwise', async () => {
+  // Folders outside the service's cwd, which is itself a protected path.
+  const folders = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'custom-')));
+  fs.mkdirSync(path.join(folders, 'there'));
+  const cwd = withCustomPaths(() => ({ one: path.join(folders, 'gone'), two: path.join(folders, 'there') })); // three: default
+  const s = startService({ CLAUDE_AUTH_PROBE: 'false' }, { cwd });
+  try {
+    await s.waitFor(/Listening on :\d+/);
+    s.child.kill('SIGTERM');
+    assert.equal((await s.withTimeout(10_000)).code, 0);
+    const lines = `${s.out()}\n${s.err()}`.split('\n').filter((l) => l.includes('custom folder'));
+    assert.deepEqual(lines, [`[startup] repo one: custom folder ${path.join(folders, 'gone')} does not exist; it will be cloned on the next job (in Docker, check the bind mount)`]);
+  } finally { s.child.kill('SIGKILL'); s.cleanup(); fs.rmSync(folders, { recursive: true, force: true }); }
+});
+
+test('custom workspace paths: a path inside WORKSPACE_ROOT or overlapping another fails startup with one error', async () => {
+  const folders = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'custom-')));
+  const cwd = withCustomPaths(() => ({
+    one: path.join(folders, 'ws', 'app'), two: path.join(folders, 'p'), three: path.join(folders, 'p', 'sub'),
+  }));
+  const s = startService({ WORKSPACE_ROOT: path.join(folders, 'ws') }, { cwd });
+  try {
+    assert.equal((await s.withTimeout(10_000)).code, 1);
+    assert.equal(s.err().match(/Invalid repos in /g)?.length, 1);
+    assert.match(s.err(), /- repo "one": workspacePath must not be, contain or be inside WORKSPACE_ROOT/);
+    assert.match(s.err(), /- repo "three": workspacePath .* overlaps project "two"/);
+    assert.ok(!s.out().includes('Listening'));
+  } finally { s.child.kill('SIGKILL'); s.cleanup(); fs.rmSync(folders, { recursive: true, force: true }); }
+});

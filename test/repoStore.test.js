@@ -9,6 +9,7 @@ import path from 'node:path';
 import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing, deriveKeyId, SecretDecryptError } from '../src/secrets.js';
+import { loadConfig } from '../src/config.js';
 import { createRepoStore, verifyAndRotateSecrets, checkStoredRepos, findEnvVarsHoldingTokens, SecretCheckError } from '../src/repoStore.js';
 
 const K1 = crypto.randomBytes(32);
@@ -353,4 +354,184 @@ test('updateRepo keeps source_path when the object has no sourcePath key; explic
   assert.equal(store.get('a').defaultBranch, 'dev');
   store.updateRepo('a', { id: 'a', url: '/x.git', kind: 'local', defaultBranch: 'dev', sshKeyPath: null, sourcePath: null });
   assert.equal(store.get('a').sourcePath, null);
+});
+
+// Custom workspace paths (task custom-workspace-path 007). The rules come from loadConfig, as in src/index.js.
+function customFixture() {
+  const base = fs.realpathSync(fs.mkdtempSync(path.join(tmp, 'custom-')));
+  const dir = (...p) => path.join(base, ...p);
+  for (const d of ['home', 'app', 'ws', 'keys', 'data', 'repos']) fs.mkdirSync(dir(d));
+  const config = loadConfig({
+    API_KEY: 'k', MASTER_KEY: K1.toString('base64'), HOME: dir('home'),
+    WORKSPACE_ROOT: dir('ws'), SSH_KEYS_DIR: dir('keys'), DB_FILE: dir('data', 'a.db'),
+  }, { cwd: dir('app') });
+  const pathRules = { protectedPaths: config.protectedPaths, homeDir: config.homeDir, homeDenied: config.homeDenied };
+  const lines = [];
+  const log = { info: (m) => lines.push(m), warn: (m) => lines.push(m) };
+  const opts = { allowLocal: true, sshKeysDir: null, existingSourceRoots: [dir('repos')], pathRules, log };
+  return { dir, opts, lines };
+}
+const custom = (id, workspacePath, url = '/x.git') => ({ id, url, kind: 'local', defaultBranch: 'main', sshKeyPath: null, workspacePath });
+const missingLine = (id, p) => `[startup] repo ${id}: custom folder ${p} does not exist; it will be cloned on the next job (in Docker, check the bind mount)`;
+
+test('checkStoredRepos: a stored custom path that now breaks a deny-list or format rule is fatal, naming repo and rule', () => {
+  const { dir, opts, lines } = customFixture();
+  const cases = [
+    ['in-ws', dir('ws', 'app'), /WORKSPACE_ROOT/],
+    ['in-keys', dir('keys', 'app'), /SSH_KEYS_DIR/],
+    ['is-home', dir('home'), /\$HOME or one of its parents/],
+    ['in-claude', dir('home', '.claude', 'app'), /\$HOME\/\.claude/],
+    ['dotdot-ws', dir('ws', '..app'), /WORKSPACE_ROOT/],
+    ['dotdot-keys', dir('keys', '..app'), /SSH_KEYS_DIR/],
+    ['dotdot-claude', dir('home', '.claude', '..app'), /\$HOME\/\.claude/],
+    ['relative', 'some/relative', /absolute path/],
+    ['empty', '', /must not be empty/],
+  ];
+  for (const [id, p, rule] of cases) {
+    const { store } = fresh();
+    store.insertRepo(custom(id, p));
+    const r = checkStoredRepos(store, opts);
+    assert.ok(r.problems.length >= 1, id);
+    assert.ok(r.problems.every((m) => m.startsWith(`repo "${id}": workspacePath `)), r.problems.join(' | '));
+    assert.ok(r.problems.some((m) => rule.test(m)), r.problems.join(' | '));
+  }
+  assert.deepEqual(lines, [], 'a refused path gets no missing-folder line');
+});
+
+test('checkStoredRepos: path problems and clone problems of every row are all collected', () => {
+  const { dir, opts } = customFixture();
+  const { store } = fresh();
+  store.insertRepo(custom('one', dir('ws', 'a')));
+  store.insertRepo(custom('two', dir('keys', 'b')));
+  const r = checkStoredRepos(store, { ...opts, allowLocal: false });
+  for (const id of ['one', 'two']) {
+    assert.ok(r.problems.some((m) => m.startsWith(`repo "${id}": workspacePath `)), r.problems.join(' | '));
+    assert.ok(r.problems.some((m) => m.startsWith(`repo "${id}": local repos`)), r.problems.join(' | '));
+  }
+});
+
+test('checkStoredRepos: without path rules a stored custom path is refused (fail closed)', () => {
+  const { dir, opts } = customFixture();
+  const { store } = fresh();
+  store.insertRepo(custom('one', dir('repos', 'a')));
+  const r = checkStoredRepos(store, { ...opts, pathRules: undefined });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /repo "one": workspacePath /);
+});
+
+test('checkStoredRepos: overlapping custom / in-place folders are fatal and name both repos', () => {
+  const { dir, opts } = customFixture();
+  const parent = dir('repos', 'p');
+  const child = path.join(parent, 'sub');
+  const pairs = [
+    ['equal customs (other spelling; the unique index refuses identical strings)', custom('aa', parent), custom('bb', `${parent}/`)],
+    ['nested customs', custom('aa', parent), custom('bb', child)],
+    ['containing customs', custom('aa', child), custom('bb', parent)],
+    ['custom inside in-place', inPlace('aa', parent), custom('bb', child)],
+    ['custom contains in-place', custom('aa', parent), inPlace('bb', child)],
+    ['custom equals in-place', custom('aa', parent), inPlace('bb', parent)],
+    ['child whose name starts with ".."', custom('aa', parent), custom('bb', path.join(parent, '..sub'))],
+  ];
+  fs.mkdirSync(child, { recursive: true });
+  for (const [name, a, b] of pairs) {
+    const { store } = fresh();
+    store.insertRepo(a);
+    store.insertRepo(b);
+    const r = checkStoredRepos(store, opts);
+    assert.equal(r.problems.length, 1, `${name}: ${r.problems.join(' | ')}`);
+    assert.match(r.problems[0], /overlaps/, name);
+    assert.ok(r.problems[0].includes('"aa"') && r.problems[0].includes('"bb"'), r.problems[0]);
+  }
+});
+
+test('checkStoredRepos: sibling folders and two overlapping in-place rows are not reported', () => {
+  const { dir, opts } = customFixture();
+  fs.mkdirSync(dir('repos', 'p', 'sub'), { recursive: true });
+  const { store } = fresh();
+  store.insertRepo(custom('one', dir('repos', 'app')));
+  store.insertRepo(custom('two', dir('repos', 'app-2')));
+  store.insertRepo(inPlace('three', dir('repos', 'p')));
+  store.insertRepo(inPlace('four', dir('repos', 'p', 'sub')));
+  assert.deepEqual(checkStoredRepos(store, opts).problems, []);
+});
+
+test('checkStoredRepos: one exact line per missing custom folder; none for an existing or default one', () => {
+  const { dir, opts, lines } = customFixture();
+  fs.mkdirSync(dir('repos', 'there'));
+  const { store } = fresh();
+  store.insertRepo(custom('gone', dir('repos', 'gone')));
+  store.insertRepo(custom('there', dir('repos', 'there')));
+  store.insertRepo(custom('dflt', null));
+  store.insertRepo(custom('gone2', dir('repos', 'no', 'parent')));
+  const r = checkStoredRepos(store, opts);
+  assert.deepEqual(r, { problems: [], warnings: [] });
+  assert.deepEqual(lines, [missingLine('gone', dir('repos', 'gone')), missingLine('gone2', dir('repos', 'no', 'parent'))]);
+});
+
+test('checkStoredRepos: an overlapping row with a missing folder is fatal without the missing-folder line', () => {
+  const { dir, opts, lines } = customFixture();
+  const { store } = fresh();
+  store.insertRepo(custom('aa', dir('repos', 'p')));
+  store.insertRepo(custom('bb', dir('repos', 'p', 'sub')));
+  store.insertRepo(custom('free', dir('repos', 'free')));
+  assert.equal(checkStoredRepos(store, opts).problems.length, 1);
+  assert.deepEqual(lines, [missingLine('free', dir('repos', 'free'))]);
+});
+
+test('checkStoredRepos: a folder that cannot be looked up (EACCES) is not reported as missing', (t) => {
+  if (process.getuid?.() === 0) return t.skip('root can search any folder');
+  const { dir, opts, lines } = customFixture();
+  const locked = dir('repos', 'locked');
+  fs.mkdirSync(path.join(locked, 'app'), { recursive: true });
+  const { store } = fresh();
+  store.insertRepo(custom('one', path.join(locked, 'app')));
+  fs.chmodSync(locked, 0o000);
+  try {
+    assert.deepEqual(checkStoredRepos(store, opts), { problems: [], warnings: [] });
+    assert.deepEqual(lines, []);
+  } finally {
+    fs.chmodSync(locked, 0o700);
+  }
+});
+
+test('checkStoredRepos: non-writable folders and ancestors are not fatal', () => {
+  const { dir, opts, lines } = customFixture();
+  const ro = dir('repos', 'ro');
+  const roParent = dir('repos', 'ro-parent');
+  fs.mkdirSync(ro);
+  fs.mkdirSync(roParent);
+  fs.chmodSync(ro, 0o500);
+  fs.chmodSync(roParent, 0o500);
+  try {
+    const { store } = fresh();
+    store.insertRepo(custom('ro', ro));
+    store.insertRepo(custom('under-ro', path.join(roParent, 'gone')));
+    assert.deepEqual(checkStoredRepos(store, opts), { problems: [], warnings: [] });
+    assert.deepEqual(lines, [missingLine('under-ro', path.join(roParent, 'gone'))]);
+  } finally {
+    fs.chmodSync(ro, 0o700);
+    fs.chmodSync(roParent, 0o700);
+  }
+});
+
+test('checkStoredRepos: custom rows get the normal clone checks (fatal URL / kind rules, credential warnings)', () => {
+  const { dir, opts } = customFixture();
+  const { db, store } = fresh();
+  store.insertRepo(custom('loc', dir('repos', 'loc')));
+  let r = checkStoredRepos(store, { ...opts, allowLocal: false });
+  assert.equal(r.problems.length, 1);
+  assert.match(r.problems[0], /repo "loc": local repos .*ALLOW_LOCAL_REPOS/);
+
+  store.deleteRepo('loc');
+  store.insertRepo({ ...https('web'), workspacePath: dir('repos', 'web') });
+  store.insertRepo({ id: 'api', url: 'git@h:o/r', kind: 'ssh', defaultBranch: 'main', sshKeyPath: path.join(tmp, 'missing'), workspacePath: dir('repos', 'api') });
+  r = checkStoredRepos(store, opts);
+  assert.deepEqual(r.problems, []);
+  assert.equal(r.warnings.length, 2);
+  assert.ok(r.warnings.some((w) => /repo "web": no token stored/.test(w)), r.warnings.join(' | '));
+  assert.ok(r.warnings.some((w) => /repo "api": sshKeyPath does not exist/.test(w)), r.warnings.join(' | '));
+
+  db.prepare("UPDATE repos SET kind = 'local' WHERE id = 'web'").run();
+  r = checkStoredRepos(store, opts);
+  assert.ok(r.problems.some((p) => /repo "web": stored kind does not match/.test(p)), r.problems.join(' | '));
 });

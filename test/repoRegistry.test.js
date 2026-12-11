@@ -923,8 +923,9 @@ test('custom path: remove keeps the folder (it is outside WORKSPACE_ROOT)', () =
   assert.ok(fs.existsSync(path.join(p, 'file')));
 });
 
-test('custom path: the startup check of stored repos applies only the clone checks', () => {
+test('custom path: a repo created with a not-yet-cloned folder passes the startup check', () => {
   const f = customFixture();
   f.make().create(custom('web', path.join(f.base, 'gone')), CTX);
-  assert.deepEqual(checkStoredRepos(f.store, { allowLocal: false, sshKeysDir: null }), { problems: [], warnings: [] });
+  const opts = { allowLocal: false, sshKeysDir: null, pathRules: f.pathRules, log: { warn() {} } };
+  assert.deepEqual(checkStoredRepos(f.store, opts), { problems: [], warnings: [] });
 });

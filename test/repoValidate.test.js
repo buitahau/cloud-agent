@@ -97,6 +97,15 @@ test('isSameOrInside', () => {
   assert.equal(isSameOrInside('/a', '/'), true);
 });
 
+test('isSameOrInside: a name that only starts with ".." is a child, not the parent', () => {
+  assert.equal(isSameOrInside('/ws/..evil', '/ws'), true);
+  assert.equal(isSameOrInside('/ws/..evil/app', '/ws'), true);
+  assert.equal(isSameOrInside('/ws/...', '/ws'), true);
+  assert.equal(isSameOrInside('/ws', '/ws/..evil'), false);
+  assert.equal(isSameOrInside('/', '/ws'), false);
+  assert.equal(isSameOrInside('/other/..evil', '/ws'), false);
+});
+
 // ---- in-place projects (sourcePath) ----------------------------------------------------------------------------
 const base = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'rv-ip-')));
 after(() => fs.rmSync(base, { recursive: true, force: true }));
