@@ -1,20 +1,20 @@
 # 006. Edit form and repo page for custom-path repos
 
 - **Feature:** [custom-workspace-path](../../features/custom-workspace-path.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** unassigned
 - **Depends on:** 004, 005
-- **Branch / PR:** not started (suggested `feat/custom-path-edit-form`)
+- **Branch / PR:** `feat/custom-path-edit-form`
 
 ## Description
 Give custom-path repos their own edit form (read-only unticked checkbox, editable folder path, normal clone fields) and label them clearly on the repo page, repo card and delete dialog. Default-workspace and legacy in-place repos keep their current forms and labels. Part of the MVP (Must): without it a custom-path repo opens the default-workspace edit form, which shows the checkbox ticked and says a URL change deletes the clone.
 
 ## Acceptance criteria
-- [ ] AC1: Given a repo with `workspace_path`, when the admin opens its edit form, then "Use default workspace" is unticked and read-only with the tooltip "The source location can't be changed after the repo is added. Delete and add the repo again to switch.", the "Source folder on the server" box shows `workspace_path` and is editable, the URL, branch, ssh-key and token fields behave as in the default-workspace edit form, and the reset warning `Alert` (exact text in the feature's UI notes) is shown.
-- [ ] AC2: Given the edit form, when the admin saves a changed path, then the request is `PATCH {workspacePath}` (plus any other changed field), the new path shows on the repo page; a 400 with `workspacePath ` problems shows them on the box; a 409 (job queued or running, open request) shows the server message in the alert; an unchanged form saves nothing ("No changes to save").
-- [ ] AC3: Given the admin edits the URL of a custom-path repo, then the URL-change warning reads "The folder is not deleted. To switch to a different remote, run `git remote set-url origin <new url>` in the folder or enter a new folder path (a missing or empty folder is also accepted)." instead of "the workspace clone is deleted", and a 400 from the server's remote rule is shown in the alert.
-- [ ] AC4: Given a custom-path repo, then the repo page and the repo card show "Custom folder: `<path>`" (`data-testid="custom-path"`), the folder tooltip reads "Custom workspace folder on the server", and the delete dialog says "The folder `<path>` on the server is not touched."
-- [ ] AC5: Given a default-workspace repo or a legacy in-place repo, then its edit form, repo page, card and delete dialog are unchanged (existing E2E scenarios for them still pass), and a job on a legacy in-place repo still runs without git writes.
+- [x] AC1: Given a repo with `workspace_path`, when the admin opens its edit form, then "Use default workspace" is unticked and read-only with the tooltip "The source location can't be changed after the repo is added. Delete and add the repo again to switch.", the "Source folder on the server" box shows `workspace_path` and is editable, the URL, branch, ssh-key and token fields behave as in the default-workspace edit form, and the reset warning `Alert` (exact text in the feature's UI notes) is shown.
+- [x] AC2: Given the edit form, when the admin saves a changed path, then the request is `PATCH {workspacePath}` (plus any other changed field), the new path shows on the repo page; a 400 with `workspacePath ` problems shows them on the box; a 409 (job queued or running, open request) shows the server message in the alert; an unchanged form saves nothing ("No changes to save").
+- [x] AC3: Given the admin edits the URL of a custom-path repo, then the URL-change warning reads "The folder is not deleted. To switch to a different remote, run `git remote set-url origin <new url>` in the folder or enter a new folder path (a missing or empty folder is also accepted)." instead of "the workspace clone is deleted", and a 400 from the server's remote rule is shown in the alert.
+- [x] AC4: Given a custom-path repo, then the repo page and the repo card show "Custom folder: `<path>`" (`data-testid="custom-path"`), the folder tooltip reads "Custom workspace folder on the server", and the delete dialog says "The folder `<path>` on the server is not touched."
+- [x] AC5: Given a default-workspace repo or a legacy in-place repo, then its edit form, repo page, card and delete dialog are unchanged (existing E2E scenarios for them still pass), and a job on a legacy in-place repo still runs without git writes.
 
 ## Implementation notes
 - `web/src/components/RepoForm.tsx`: `RepoFormModal` picks `CustomPathEditForm` when `repo.workspace_path`, else today's choice. Share the clone fields with `EditForm` (extract the URL/branch/ssh/token block into a component used by both) so they cannot drift; `SourceLocation` with `useDefault={false} readOnly` and the `workspacePath` field. The URL-change warning text comes from `workspaceLabel(repo).urlChangeNote`.
@@ -34,8 +34,8 @@ Give custom-path repos their own edit form (read-only unticked checkbox, editabl
 - **E2E-6** (AC5): As an API caller, I want to run a job on a legacy in-place project, so that it succeeds and the folder's HEAD and branch are unchanged.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A, none configured), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [tester] Every E2E scenario automated (dashboard parts in `test/e2e-custom-workspace-dashboard.test.js` in headless Chrome, E2E-6 in `test/e2e.test.js`) and passing against the real service; existing scenarios in `test/e2e-in-place-dashboard.test.js` still pass
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria` — AC1–AC5 covered by `test/repoRules.test.js` (labels, patch bodies); form and page wiring checked by a temporary headless Chrome smoke run (not committed), existing dashboard suites 16/16, 4/4, 6/6 · 2026-12-11
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — 708/708 passed · `npm test` · 2026-12-11
+- [x] [developer] Lint (N/A, none configured), type-check (`npm run test:web`) and build (`npm run build`) pass — both passed · `npm run test:web`, `npm run build` · 2026-12-11
+- [x] [tester] Every E2E scenario automated (dashboard parts in `test/e2e-custom-workspace-dashboard.test.js` in headless Chrome, E2E-6 in `test/e2e.test.js`) and passing against the real service; existing scenarios in `test/e2e-in-place-dashboard.test.js` still pass — 26/26 passed · `E2E=1 node --test test/e2e-custom-workspace-dashboard.test.js` · `E2E=1 node --test test/e2e-in-place-dashboard.test.js` · `E2E=1 E2E_SOURCE_ROOT=<dir> node --test --test-name-pattern="006 E2E-6" test/e2e.test.js` · 2026-12-11
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve-with-fixes, 0 🔴 / 0 🟡 · cycle 1

@@ -2,12 +2,13 @@ import { Alert, App, Button, Checkbox, Form, Input, Modal, Select, Tooltip } fro
 import { useNavigate } from 'react-router';
 import { useCreateRepo, useSummary, useUpdateRepo } from '../api/queries';
 import { ApiError } from '../api/client';
-import type { RepoKind, RepoPatch, RepoStatus } from '../api/types';
+import type { RepoKind, RepoStatus } from '../api/types';
 import {
-  createBody, customPathPlaceholder, defaultWorkspacePath, descriptionProblem, hasCredentials, httpsOrigin, inPlacePatch, isAbsPath, MAX_DESCRIPTION_LENGTH,
-  MAX_TOKEN_LENGTH, metaChanges, REPO_ID_RE, RESERVED_REPO_IDS, splitProblems, statusFileProblem, TOKEN_BAD, tokenHint, tokenRequirement, tokenWillDrop,
-  urlKind, type MetaValues,
+  clonePatch, createBody, customPathPatch, customPathPlaceholder, defaultWorkspacePath, descriptionProblem, hasCredentials, httpsOrigin, inPlacePatch, isAbsPath, MAX_DESCRIPTION_LENGTH,
+  MAX_TOKEN_LENGTH, REPO_ID_RE, RESERVED_REPO_IDS, splitProblems, statusFileProblem, TOKEN_BAD, tokenHint, tokenRequirement, tokenWillDrop,
+  urlKind, workspaceLabel, type MetaValues,
 } from '../lib/repoRules';
+import { MonoPart } from './CustomPathInfo';
 import { ApiErrorAlert } from './QueryError';
 
 const enc = encodeURIComponent;
@@ -72,6 +73,15 @@ const problemsOf = (e: unknown) => (e instanceof ApiError ? (e.problems.length ?
 const isPathError = (e: unknown) => e instanceof ApiError && e.status === 400 && e.problems.length > 0
   && !e.problems.some((p) => /^(projectType|description|statusFile) /.test(p));
 
+/** Custom folder forms: folder problems (HTTP 400) go on the folder box; other problems and errors stay in the general alert. */
+function routeFolderError(err: Error | null, custom: boolean) {
+  const split = custom && err instanceof ApiError && err.status === 400 ? splitProblems(err.problems) : null;
+  const pathProblems = split?.path ?? [];
+  const otherError = !pathProblems.length ? err
+    : split?.other.length ? new ApiError(400, split.other.join('; '), split.other) : null;
+  return { pathProblems, otherError };
+}
+
 /** Server problems shown on a path field, overriding its client rules until the value changes. */
 const serverErrorProps = (problems: string[]) => (problems.length ? { validateStatus: 'error' as const, help: problems.join(' · ') } : {});
 
@@ -85,12 +95,12 @@ function SourcePathField({ roots, serverError }: { roots: string[]; serverError:
   );
 }
 
-/** Custom clone folder of a new repo; focused on mount, i.e. when the user unticks the checkbox. */
-function WorkspacePathField({ id, serverError }: { id: string; serverError: string[] }) {
+/** Custom clone folder; the create form focuses it on mount, i.e. when the user unticks the checkbox. */
+function WorkspacePathField({ id, serverError, autoFocus }: { id: string; serverError: string[]; autoFocus?: boolean }) {
   return (
     <Form.Item name="workspacePath" label={PATH_LABEL} rules={pathRules} {...serverErrorProps(serverError)}
       extra="Absolute path on the server (inside the container in Docker). An existing clone of this repo is reused; a missing or empty folder is cloned into.">
-      <Input className="mono" autoComplete="off" spellCheck={false} autoFocus placeholder={customPathPlaceholder(id)} />
+      <Input className="mono" autoComplete="off" spellCheck={false} autoFocus={autoFocus} placeholder={customPathPlaceholder(id)} />
     </Form.Item>
   );
 }
@@ -210,7 +220,10 @@ export function RepoFormModal(props: ModalProps) {
   return (
     <Modal open={open} title={props.mode === 'create' ? 'Add repository' : `Edit ${props.repo.id}`} footer={null}
       destroyOnHidden maskClosable={false} width={560} onCancel={onClose}>
-      {props.mode === 'create' ? <CreateForm onDone={onClose} /> : props.repo.in_place ? <InPlaceEditForm repo={props.repo} onDone={onClose} /> : <EditForm repo={props.repo} onDone={onClose} />}
+      {props.mode === 'create' ? <CreateForm onDone={onClose} />
+        : props.repo.workspace_path ? <CustomPathEditForm repo={props.repo} onDone={onClose} />
+        : props.repo.in_place ? <InPlaceEditForm repo={props.repo} onDone={onClose} />
+        : <EditForm repo={props.repo} onDone={onClose} />}
     </Modal>
   );
 }
@@ -225,12 +238,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
   // undefined on the first render, before the field registers: the default is ticked.
   const custom = Form.useWatch('useDefaultWorkspace', form) === false;
   const id = Form.useWatch('id', form) ?? '';
-  // Folder problems (HTTP 400) go on the folder box; other problems and errors stay in the general alert.
-  const err = create.error;
-  const split = custom && err instanceof ApiError && err.status === 400 ? splitProblems(err.problems) : null;
-  const pathProblems = split?.path ?? [];
-  const otherError = !pathProblems.length ? err
-    : split?.other.length ? new ApiError(400, split.other.join('; '), split.other) : null;
+  const { pathProblems, otherError } = routeFolderError(create.error, custom);
 
   const submit = (v: Values) => {
     create.mutate(createBody(v), {
@@ -256,7 +264,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
         <Input className="mono" autoComplete="off" spellCheck={false} placeholder="web" autoFocus />
       </Form.Item>
       <SourceLocation useDefault={!custom} defaultPath={defaultWorkspacePath(summary.data?.workspace_root, id)}
-        customField={<WorkspacePathField id={id} serverError={pathProblems} />} />
+        customField={<WorkspacePathField id={id} serverError={pathProblems} autoFocus />} />
       {custom && <CustomPathWarning />}
       <UrlField kind={kind} />
       <BranchField />
@@ -302,33 +310,18 @@ function InPlaceEditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => 
   );
 }
 
-function EditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void }) {
-  const [form] = Form.useForm<Values>();
-  const update = useUpdateRepo(r.id);
-  const { message } = App.useApp();
+const cloneInitial = (r: RepoStatus) =>
+  ({ url: r.url_display, defaultBranch: r.default_branch, sshKeyPath: r.auth.ssh_key_path ?? '', ...metaInitial(r) });
+
+/** URL (with the URL-change warning), branch, ssh key and token of a cloned repo, for both clone edit forms. */
+function CloneEditFields({ repo: r }: { repo: RepoStatus }) {
+  const form = Form.useFormInstance<Values>();
   const url = (Form.useWatch('url', form) ?? r.url_display).trim();
   const kind = urlKind(url);
   const urlChanged = url !== r.url_display;
   const need = tokenRequirement(r, url);
   const drops = tokenWillDrop(r, url);
   const busy = Boolean(r.running_job_id) || r.counts.pulling > 0;
-
-  const submit = (v: Values) => {
-    const nextUrl = v.url.trim();
-    const k = urlKind(nextUrl);
-    const patch: RepoPatch = {};
-    if (nextUrl !== r.url_display) patch.url = nextUrl;
-    const branch = v.defaultBranch.trim();
-    if (branch !== r.default_branch) patch.defaultBranch = branch;
-    if (k === 'ssh') {
-      const p = (v.sshKeyPath ?? '').trim();
-      if (p !== (r.auth.ssh_key_path ?? '')) patch.sshKeyPath = p; // only when changed: the server checks the file
-    }
-    if (k === 'https' && v.token) patch.token = v.token;
-    Object.assign(patch, metaChanges(v, r));
-    if (!Object.keys(patch).length) { message.info('No changes to save'); onDone(); return; }
-    update.mutate(patch, { onSuccess: () => { form.resetFields(); message.success(`Saved ${r.id}`); onDone(); } });
-  };
 
   const tokenLabel = need === 'required' ? 'Access token for the new URL' : r.auth.token ? 'Replace token (optional)' : 'Access token (optional)';
   const tokenExtra = need === 'required'
@@ -340,17 +333,13 @@ function EditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void })
       : 'No token stored: syncs will fail until one is set.';
 
   return (
-    <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
-      initialValues={{ useDefaultWorkspace: true, url: r.url_display, defaultBranch: r.default_branch, sshKeyPath: r.auth.ssh_key_path ?? '', ...metaInitial(r) }}
-      disabled={update.isPending} onValuesChange={() => { if (update.error) update.reset(); }} onFinish={submit}>
-      <ApiErrorAlert error={update.error} />
-      <SourceLocation useDefault readOnly defaultPath={r.workspace_dir} disabledReason={SOURCE_FIXED_TOOLTIP} />
+    <>
       <UrlField kind={kind} />
       {urlChanged && (
         <Alert type="warning" showIcon style={{ marginBottom: 16 }} title="Changing the URL"
           description={
             <ul style={{ margin: 0, paddingInlineStart: 18 }}>
-              <li>If it points to a different remote, the workspace clone is deleted; the next job clones again.</li>
+              <li><MonoPart text={workspaceLabel(r).urlChangeNote} part="git remote set-url origin <new url>" /></li>
               {busy && <li>A job is running: the server refuses URL changes until it finishes.</li>}
               {drops && <li>The stored token ({tokenHint(r.auth.token?.hint ?? '')}) is deleted{kind === 'https' ? ' and replaced by the one below' : ''}.</li>}
             </ul>
@@ -359,6 +348,55 @@ function EditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void })
       <BranchField />
       {kind === 'ssh' && <SshKeyField />}
       {need !== 'none' && <TokenField required={need === 'required'} label={tokenLabel} extra={tokenExtra} />}
+    </>
+  );
+}
+
+function CustomPathEditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void }) {
+  const [form] = Form.useForm<Values>();
+  const update = useUpdateRepo(r.id);
+  const { message } = App.useApp();
+  const { pathProblems, otherError } = routeFolderError(update.error, true);
+
+  const submit = (v: Values) => {
+    const patch = customPathPatch(r, v);
+    if (!Object.keys(patch).length) { message.info('No changes to save'); onDone(); return; }
+    update.mutate(patch, { onSuccess: () => { form.resetFields(); message.success(`Saved ${r.id}`); onDone(); } });
+  };
+
+  return (
+    <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
+      initialValues={{ useDefaultWorkspace: false, workspacePath: r.workspace_path ?? '', ...cloneInitial(r) }}
+      disabled={update.isPending} onValuesChange={() => { if (update.error) update.reset(); }} onFinish={submit}>
+      <ApiErrorAlert error={otherError} />
+      <SourceLocation useDefault={false} readOnly defaultPath={r.workspace_dir} disabledReason={SOURCE_FIXED_TOOLTIP}
+        customField={<WorkspacePathField id={r.id} serverError={pathProblems} />} />
+      <CustomPathWarning />
+      <CloneEditFields repo={r} />
+      <MetaFields />
+      <FormActions pending={update.isPending} okText="Save changes" onCancel={onDone} />
+    </Form>
+  );
+}
+
+function EditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void }) {
+  const [form] = Form.useForm<Values>();
+  const update = useUpdateRepo(r.id);
+  const { message } = App.useApp();
+
+  const submit = (v: Values) => {
+    const patch = clonePatch(r, v);
+    if (!Object.keys(patch).length) { message.info('No changes to save'); onDone(); return; }
+    update.mutate(patch, { onSuccess: () => { form.resetFields(); message.success(`Saved ${r.id}`); onDone(); } });
+  };
+
+  return (
+    <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
+      initialValues={{ useDefaultWorkspace: true, ...cloneInitial(r) }}
+      disabled={update.isPending} onValuesChange={() => { if (update.error) update.reset(); }} onFinish={submit}>
+      <ApiErrorAlert error={update.error} />
+      <SourceLocation useDefault readOnly defaultPath={r.workspace_dir} disabledReason={SOURCE_FIXED_TOOLTIP} />
+      <CloneEditFields repo={r} />
       <MetaFields />
       <FormActions pending={update.isPending} okText="Save changes" onCancel={onDone} />
     </Form>

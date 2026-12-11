@@ -9,7 +9,7 @@ import { validateRepoInput } from '../src/lib/repoValidate.js';
 const source = fs.readFileSync(new URL('../web/src/lib/repoRules.ts', import.meta.url), 'utf8');
 const {
   descriptionProblem, statusFileProblem, metaChanges, defaultWorkspacePath, inPlacePatch,
-  customPathPlaceholder, createBody, splitProblems,
+  customPathPlaceholder, createBody, splitProblems, customPathPatch, clonePatch, workspaceLabel,
 } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(source))}`);
 const serverOk = (extra) => validateRepoInput({ id: 'web', url: 'https://h/o/r', ...extra }).ok;
 
@@ -114,4 +114,69 @@ test('splitProblems matches the problems the server really sends (custom path 00
   assert.deepEqual(onBox, ['workspacePath is not supported here']);
   assert.equal(other.length, r.problems.length - 1);
   assert.ok(other.length >= 1, 'the URL problem stays in the general alert');
+});
+
+const CUSTOM = {
+  in_place: false, source_path: null, workspace_path: '/srv/a', workspace_dir: '/srv/a',
+  url_display: 'https://h/o/r', default_branch: 'main', project_type: 'dev', description: 'd', status_file: null,
+  auth: { kind: 'https', token: { hint: '1234' }, ssh_key_path: null },
+};
+const UNCHANGED = { url: 'https://h/o/r', defaultBranch: 'main', projectType: 'dev', description: 'd', statusFile: '', workspacePath: '/srv/a' };
+
+test('customPathPatch of an unchanged form saves nothing, also with surrounding spaces (custom path 006 AC2)', () => {
+  assert.deepEqual(customPathPatch(CUSTOM, UNCHANGED), {});
+  assert.deepEqual(customPathPatch(CUSTOM, { ...UNCHANGED, url: ' https://h/o/r ', defaultBranch: ' main ', workspacePath: '  /srv/a ', token: '' }), {});
+});
+
+test('customPathPatch adds the trimmed workspacePath only when it differs (custom path 006 AC2)', () => {
+  assert.deepEqual(customPathPatch(CUSTOM, { ...UNCHANGED, workspacePath: ' /srv/b ' }), { workspacePath: '/srv/b' });
+  // The server normalizes the path, so a trailing slash is sent and decided there.
+  assert.deepEqual(customPathPatch(CUSTOM, { ...UNCHANGED, workspacePath: '/srv/a/' }), { workspacePath: '/srv/a/' });
+});
+
+test('customPathPatch combines a URL and path change, and never sends sourcePath (custom path 006 AC2, AC3)', () => {
+  assert.deepEqual(customPathPatch(CUSTOM, { ...UNCHANGED, url: 'https://h/o/other', workspacePath: '/srv/b', token: 't0k', sourcePath: '/x' }),
+    { url: 'https://h/o/other', workspacePath: '/srv/b', token: 't0k' });
+  assert.deepEqual(customPathPatch(CUSTOM, { ...UNCHANGED, url: 'https://h/o/other' }), { url: 'https://h/o/other' });
+});
+
+test('customPathPatch of metadata only leaves the clone fields and the path out (custom path 006 AC2)', () => {
+  assert.deepEqual(customPathPatch(CUSTOM, { ...UNCHANGED, description: 'new', projectType: 'deploy', statusFile: 's.md' }),
+    { projectType: 'deploy', description: 'new', statusFile: 's.md' });
+});
+
+test('clonePatch sends only the credential of the URL kind and a changed ssh key (custom path 006 AC1, AC5)', () => {
+  const ssh = { ...CUSTOM, url_display: 'git@h:o/r.git', auth: { kind: 'ssh', token: null, ssh_key_path: '/k/id' } };
+  const v = { ...UNCHANGED, url: 'git@h:o/r.git', token: 'left-over', sshKeyPath: ' /k/id ' };
+  assert.deepEqual(clonePatch(ssh, v), {});
+  assert.deepEqual(clonePatch(ssh, { ...v, sshKeyPath: '/k/other', defaultBranch: 'dev' }), { defaultBranch: 'dev', sshKeyPath: '/k/other' });
+  assert.deepEqual(clonePatch(CUSTOM, { ...UNCHANGED, token: 'new', sshKeyPath: '/k/id', workspacePath: '/srv/typed' }), { token: 'new' },
+    'a default-workspace patch never carries a path');
+});
+
+test('workspaceLabel of a custom-path repo says the folder is kept (custom path 006 AC1, AC3, AC4)', () => {
+  const l = workspaceLabel(CUSTOM);
+  assert.equal(l.kind, 'custom');
+  assert.equal(l.path, '/srv/a');
+  assert.equal(l.text, 'Custom folder: /srv/a');
+  assert.equal(l.tooltip, 'Custom workspace folder on the server');
+  assert.match(l.deleteNote, /The folder \/srv\/a on the server is not touched\./);
+  assert.doesNotMatch(l.deleteNote, /workspace clone/);
+  assert.equal(l.urlChangeNote, 'The folder is not deleted. To switch to a different remote, run git remote set-url origin <new url> in the folder or enter a new folder path (a missing or empty folder is also accepted).');
+  assert.doesNotMatch(l.urlChangeNote, /clone is deleted/);
+});
+
+test('workspaceLabel keeps the texts of default-workspace and legacy in-place repos (custom path 006 AC5)', () => {
+  const dflt = workspaceLabel({ ...CUSTOM, workspace_path: null, workspace_dir: '/ws/web' });
+  assert.deepEqual(dflt, {
+    kind: 'default', path: '/ws/web', text: '/ws/web', tooltip: 'Workspace directory on the server',
+    deleteNote: 'This removes the repository, its stored token and its workspace clone on the server. Job history is kept.',
+    urlChangeNote: 'If it points to a different remote, the workspace clone is deleted; the next job clones again.',
+  });
+  const inPlace = workspaceLabel({ in_place: true, source_path: '/srv/p', workspace_path: null, workspace_dir: '/srv/p' });
+  assert.deepEqual(inPlace, {
+    kind: 'in-place', path: '/srv/p', text: 'In-place: /srv/p', tooltip: 'Source folder on the server',
+    deleteNote: 'This removes the project from the service. The folder /srv/p on the server is not touched. Job history is kept.',
+    urlChangeNote: '',
+  });
 });

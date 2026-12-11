@@ -134,7 +134,89 @@ export function createBody(v: CreateValues): RepoCreate {
   return body;
 }
 
-/** Server problems of a rejected create: those about the custom folder go on its box, the rest in the general alert. */
+export interface CloneValues extends MetaValues {
+  url?: string; defaultBranch?: string; sshKeyPath?: string; token?: string;
+}
+
+/** The PATCH body of the clone fields and metadata, shared by the default-workspace and custom-path edit forms. */
+export function clonePatch(
+  repo: Pick<RepoStatus, 'url_display' | 'default_branch' | 'auth' | 'project_type' | 'description' | 'status_file'>,
+  values: CloneValues,
+): RepoPatch {
+  const patch: RepoPatch = {};
+  const url = (values.url ?? '').trim();
+  const kind = urlKind(url);
+  if (url !== repo.url_display) patch.url = url;
+  const branch = (values.defaultBranch ?? '').trim();
+  if (branch !== repo.default_branch) patch.defaultBranch = branch;
+  if (kind === 'ssh') {
+    const key = (values.sshKeyPath ?? '').trim();
+    if (key !== (repo.auth.ssh_key_path ?? '')) patch.sshKeyPath = key; // only when changed: the server checks the file
+  }
+  if (kind === 'https' && values.token) patch.token = values.token;
+  return Object.assign(patch, metaChanges(values, repo));
+}
+
+/** The PATCH body of the custom-path edit form: clonePatch, plus `workspacePath` only when the trimmed path differs. */
+export function customPathPatch(
+  repo: Parameters<typeof clonePatch>[0] & Pick<RepoStatus, 'workspace_path'>,
+  values: CloneValues & { workspacePath?: string },
+): RepoPatch {
+  const patch = clonePatch(repo, values);
+  const next = (values.workspacePath ?? '').trim();
+  if (next !== (repo.workspace_path ?? '')) patch.workspacePath = next;
+  return patch;
+}
+
+export interface WorkspaceLabel {
+  kind: 'custom' | 'in-place' | 'default';
+  /** The folder itself, as it appears inside `text` and `deleteNote`. */
+  path: string;
+  text: string;
+  tooltip: string;
+  /** Body of the delete dialog. */
+  deleteNote: string;
+  /** Edit form warning about a changed URL; empty for in-place projects, which have no URL. */
+  urlChangeNote: string;
+}
+
+/** How the dashboard words a repo's folder, by workspace mode. */
+export function workspaceLabel(
+  repo: Pick<RepoStatus, 'in_place' | 'source_path' | 'workspace_path' | 'workspace_dir'>,
+): WorkspaceLabel {
+  if (repo.in_place) {
+    const path = repo.source_path ?? repo.workspace_dir;
+    return {
+      kind: 'in-place',
+      path,
+      text: `In-place: ${path}`,
+      tooltip: 'Source folder on the server',
+      deleteNote: `This removes the project from the service. The folder ${path} on the server is not touched. Job history is kept.`,
+      urlChangeNote: '',
+    };
+  }
+  if (repo.workspace_path) {
+    const path = repo.workspace_path;
+    return {
+      kind: 'custom',
+      path,
+      text: `Custom folder: ${path}`,
+      tooltip: 'Custom workspace folder on the server',
+      deleteNote: `This removes the repository and its stored token from the service. The folder ${path} on the server is not touched. Job history is kept.`,
+      urlChangeNote: 'The folder is not deleted. To switch to a different remote, run git remote set-url origin <new url> in the folder or enter a new folder path (a missing or empty folder is also accepted).',
+    };
+  }
+  return {
+    kind: 'default',
+    path: repo.workspace_dir,
+    text: repo.workspace_dir,
+    tooltip: 'Workspace directory on the server',
+    deleteNote: 'This removes the repository, its stored token and its workspace clone on the server. Job history is kept.',
+    urlChangeNote: 'If it points to a different remote, the workspace clone is deleted; the next job clones again.',
+  };
+}
+
+/** Server problems of a rejected create or path change: those about the custom folder go on its box, the rest in the general alert. */
 export function splitProblems(problems: string[]): { path: string[]; other: string[] } {
   const isPath = (p: string) => p.startsWith('workspacePath ');
   return { path: problems.filter(isPath), other: problems.filter((p) => !isPath(p)) };
