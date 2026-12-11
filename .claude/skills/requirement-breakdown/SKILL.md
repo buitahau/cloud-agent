@@ -19,7 +19,8 @@ Run the saved workflow `.claude/workflows/requirement-breakdown.js`. Invoking th
    `args: { "requirement": "<text or path>", "rounds": 5 }` (optionally `"slug": "<feature-slug>"`).
 4. **When it finishes, report to the user:**
    - branch, PR URL, CI result, merge status (or the stage where it stopped and why)
-   - features and task files created
+   - placement: which existing features were extended or whether a new one was created, and why
+   - features and task files created or updated
    - review loop table: round → verdict, 🔴 / 🟡 / 🟢 counts
    - comments the analyst declined, with reasons
    - **open questions with recommended defaults** — ask the user to answer them (use AskUserQuestion, max 4 per call), then update the docs with the answers via the `docs-placement` skill on a new `docs/` branch with `github-flow`.
@@ -28,6 +29,7 @@ Run the saved workflow `.claude/workflows/requirement-breakdown.js`. Invoking th
 
 ```
 github-flow start (docs/<slug>-breakdown)
+  └─ feature placement: extend one or two existing features, or create a new one
   └─ for round 1..5:
        business-analyst   → writes/updates docs/features, docs/tasks, progress.md
        business-analyst-reviewer → 🔴/🟡/🟢 comments → fed to the next round

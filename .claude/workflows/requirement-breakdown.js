@@ -1,9 +1,10 @@
 export const meta = {
   name: 'requirement-breakdown',
-  description: 'Branch, then business-analyst ⇄ business-analyst-reviewer loop (5 rounds), docs-placement check, then PR + merge via github-flow',
+  description: 'Branch, decide extend-or-new feature, then business-analyst ⇄ business-analyst-reviewer loop (5 rounds), docs-placement check, then PR + merge via github-flow',
   whenToUse: 'A new requirement (idea, epic, PRD, client request, ticket) must be analyzed and broken down into features and tasks under docs/. Args: requirement text or file path, or {requirement, rounds?, slug?}.',
   phases: [
     { title: 'Branch', detail: 'github-flow start: sync base branch, create docs branch' },
+    { title: 'Placement', detail: 'extend one or two existing features, or create a new one' },
     { title: 'Analyze & review', detail: 'business-analyst writes docs, business-analyst-reviewer comments, repeat' },
     { title: 'Docs placement', detail: 'docs-placement: verify structure of features, tasks, progress.md' },
     { title: 'PR', detail: 'github-flow finish: commit, PR, CI, merge' },
@@ -44,6 +45,21 @@ const BRANCH_SCHEMA = {
   required: ['ok'],
 }
 
+const PLACEMENT_SCHEMA = {
+  type: 'object',
+  properties: {
+    mode: { type: 'string', enum: ['extend', 'new'] },
+    features: {
+      type: 'array',
+      maxItems: 2,
+      items: { type: 'string' },
+      description: 'Slugs of the existing features to extend, main one first; empty when mode=new',
+    },
+    reason: { type: 'string' },
+  },
+  required: ['mode', 'features', 'reason'],
+}
+
 const BA_SCHEMA = {
   type: 'object',
   properties: {
@@ -55,7 +71,7 @@ const BA_SCHEMA = {
         properties: {
           slug: { type: 'string' },
           title: { type: 'string' },
-          tasks: { type: 'array', items: { type: 'string' }, description: 'Task file paths' },
+          tasks: { type: 'array', items: { type: 'string' }, description: 'Task file paths added or changed by this breakdown' },
         },
         required: ['slug', 'tasks'],
       },
@@ -148,7 +164,30 @@ if (!branch || !branch.ok) {
 }
 log(`On branch ${branch.branch} (base ${branch.base})`)
 
-// ---------- 2. Analyze ⇄ review loop ----------
+// ---------- 2. Placement ----------
+phase('Placement')
+const placement = await agent(
+  `${CONTEXT}
+
+Decide where this requirement belongs. This step is read-only: do not write or edit any file.
+Apply \`docs-placement\` → "Extend an existing feature, or create a new one?": read \`docs/features/progress.md\`, the specs under \`docs/features/\`, and enough code to know which features already cover the affected behaviour.
+Return mode, features (existing slugs only, at most 2, main one first; empty when mode=new), and a short reason.`,
+  { label: 'feature placement', schema: PLACEMENT_SCHEMA, agentType: 'business-analyst' },
+)
+if (!placement || (placement.mode === 'extend' && !placement.features.length)) {
+  return { ok: false, stage: 'placement', branch: branch.branch, reason: 'No usable placement decision' }
+}
+const EXTEND = placement.mode === 'extend'
+const PLACEMENT = EXTEND
+  ? `## Placement (already decided)
+EXTEND these existing features: ${placement.features.join(', ')} (main one first). Reason: ${placement.reason}
+Follow \`docs-placement\` → "Extending an existing feature": do NOT create a new feature; add only the task(s) this requirement needs (a small change is one task), leave existing task files alone, and reopen the feature.`
+  : `## Placement (already decided)
+NEW feature. Reason: ${placement.reason}
+Follow \`docs-placement\` → "New feature".`
+log(`Placement: ${EXTEND ? `extend ${placement.features.join(' + ')}` : 'new feature'}`)
+
+// ---------- 3. Analyze ⇄ review loop ----------
 phase('Analyze & review')
 const rounds = []
 let lastBA = null
@@ -158,10 +197,14 @@ for (let i = 1; i <= ROUNDS; i++) {
   const baPrompt = i === 1
     ? `${CONTEXT}
 
-Round ${i}/${ROUNDS}: analyze the requirement above and break it into features and small tasks (one PR each) with testable acceptance criteria.
+${PLACEMENT}
+
+Round ${i}/${ROUNDS}: analyze the requirement above and break it into small tasks (one PR each) with testable acceptance criteria, under the features named by the placement.
 Use the \`docs-placement\` skill: write \`docs/features/{feature-name}.md\`, \`docs/tasks/{feature-name}/NNN-kebab-task.md\`, and update \`docs/features/progress.md\`, following the "Required structure" exactly (every heading, in order, no placeholders).
 Record open questions with a recommended default in each feature spec. Do not commit.`
     : `${CONTEXT}
+
+${PLACEMENT}
 
 Round ${i}/${ROUNDS}: improve the existing breakdown under \`docs/\` based on the reviewer's comments below.
 - Address every 🔴 Must fix and 🟡 Should fix comment. Apply 🟢 nits when cheap.
@@ -185,6 +228,8 @@ ${fmtComments(lastReview.comments)}`
 
   const review = await agent(
     `${CONTEXT}
+
+${PLACEMENT}
 
 Round ${i}/${ROUNDS}: review the requirement analysis and breakdown the business-analyst just wrote/updated.
 Scope: these features and files (plus \`docs/features/progress.md\`):
@@ -213,6 +258,8 @@ Return each comment with a severity (must / should / nit), the file, and a concr
 const finalBA = await agent(
   `${CONTEXT}
 
+${PLACEMENT}
+
 Final pass: apply the last reviewer's comments to the docs under \`docs/\` (all 🔴 Must fix and 🟡 Should fix; nits when cheap). Same rules as before: keep the docs-placement Required structure and progress.md in sync, list declined comments with reasons. Do not commit.
 
 ## Reviewer verdict: ${lastReview.verdict}
@@ -224,21 +271,23 @@ ${fmtComments(lastReview.comments)}`,
 )
 if (finalBA) lastBA = finalBA
 
-// ---------- 3. Docs placement ----------
+// ---------- 4. Docs placement ----------
 phase('Docs placement')
 const docs = await agent(
   `${CONTEXT}
 
+${PLACEMENT}
+
 Invoke the \`docs-placement\` skill and verify every doc touched by this breakdown follows it:
 ${lastBA.features.map((f) => `- docs/features/${f.slug}.md and docs/tasks/${f.slug}/`).join('\n')}
-- docs/features/progress.md (Summary row + per-feature task table for every feature and task, statuses \`Todo\`)
+- docs/features/progress.md (Summary row + per-feature task table for every feature and task; new tasks are \`Todo\`, existing tasks keep their status)
 
-Check: correct folders, kebab-case names, 3-digit task numbering, every Required-structure heading present in order with no empty sections or \`{…}\`/\`…\` placeholders, metadata bullets present, every feature and task has a \`## Completion checklist\` (never N/A) whose items are verifiable, owner-tagged ([developer]/[tester]/[reviewer]) and unticked, relative links resolve, feature slug identical across spec/tasks folder/progress.md, "_Last updated_" set to today.
+Check: correct folders, kebab-case names, 3-digit task numbering, every Required-structure heading present in order with no empty sections or \`{…}\`/\`…\` placeholders, metadata bullets present, every feature and task has a \`## Completion checklist\` (never N/A) whose items are verifiable, owner-tagged ([developer]/[tester]/[reviewer]), new items unticked (keep earlier ticks that are still true), the placement above was followed, relative links resolve, feature slug identical across spec/tasks folder/progress.md, "_Last updated_" set to today.
 Fix any structural problem directly (structure only; do not change requirements content). Do not commit.`,
   { label: 'docs-placement check', schema: DOCS_SCHEMA, agentType: 'general-purpose' },
 )
 
-// ---------- 4. PR ----------
+// ---------- 5. PR ----------
 phase('PR')
 const pr = await agent(
   `${CONTEXT}
@@ -249,7 +298,7 @@ This is a docs-only change (requirement breakdown), so:
 - Skip the "set task status to Done" step: these tasks are new and must stay \`Todo\`.
 - Stage only files under \`docs/\` by name (plus any template scaffolding that was already untracked on the base branch only if the base branch has no commits yet — otherwise leave it unstaged and mention it).
 - Commit type \`docs\`, e.g. \`docs(<slug>): break down <requirement> into features and tasks\`.
-- PR body: summary, features & tasks list, review loop result (${rounds.map((r) => `R${r.round}: ${r.verdict} 🔴${r.must}/🟡${r.should}`).join(', ')}), and the open questions for the user.
+- PR body: summary, placement (${EXTEND ? `extends ${placement.features.join(', ')}` : 'new feature'}: ${placement.reason}), features & tasks list, review loop result (${rounds.map((r) => `R${r.round}: ${r.verdict} 🔴${r.must}/🟡${r.should}`).join(', ')}), and the open questions for the user.
 Then wait for CI and merge per the skill. Return ok, prUrl, mergeCommit, ci.`,
   { label: 'github-flow finish', schema: PR_SCHEMA, agentType: 'general-purpose' },
 )
@@ -258,6 +307,7 @@ return {
   ok: !!pr?.ok,
   branch: branch.branch,
   base: branch.base,
+  placement,
   features: lastBA.features,
   rounds,
   finalReview: { verdict: lastReview.verdict, summary: lastReview.summary },

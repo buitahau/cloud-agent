@@ -40,6 +40,7 @@ Hunt for what the analyst missed:
 
 ### 3. Features
 For each feature:
+- **Placement** (`docs-placement` → **Extend an existing feature, or create a new one?**): a new feature that should have extended one or two existing ones is 🔴 Must fix. For an extended feature, review only what was added or changed, and check it was reopened correctly; earlier ticked items and `Done` tasks are expected.
 - Is it a user-facing capability that delivers value on its own?
 - Are the user stories in "As a … I want … so that …" form, with a real role and a real benefit?
 - Are the acceptance criteria **specific and testable** (Given/When/Then where it helps)? Do they cover the happy path, edge cases, and errors? Flag vague words like "fast", "easy", "user-friendly", "etc." with no measurable target.
@@ -53,7 +54,7 @@ For each task:
 - **Slicing:** vertical slices preferred over horizontal layers ("all backend", then "all frontend").
 - Does it have a clear description, its own acceptance criteria, dependencies, implementation hints, and expected unit tests?
 - **E2E scenarios:** written as "As a {user/admin}, I want to {action}, so that {expected visible result}"? Is the role real, the expected result observable in the UI, and every user-facing AC covered by at least one scenario? Are error, edge, and permission flows (e.g. user vs. admin) included? Is `N/A` justified?
-- **Completion checklist** (🔴 Must fix if missing or `N/A`): it is the definition of done, so a ticket is `Done` only when every item is ticked. Check that it is present, that every item is verifiable (a command, test, or observable result, not "works well"), that every item has an owner tag (`[developer]` / `[tester]` / `[reviewer]`), and that all items are unticked for new work. It must cover every AC, the unit tests, the E2E scenarios (or a justified N/A), lint/type-check/build, and review, plus task-specific items (migrations, flags, ADRs) where needed. Feature checklists must include "all tasks `Done`".
+- **Completion checklist** (🔴 Must fix if missing or `N/A`): it is the definition of done, so a ticket is `Done` only when every item is ticked. Check that it is present, that every item is verifiable (a command, test, or observable result, not "works well"), that every item has an owner tag (`[developer]` / `[tester]` / `[reviewer]`), and that all new items are unticked. It must cover every AC, the unit tests, the E2E scenarios (or a justified N/A), lint/type-check/build, and review, plus task-specific items (migrations, flags, ADRs) where needed. Feature checklists must include "all tasks `Done`".
 - Are implementation hints realistic for the actual codebase (modules, APIs, data model that exist or must be created)?
 - Is the order right, so `001` can really start first and no task depends on a later one?
 
