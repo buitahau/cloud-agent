@@ -19,7 +19,7 @@ import {
   folderProblemMessage, INSPECT_TIMEOUT_MS,
 } from './gitSync.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
-import { validateRepoInput, validateToken, isSameOrInside } from './lib/repoValidate.js';
+import { validateRepoInput, validateToken, isSameOrInside, findOverlaps } from './lib/repoValidate.js';
 import { resolveStatusFile } from './lib/statusFile.js';
 import { validateRepoUrl } from './lib/validate.js';
 import { originOf } from './secrets.js';
@@ -303,11 +303,11 @@ export function createRepoRegistry(opts) {
    * @param {string} folder @param {string} [exceptId]
    */
   const assertNoOverlap = (field, folder, exceptId) => {
-    for (const other of entries.values()) {
-      if (other.config.id === exceptId) continue;
-      const o = other.config.workspacePath ?? other.config.sourcePath;
-      if (o && (isSameOrInside(folder, o) || isSameOrInside(o, folder))) throw overlap(field, other.config.id, o);
-    }
+    const others = [...entries.values()]
+      .filter((e) => e.config.id !== exceptId)
+      .map((e) => ({ id: e.config.id, folder: e.config.workspacePath ?? e.config.sourcePath }));
+    const [hit] = findOverlaps(folder, others);
+    if (hit) throw overlap(field, hit.id, /** @type {string} */ (hit.folder));
   };
   const inspect = opts.inspectFolder ?? defaultInspectFolder;
 

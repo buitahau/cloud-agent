@@ -14,7 +14,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | orchestrator-chat | Done | 8 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 | default-workspace-option | Done | 2 / 2 | | [spec](default-workspace-option.md) |
-| custom-workspace-path | In progress | 2 / 7 | | [spec](custom-workspace-path.md) |
+| custom-workspace-path | In progress | 3 / 7 | | [spec](custom-workspace-path.md) |
 
 Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). custom-workspace-path (Must; reverses the 2026-12-10 "unticked = in place" decision: unticked clones into or reuses any custom folder): MVP 001–007: 001 → 002 and 007 (parallel) → 003 and 004 (parallel, after 002) → 005 → 006; release to `main` only after 006 and 007. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
 
@@ -95,4 +95,4 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 004 | [Delete, URL change and path change for custom-path repos](../tasks/custom-workspace-path/004-custom-path-lifecycle-rules.md) | Todo | | Depends on 001, 002 |
 | 005 | [Create form: unticked means "clone into this folder"](../tasks/custom-workspace-path/005-create-form-custom-path.md) | Todo | | Depends on 001–004, 007; README; moves existing dashboard E2E scenarios |
 | 006 | [Edit form and repo page for custom-path repos](../tasks/custom-workspace-path/006-edit-form-and-repo-page.md) | Todo | | Depends on 004, 005; Must (MVP) |
-| 007 | [Re-check stored custom paths at startup](../tasks/custom-workspace-path/007-startup-check-custom-paths.md) | Todo | | Depends on 001; Must (MVP), merge before 005; split out of 003 |
+| 007 | [Re-check stored custom paths at startup](../tasks/custom-workspace-path/007-startup-check-custom-paths.md) | Done | | Branch `feat/custom-path-startup-check`; depends on 001; Must (MVP), merge before 005; split out of 003. Developer items done (unit 659/659); review approved (cycle 1, 0 🔴 / 0 🟡); E2E 2/2 scenarios passed (3/3 tests incl. AC3 present-folder gap, `test/e2e.test.js` "custom workspace path startup check" block, API-level) |

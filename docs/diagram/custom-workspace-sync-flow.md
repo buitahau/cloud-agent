@@ -30,7 +30,7 @@ flowchart TD
   SY --> RUN[claude -p with cwd = folder]
 
   ST[Service starts, task 007] --> SC{Stored path: format, deny-list, overlap}
-  SC -- broken --> SX[Startup fails naming the repo]
+  SC -- broken --> SX[Startup fails with one error naming the repo, both repos for an overlap]
   SC -- ok --> SM{Folder exists?}
   SM -- no --> SW[One warning line: will be cloned on next job, check bind mount]
   SM -- yes --> SOK[Continue]
