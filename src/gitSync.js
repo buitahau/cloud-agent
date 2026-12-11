@@ -331,6 +331,18 @@ export function otherRemoteMessage(origin, repoUrl, subject = 'workspacePath', u
 }
 
 /**
+ * Refusal of a URL change to another remote while the custom folder holds something else, with the two ways to fix
+ * it. It never advises removing anything from the folder.
+ * @param {string} dir
+ * @param {string} repoUrl  the new URL; userinfo never appears in the result
+ */
+export function urlChangeRefusedMessage(dir, repoUrl) {
+  const target = hasUrlCredentials(repoUrl) ? redactUrl(repoUrl) : repoUrl;
+  return `url points to a different remote and the folder ${dir} is not a clone of it; the folder is not deleted: ` +
+    `run git remote set-url origin ${shellWord(target)} in the folder, or set a new workspacePath in the same edit`;
+}
+
+/**
  * @typedef {Object} FolderInspection
  * @property {'missing'|'empty'|'same-remote'|'other-remote'|'origin-credentials'|'no-origin'|'not-a-clone'|'git-error'} state
  * @property {string} [origin]  always redacted

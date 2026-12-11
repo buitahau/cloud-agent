@@ -482,8 +482,13 @@ async function withFolderCheckAdmin(fn, over = {}) {
     gitCmd(['clone', fx.originUrl, dir], base);
     return dir;
   };
+  const patch = async (id, body) => {
+    const res = await fetch(`${api}/repos/${id}`, { method: 'PATCH', headers, body: JSON.stringify(body) });
+    const text = await res.text();
+    return { status: res.status, text, body: JSON.parse(text) };
+  };
   try {
-    await fn({ fx, base, create, clone, registry, lines });
+    await fn({ fx, base, create, clone, patch, registry, lines });
   } finally {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
@@ -586,6 +591,55 @@ test('admin API: an origin with credentials -> 400 and the credentials are in no
     assert.ok(lines.some((l) => l.includes('[audit]')));
     assert.ok(!/ghp_secret|x-access-token/.test(seen.join('\n')));
     assert.deepEqual(registry.ids(), ['other']);
+  });
+});
+
+// ---- custom workspace path: PATCH (custom-workspace-path 004) -------------------------------------------------------
+
+test('admin API: PATCH workspacePath to a clone of another remote -> 400; to a new folder -> 200 (004 AC4)', async () => {
+  await withFolderCheckAdmin(async ({ base, create, clone, patch, registry }) => {
+    const dir = path.join(base, 'app');
+    assert.equal((await create('web', dir)).status, 201);
+    const other = clone('other');
+    gitCmd(['remote', 'set-url', 'origin', path.join(base, 'elsewhere.git')], other);
+    const refused = await patch('web', { workspacePath: other });
+    assert.equal(refused.status, 400, refused.text);
+    assert.match(refused.body.problems[0], /^workspacePath is a clone of .*elsewhere\.git, not /);
+    assert.equal(registry.get('web').workspaceDir, dir);
+    const next = path.join(base, 'next');
+    const ok = await patch('web', { workspacePath: next });
+    assert.equal(ok.status, 200, ok.text);
+    assert.deepEqual([ok.body.workspace_path, ok.body.workspace_dir], [next, next]);
+    // URL and path in one patch, the new folder already a clone of the new remote: adopted (004 AC3)
+    const both = await patch('web', { url: path.join(base, 'elsewhere.git'), workspacePath: other });
+    assert.equal(both.status, 200, both.text);
+    assert.deepEqual([both.body.url_display, both.body.workspace_dir], [path.join(base, 'elsewhere.git'), other]);
+    assert.ok(fs.existsSync(path.join(other, '.git')));
+  });
+});
+
+test('admin API: PATCH url on a folder holding a clone of the old remote -> 400; after set-url -> 200, folder untouched (004 AC2)', async () => {
+  await withFolderCheckAdmin(async ({ fx, base, create, clone, patch, registry }) => {
+    const dir = clone('mine');
+    fs.writeFileSync(path.join(dir, 'local.txt'), 'keep');
+    assert.equal((await create('web', dir)).status, 201);
+    const b = path.join(base, 'b.git');
+    gitCmd(['clone', '--bare', fx.originUrl, b], base);
+    const head = gitCmd(['rev-parse', 'HEAD'], dir);
+
+    const refused = await patch('web', { url: b });
+    assert.equal(refused.status, 400, refused.text);
+    assert.equal(refused.body.error,
+      `url points to a different remote and the folder ${dir} is not a clone of it; the folder is not deleted: ` +
+      `run git remote set-url origin ${b} in the folder, or set a new workspacePath in the same edit`);
+    assert.equal(registry.get('web').config.url, fx.originUrl);
+
+    gitCmd(['remote', 'set-url', 'origin', b], dir);
+    const ok = await patch('web', { url: b });
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal(ok.body.url_display, b);
+    assert.equal(gitCmd(['rev-parse', 'HEAD'], dir), head);
+    assert.equal(fs.readFileSync(path.join(dir, 'local.txt'), 'utf8'), 'keep');
   });
 });
 

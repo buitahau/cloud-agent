@@ -1,6 +1,6 @@
 # Custom workspace path: sync flow
 
-Feature: [custom-workspace-path](../features/custom-workspace-path.md) (tasks 002, 003 and 007). Shows what happens to a repo's custom folder at create/update time and at the start of each job.
+Feature: [custom-workspace-path](../features/custom-workspace-path.md) (tasks 002, 003, 004 and 007). Shows what happens to a repo's custom folder at create/update time and at the start of each job.
 
 ```mermaid
 flowchart TD
@@ -39,5 +39,9 @@ flowchart TD
   SM -- no --> SW[One warning line: will be cloned on next job, check bind mount]
   SM -- yes --> SOK[Continue]
 ```
+
+A PATCH of `url` alone to another remote checks the stored folder against the new URL: a missing or empty folder or a
+clone of the new URL is accepted; a clone of another remote or unrelated files get the URL-change 400; any other refused
+state returns its folder problem. The folder is never deleted.
 
 Startup does not check existence or writability (they are checked at create, update and by the job-time guard), so a forgotten Docker bind mount cannot stop the whole service.

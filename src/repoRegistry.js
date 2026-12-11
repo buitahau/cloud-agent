@@ -16,7 +16,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createGitSync, createNoSync, GitSyncError, normalizeRemote, readGitInfo as defaultReadGitInfo, inspectFolder as defaultInspectFolder,
-  folderProblemMessage, INSPECT_TIMEOUT_MS,
+  folderProblemMessage, urlChangeRefusedMessage, INSPECT_TIMEOUT_MS,
 } from './gitSync.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { validateRepoInput, validateToken, validateWorkspacePath, isSameOrInside, findOverlaps } from './lib/repoValidate.js';
@@ -230,7 +230,7 @@ export function createRepoRegistry(opts) {
 
   const META_FIELDS = /** @type {const} */ (['projectType', 'description', 'statusFile']);
   const CREATE_FIELDS = new Set(['id', 'url', 'sourcePath', 'workspacePath', 'defaultBranch', 'sshKeyPath', 'token', ...META_FIELDS]);
-  const UPDATE_FIELDS = new Set(['url', 'sourcePath', 'defaultBranch', 'sshKeyPath', 'enabled', 'token', ...META_FIELDS]);
+  const UPDATE_FIELDS = new Set(['url', 'sourcePath', 'workspacePath', 'defaultBranch', 'sshKeyPath', 'enabled', 'token', ...META_FIELDS]);
   /** Metadata of a patched repo: the patch value where given, else the current one. @param {Record<string, any>} p @param {RepoConfig} cur */
   const patchedMeta = (p, cur) => Object.fromEntries(META_FIELDS.map((k) => [k, k in p ? p[k] : cur[k]]));
   /** Audit rows [field, from, to] of the metadata. @param {RepoConfig} cur @param {Record<string, any>} next */
@@ -322,7 +322,31 @@ export function createRepoRegistry(opts) {
     const [hit] = findOverlaps(folder, others);
     if (hit) throw overlap(field, hit.id, /** @type {string} */ (hit.folder));
   };
-  const inspect = opts.inspectFolder ?? defaultInspectFolder;
+  /**
+   * The unique index decides when another writer stored the same folder after the overlap check: that error as a 409,
+   * any other error unchanged.
+   * @param {any} err @param {string|undefined} folder
+   */
+  const workspaceTaken = (err, folder) => {
+    if (!/UNIQUE constraint failed: repos\.workspace_path/.test(String(err?.message))) return err;
+    const owner = repoStore.list().find((r) => r.workspacePath === folder);
+    return overlap('workspacePath', owner?.id ?? 'unknown', /** @type {string} */ (folder));
+  };
+  const inspectImpl = opts.inspectFolder ?? defaultInspectFolder;
+  /** Read-only content check of a custom folder against a repo URL. @param {string} dir @param {string} repoUrl */
+  const inspect = (dir, repoUrl) => inspectImpl(dir, {
+    repoUrl,
+    secretEnvNames: opts.secretEnvNames ?? [],
+    timeoutMs: Math.min(opts.gitTimeoutMs ?? INSPECT_TIMEOUT_MS, INSPECT_TIMEOUT_MS),
+  });
+  /** Synchronous re-check right before a mutation. Anything unreadable counts as not empty. @param {string} dir */
+  const isMissingOrEmpty = (dir) => {
+    try {
+      return fs.readdirSync(dir).length === 0;
+    } catch (err) {
+      return err?.code === 'ENOENT';
+    }
+  };
 
   /**
    * Every synchronous check of a create (body, rules, duplicate id, overlap, token). Writes nothing.
@@ -349,6 +373,14 @@ export function createRepoRegistry(opts) {
 
   const MODE_MSG = 'mode cannot be changed; delete and recreate the project';
 
+  /** 409 while the project has a non-terminal job (a path change). @param {string} id */
+  const assertIdle = (id) => {
+    const a = activity(id);
+    if (a.queued || a.running) {
+      throw new RepoMutationError(409, `project has ${a.queued} queued and ${a.running} running job(s); wait for them to finish before changing the path`);
+    }
+  };
+
   /** PATCH of an in-place project: sourcePath (idle and no open request only, re-validated, no overlap), defaultBranch, enabled. @param {RepoEntry} e @param {Record<string, any>} p @param {MutationContext} ctx */
   function updateInPlace(e, p, ctx) {
     const cur = e.config;
@@ -367,10 +399,7 @@ export function createRepoRegistry(opts) {
     if (pathChanged) {
       assertNoOverlap('sourcePath', next.sourcePath, cur.id);
       assertNoOpenRequest(cur.id);
-      const a = activity(cur.id);
-      if (a.queued || a.running) {
-        throw new RepoMutationError(409, `project has ${a.queued} queued and ${a.running} running job(s); wait for them to finish before changing the path`);
-      }
+      assertIdle(cur.id);
     }
     const enabled = 'enabled' in p ? p.enabled : cur.enabled;
     /** @type {Record<string, unknown>} */
@@ -392,6 +421,61 @@ export function createRepoRegistry(opts) {
     const ne = swap(cur.id);
     announce(ctx, 'repo.update', cur.id, details);
     return ne.config;
+  }
+
+  /**
+   * Every synchronous check of a PATCH of a clone project (mode, validation, token, open request, jobs, overlap) except
+   * the content of its custom folder. Writes nothing.
+   * @param {RepoEntry} e @param {Record<string, any>} p
+   */
+  function prepareCloneUpdate(e, p) {
+    const cur = e.config;
+    const { id } = cur;
+    const custom = cur.workspacePath != null;
+    // The workspace mode is fixed at create: default <-> custom <-> in-place is delete and recreate.
+    if (given(p.sourcePath) || (custom ? p.workspacePath === null : given(p.workspacePath))) throw new RepoMutationError(400, MODE_MSG);
+    const url = 'url' in p ? p.url : cur.url;
+    const urlChanged = url !== cur.url;
+    // Switching away from ssh clears the key path unless the patch says otherwise.
+    let sshKeyPath = 'sshKeyPath' in p ? p.sshKeyPath : cur.sshKeyPath;
+    if (!('sshKeyPath' in p) && urlChanged) {
+      const u = validateRepoUrl(url);
+      if (u.ok && u.kind !== 'ssh') sshKeyPath = null;
+    }
+    // The stored path is not re-validated here (an unmounted folder must not block other edits).
+    const newPath = custom && p.workspacePath !== undefined && p.workspacePath !== cur.workspacePath ? p.workspacePath : undefined;
+    const v = validateRepoInput(
+      {
+        id, url, defaultBranch: 'defaultBranch' in p ? p.defaultBranch : cur.defaultBranch, sshKeyPath, ...patchedMeta(p, cur),
+        ...(newPath === undefined ? {} : { workspacePath: newPath }),
+      },
+      { ...rules, checkKeyFile: given(p.sshKeyPath) },
+    );
+    if (!v.ok) throw invalid(v.problems);
+    const next = v.repo;
+    // e.g. only a trailing slash differs
+    const pathChanged = next.workspacePath !== undefined && next.workspacePath !== cur.workspacePath;
+    const hadToken = cur.kind === 'https' && repoStore.tokenInfo(id) !== null;
+    const dropToken = hadToken && (next.kind !== 'https' || !sameOrigin(next.url, cur.url));
+    if (given(p.token) && next.kind !== 'https') throw new RepoMutationError(400, 'token only applies to https URLs');
+    const token = given(p.token) ? checkToken(p.token) : null;
+    if (urlChanged && next.kind === 'https' && (!hadToken || dropToken) && token === null) {
+      throw new RepoMutationError(400, 'token is required: the stored token only works for the old host (or there is none)');
+    }
+    if (pathChanged) {
+      assertNoOverlap('workspacePath', /** @type {string} */ (next.workspacePath), id);
+      assertNoOpenRequest(id);
+      assertIdle(id);
+    }
+    if (urlChanged) {
+      assertNoOpenRequest(id);
+      const a = activity(id);
+      if (a.running) throw new RepoMutationError(409, 'repo has a running job; wait for it to finish before changing the URL');
+      // A queued resume job continues the paused work in the clone and never syncs: a wipe would destroy it.
+      if (a.queuedResume) throw new RepoMutationError(409, 'repo has a queued resume job; wait for it to finish before changing the URL');
+    }
+    const remoteChanged = urlChanged && normalizeRemote(next.url) !== normalizeRemote(cur.url);
+    return { next, token, dropToken, remoteChanged, pathChanged };
   }
 
   /** Rebuild the entry from the (committed) row. @param {string} id */
@@ -440,13 +524,36 @@ export function createRepoRegistry(opts) {
       if (!isObj(input) || !given(/** @type {Record<string, any>} */ (input).workspacePath)) return;
       const { repo } = prepareCreate(input);
       const dir = /** @type {string} */ (repo.workspacePath);
-      const result = await inspect(dir, {
-        repoUrl: repo.url,
-        secretEnvNames: opts.secretEnvNames ?? [],
-        timeoutMs: Math.min(opts.gitTimeoutMs ?? INSPECT_TIMEOUT_MS, INSPECT_TIMEOUT_MS),
-      });
+      const result = await inspect(dir, repo.url);
       const problem = folderProblemMessage(result, dir, repo.url);
       if (problem) throw invalid([problem]);
+    },
+
+    /**
+     * Content check of the folder of a custom-path repo before a PATCH: a new `workspacePath` is checked like on create,
+     * against the (possibly new) URL; a URL change to another remote alone checks the stored folder against the new
+     * URL. Async (read-only git), so call it BEFORE update() and pass its result on. Does nothing for other repos.
+     * A folder that is not a clone of the new URL is left to update(), which decides on missing/empty at write time.
+     * @param {string} id @param {unknown} patch  the update() input
+     * @returns {Promise<{ matchingFolder?: string }>}  matchingFolder = the stored folder, a clone of the new URL
+     * @throws {RepoMutationError} the errors of update(), or 400 with the folder's problem
+     */
+    async checkUpdateFolder(id, patch) {
+      const e = entries.get(id);
+      const stored = e?.config.workspacePath;
+      if (!e || stored == null || !isObj(patch)) return {};
+      const p = /** @type {Record<string, any>} */ (patch);
+      if (!('workspacePath' in p) && !('url' in p)) return {};
+      checkBody(p, UPDATE_FIELDS);
+      const { next, pathChanged, remoteChanged } = prepareCloneUpdate(e, p);
+      if (!pathChanged && !remoteChanged) return {};
+      const dir = pathChanged ? /** @type {string} */ (next.workspacePath) : stored;
+      const result = await inspect(dir, next.url);
+      // Another remote or unrelated files in the stored folder: update() refuses with the URL-change message.
+      if (!pathChanged && (result.state === 'other-remote' || result.state === 'not-a-clone')) return {};
+      const problem = folderProblemMessage(result, dir, next.url);
+      if (problem) throw invalid([problem]);
+      return !pathChanged && result.state === 'same-remote' ? { matchingFolder: dir } : {};
     },
 
     /**
@@ -471,10 +578,7 @@ export function createRepoRegistry(opts) {
           audit(ctx, 'repo.create', repo.id, details);
         });
       } catch (err) {
-        // The unique index decides when another writer stored the same folder after the overlap check above.
-        if (!/UNIQUE constraint failed: repos\.workspace_path/.test(String(err?.message))) throw err;
-        const owner = repoStore.list().find((r) => r.workspacePath === repo.workspacePath);
-        throw overlap('workspacePath', owner?.id ?? 'unknown', /** @type {string} */ (repo.workspacePath));
+        throw workspaceTaken(err, repo.workspacePath);
       }
       const e = swap(repo.id);
       announce(ctx, 'repo.create', repo.id, details);
@@ -483,16 +587,21 @@ export function createRepoRegistry(opts) {
 
     /**
      * Partial update. A URL change is refused (409) while the repo has an open input request, a job of it is pulling/running or a resume job is queued; a different remote
-     * wipes the workspace after the commit. Moving to another https origin (or to https from ssh/local) needs
+     * wipes the default workspace after the commit. A custom folder is never deleted: a different remote is a 400 unless
+     * the folder is missing or empty, is `options.matchingFolder`, or the patch moves to a new `workspacePath` (409
+     * while a job is queued or running or a request is open). Moving to another https origin (or to https from ssh/local) needs
      * `token` in the same patch because the stored token is bound to the old origin; leaving https drops it.
      * @param {string} id
-     * @param {unknown} patch  { url?, defaultBranch?, sshKeyPath?, enabled?, token?, sourcePath?, projectType?, description?, statusFile? } (sourcePath only for in-place projects;
-     *   url/sshKeyPath/token on an in-place project, or sourcePath on a clone project, is a 400: mode cannot be changed)
+     * @param {unknown} patch  { url?, defaultBranch?, sshKeyPath?, enabled?, token?, sourcePath?, workspacePath?, projectType?, description?, statusFile? }
+     *   (sourcePath only for in-place projects, workspacePath only for custom-path projects; url/sshKeyPath/token/workspacePath
+     *   on an in-place project, sourcePath on a clone project, workspacePath on a default-workspace project or
+     *   `workspacePath: null` is a 400: mode cannot be changed)
      * @param {MutationContext} ctx
+     * @param {{ matchingFolder?: string }} [options]  result of checkUpdateFolder() for the same patch
      * @returns {RepoConfig}
      * @throws {RepoMutationError}
      */
-    update(id, patch, ctx) {
+    update(id, patch, ctx, options = {}) {
       const e = mustGet(id);
       checkBody(patch, UPDATE_FIELDS);
       const p = /** @type {Record<string, any>} */ (patch);
@@ -501,40 +610,15 @@ export function createRepoRegistry(opts) {
       if ('enabled' in p && typeof p.enabled !== 'boolean') throw new RepoMutationError(400, 'enabled must be true or false');
       if (keys.length === 1 && keys[0] === 'enabled') return setEnabled(id, p.enabled, ctx);
       const cur = e.config;
-      if (cur.sourcePath == null) {
-        if (given(p.sourcePath)) throw new RepoMutationError(400, MODE_MSG);
-      } else {
-        if ('url' in p || 'sshKeyPath' in p || p.sourcePath === null) throw new RepoMutationError(400, MODE_MSG);
+      if (cur.sourcePath != null) {
+        if ('url' in p || 'sshKeyPath' in p || 'workspacePath' in p || p.sourcePath === null) throw new RepoMutationError(400, MODE_MSG);
         if ('token' in p) throw new RepoMutationError(400, 'in-place projects have no token');
         return updateInPlace(e, p, ctx);
       }
-      const url = 'url' in p ? p.url : cur.url;
-      const urlChanged = url !== cur.url;
-      // Switching away from ssh clears the key path unless the patch says otherwise.
-      let sshKeyPath = 'sshKeyPath' in p ? p.sshKeyPath : cur.sshKeyPath;
-      if (!('sshKeyPath' in p) && urlChanged) {
-        const u = validateRepoUrl(url);
-        if (u.ok && u.kind !== 'ssh') sshKeyPath = null;
-      }
-      const v = validateRepoInput(
-        { id, url, defaultBranch: 'defaultBranch' in p ? p.defaultBranch : cur.defaultBranch, sshKeyPath, ...patchedMeta(p, cur) },
-        { ...rules, checkKeyFile: given(p.sshKeyPath) },
-      );
-      if (!v.ok) throw invalid(v.problems);
-      const next = v.repo;
-      const hadToken = cur.kind === 'https' && repoStore.tokenInfo(id) !== null;
-      const dropToken = hadToken && (next.kind !== 'https' || !sameOrigin(next.url, cur.url));
-      if (given(p.token) && next.kind !== 'https') throw new RepoMutationError(400, 'token only applies to https URLs');
-      const token = given(p.token) ? checkToken(p.token) : null;
-      if (urlChanged && next.kind === 'https' && (!hadToken || dropToken) && token === null) {
-        throw new RepoMutationError(400, 'token is required: the stored token only works for the old host (or there is none)');
-      }
-      if (urlChanged) {
-        assertNoOpenRequest(id);
-        const a = activity(id);
-        if (a.running) throw new RepoMutationError(409, 'repo has a running job; wait for it to finish before changing the URL');
-        // A queued resume job continues the paused work in the clone and never syncs: a wipe would destroy it.
-        if (a.queuedResume) throw new RepoMutationError(409, 'repo has a queued resume job; wait for it to finish before changing the URL');
+      const { next, token, dropToken, remoteChanged, pathChanged } = prepareCloneUpdate(e, p);
+      const stored = cur.workspacePath;
+      if (stored != null && remoteChanged && !pathChanged && options.matchingFolder !== stored && !isMissingOrEmpty(stored)) {
+        throw invalid([urlChangeRefusedMessage(stored, next.url)]);
       }
       const enabled = 'enabled' in p ? p.enabled : cur.enabled;
       /** @type {Record<string, unknown>} */
@@ -543,25 +627,30 @@ export function createRepoRegistry(opts) {
         ['url', cur.url, next.url],
         ['defaultBranch', cur.defaultBranch, next.defaultBranch],
         ['sshKeyPath', cur.sshKeyPath, next.sshKeyPath],
+        ['workspacePath', stored, pathChanged ? next.workspacePath : stored],
         ['enabled', cur.enabled, enabled],
         ...metaChanges(cur, next),
       ])) {
         if (from !== to) details[k] = { from, to };
       }
-      const wipeWorkspace = cur.sourcePath == null && urlChanged && normalizeRemote(next.url) !== normalizeRemote(cur.url);
+      const wipeWorkspace = stored == null && remoteChanged;
       if (wipeWorkspace) details.workspace = 'wiped';
       if (!Object.keys(details).length && token === null) return cur; // no-op: no write, no audit
-      repoStore.tx(() => {
-        repoStore.updateRepo(id, next);
-        if (enabled !== cur.enabled) repoStore.setEnabled(id, enabled);
-        if (dropToken) {
-          repoStore.deleteSecret(id);
-          details.token = 'dropped';
-        }
-        // After updateRepo: the AAD uses the new origin.
-        if (token !== null) details.token = tokenNote(repoStore.setToken(id, token).hint);
-        audit(ctx, 'repo.update', id, details);
-      });
+      try {
+        repoStore.tx(() => {
+          repoStore.updateRepo(id, next);
+          if (enabled !== cur.enabled) repoStore.setEnabled(id, enabled);
+          if (dropToken) {
+            repoStore.deleteSecret(id);
+            details.token = 'dropped';
+          }
+          // After updateRepo: the AAD uses the new origin.
+          if (token !== null) details.token = tokenNote(repoStore.setToken(id, token).hint);
+          audit(ctx, 'repo.update', id, details);
+        });
+      } catch (err) {
+        throw workspaceTaken(err, next.workspacePath);
+      }
       if (wipeWorkspace) wipe(e.workspaceDir);
       const ne = swap(id);
       announce(ctx, 'repo.update', id, details);
@@ -590,7 +679,7 @@ export function createRepoRegistry(opts) {
     },
 
     /**
-     * Delete a repo and its token. The clone workspace is deleted for clone projects only; an in-place folder is kept. 409 while it has an open input request or queued/pulling/running jobs. Job history stays.
+     * Delete a repo and its token. Only a default workspace is deleted; a custom or in-place folder is kept. 409 while it has an open input request or queued/pulling/running jobs. Job history stays.
      * @param {string} id @param {MutationContext} ctx
      * @throws {RepoMutationError}
      */
@@ -602,16 +691,18 @@ export function createRepoRegistry(opts) {
         throw new RepoMutationError(409, `repo has ${a.queued} queued and ${a.running} running job(s); disable it and wait for them to finish`);
       }
       const inPlace = e.config.sourcePath != null;
+      const custom = e.config.workspacePath != null;
       /** @type {Record<string, unknown>} */
       const details = { url: e.config.url, kind: e.config.kind };
       if (inPlace) details.workspace = 'kept (external)';
+      if (custom) details.workspace = 'kept (custom path)';
       repoStore.tx(() => {
         repoStore.deleteRepo(id);
         audit(ctx, 'repo.delete', id, details);
       });
       entries.delete(id);
       dropGitInfo(id);
-      if (!inPlace) wipe(e.workspaceDir);
+      if (!inPlace && !custom) wipe(e.workspaceDir);
       announce(ctx, 'repo.delete', id, details);
     },
 

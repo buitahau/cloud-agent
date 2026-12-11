@@ -500,7 +500,7 @@ project folder (the server logs why). The full digest never includes file conten
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/admin/api/repos` | `{id,url,defaultBranch?,sshKeyPath?,token?,projectType?,description?,statusFile?}` → 201 + repo status (https needs `token`) |
-| PATCH | `/admin/api/repos/<id>` | `{url?,defaultBranch?,sshKeyPath?,enabled?,token?,projectType?,description?,statusFile?}` → 200 |
+| PATCH | `/admin/api/repos/<id>` | `{url?,defaultBranch?,sshKeyPath?,workspacePath?,enabled?,token?,projectType?,description?,statusFile?}` → 200 (`workspacePath` only for custom-path repos) |
 | PUT | `/admin/api/repos/<id>/token` | `{token}` → 204, never echoed back |
 | DELETE | `/admin/api/repos/<id>` | 204, or 409 |
 | GET | `/admin/api/audit?repo=&limit=&before=` | `{entries, next}` |
@@ -525,7 +525,7 @@ through the proxy alone (compose binds 127.0.0.1).
 **Rules:**
 - Disabling makes `POST /<id>/run-agent` return 409, fails that repo's queued jobs ("repo disabled") and lets a
   running job finish.
-- While a project has an open input request (blocking or advisory), a URL or `sourcePath` change and a delete return
+- While a project has an open input request (blocking or advisory), a URL, `sourcePath` or `workspacePath` change and a delete return
   `409 {"error":"project waits for an answer to #12; abandon it first"}`; answer or abandon the request first. Other
   edits (enable/disable, default branch, SSH key, token) still work.
 - Project metadata: `projectType` is `dev` (default) or `deploy` (shown as a "deploy" tag); `description` is at most
@@ -533,10 +533,15 @@ through the proxy alone (compose binds 127.0.0.1).
   at most 200 characters, without `..`. An empty string clears `description` or `statusFile`. Repo status returns
   them as `project_type`, `description`, `status_file`.
 - Delete needs no queued or running jobs (disable first). It removes the repo, its token and its clone; job history
-  stays.
-- A URL change is refused while a job runs or a resume job (an answered request) is queued. A different remote wipes the clone (re-cloned by the next job). Moving to
+  stays. A custom workspace folder (`workspacePath`) is never deleted.
+- A URL change is refused while a job runs or a resume job (an answered request) is queued. A different remote wipes the clone (re-cloned by the next job). For a custom workspace folder nothing is
+  wiped: a different remote is refused (400) unless the folder is missing or empty, already holds a clone of the new URL
+  (run `git remote set-url origin <new url>` in it), or the same PATCH sets a new `workspacePath`. Moving to
   another host (or from ssh/local to https) needs `token` in the same PATCH, because the stored token is bound to the
   old host.
+- The `workspacePath` of a custom-path repo can be changed while it has no queued or running job and no open input
+  request (409 otherwise); the old folder is left as it is. Switching between default, custom and in-place is refused:
+  delete the repo and add it again.
 - Every change writes an audit row (`repo.create|repo.update|repo.enable|repo.disable|repo.delete|token.set`; also `job.create` for every submitted
   job, without the prompt, `job.resume` for every answer, without its text, and `request.abandon`) and an
   `[audit]` log line; tokens show only as `set …a1b2`.
