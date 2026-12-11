@@ -221,9 +221,11 @@ export function createAdminRouter(deps) {
       } catch (err) { fail(err, res, next); }
     });
 
-    api.patch('/repos/:id', (req, res, next) => {
+    api.patch('/repos/:id', async (req, res, next) => {
       try {
-        repos.update(req.params.id, req.body, ctx(req));
+        // async folder check first (custom-path repos only); update() itself stays synchronous
+        const folder = await repos.checkUpdateFolder(req.params.id, req.body);
+        repos.update(req.params.id, req.body, ctx(req), folder);
         worker.poke(); // a disabled repo's queued jobs fail right away
         res.json(repos.status(req.params.id, store, worker));
       } catch (err) { fail(err, res, next); }

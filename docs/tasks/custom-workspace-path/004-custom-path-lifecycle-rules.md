@@ -1,20 +1,20 @@
 # 004. Delete, URL change and path change for custom-path repos
 
 - **Feature:** [custom-workspace-path](../../features/custom-workspace-path.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** unassigned
 - **Depends on:** 001, 002
-- **Branch / PR:** not started (suggested `feat/custom-path-lifecycle`)
+- **Branch / PR:** `feat/custom-path-lifecycle`
 
 ## Description
 Make the repo lifecycle safe for custom folders: deleting a repo never deletes its folder, a URL change to a different remote cannot leave a clone of the old remote in place (it would fail every job), and the admin can move the repo to another custom folder while it is idle. Mode switches (default ↔ custom ↔ in-place) stay refused.
 
 ## Acceptance criteria
-- [ ] AC1: Given a custom-path repo with no queued or running job and no open request, when an admin deletes it, then the row and token are removed, the folder and all its files still exist, and the audit row says `workspace: 'kept (custom path)'`; the existing 409 rules for delete are unchanged.
-- [ ] AC2: Given a custom-path repo whose folder is neither missing nor empty (a clone, or any other files), when an admin patches `url` to a different remote (`normalizeRemote`) without `workspacePath`, then 400 `url points to a different remote and the folder <path> is not a clone of it; the folder is not deleted: run git remote set-url origin <new url> in the folder, or set a new workspacePath in the same edit` (the message never contains "empty" or "delete" as advice and never contains credentials) and nothing is stored; given the folder is missing or empty, or already holds a clone of the new URL (`inspectFolder` against the new URL → `same-remote`, e.g. after `git remote set-url origin <new url>`), the same patch succeeds; any other refusing state of `inspectFolder` against the new URL (e.g. `origin-credentials`, `git-error`) returns its task 002 problem.
-- [ ] AC3: Given a same-remote URL change (e.g. adding `.git`), or a different-remote change with a valid new `workspacePath` in the same patch, then the update succeeds, the token rules of today's URL change apply, and no folder is deleted (`details.workspace` is never `wiped` for custom-path repos).
-- [ ] AC4: Given a custom-path repo with no queued or running job and no open request, when an admin patches `workspacePath` to a new folder, then the path is validated with the rules of tasks 001 and 002 against the (possibly new) URL, stored, audited as `workspacePath {from, to}`, the entry is rebuilt, and the old folder is untouched; an unchanged path is a no-op.
-- [ ] AC5: Given a queued or running job or an open input request, when an admin patches `workspacePath`, then 409 with the reason; given `workspacePath` on a default-workspace or in-place repo, `workspacePath: null` on a custom-path repo, or `sourcePath` on a custom-path repo, then 400 `mode cannot be changed; delete and recreate the project`.
+- [x] AC1: Given a custom-path repo with no queued or running job and no open request, when an admin deletes it, then the row and token are removed, the folder and all its files still exist, and the audit row says `workspace: 'kept (custom path)'`; the existing 409 rules for delete are unchanged.
+- [x] AC2: Given a custom-path repo whose folder is neither missing nor empty (a clone, or any other files), when an admin patches `url` to a different remote (`normalizeRemote`) without `workspacePath`, then 400 `url points to a different remote and the folder <path> is not a clone of it; the folder is not deleted: run git remote set-url origin <new url> in the folder, or set a new workspacePath in the same edit` (the message never contains "empty" or "delete" as advice and never contains credentials) and nothing is stored; given the folder is missing or empty, or already holds a clone of the new URL (`inspectFolder` against the new URL → `same-remote`, e.g. after `git remote set-url origin <new url>`), the same patch succeeds; any other refusing state of `inspectFolder` against the new URL (e.g. `origin-credentials`, `git-error`) returns its task 002 problem.
+- [x] AC3: Given a same-remote URL change (e.g. adding `.git`), or a different-remote change with a valid new `workspacePath` in the same patch, then the update succeeds, the token rules of today's URL change apply, and no folder is deleted (`details.workspace` is never `wiped` for custom-path repos).
+- [x] AC4: Given a custom-path repo with no queued or running job and no open request, when an admin patches `workspacePath` to a new folder, then the path is validated with the rules of tasks 001 and 002 against the (possibly new) URL, stored, audited as `workspacePath {from, to}`, the entry is rebuilt, and the old folder is untouched; an unchanged path is a no-op.
+- [x] AC5: Given a queued or running job or an open input request, when an admin patches `workspacePath`, then 409 with the reason; given `workspacePath` on a default-workspace or in-place repo, `workspacePath: null` on a custom-path repo, or `sourcePath` on a custom-path repo, then 400 `mode cannot be changed; delete and recreate the project`.
 
 ## Implementation notes
 - `src/repoRegistry.js`: add `workspacePath` to `UPDATE_FIELDS`; in `update()`, branch on `cur.workspacePath != null` before the clone path: reuse the clone-update code but (a) never set `wipeWorkspace`, (b) refuse a different-remote URL change unless the folder is missing/empty, the admin handler reported the folder as `same-remote` for the new URL (passed in as an option, e.g. `{ folderMatchesNewUrl: true }`), or `workspacePath` changes, (c) on a path change run the idle/open-request checks of `updateInPlace` and `assertNoOverlap(next, id)`. `remove()`: `wipe` only when neither `sourcePath` nor `workspacePath` is set; audit `kept (custom path)`.
@@ -33,9 +33,9 @@ Make the repo lifecycle safe for custom folders: deleting a repo never deletes i
 - **E2E-3** (AC4): As an admin, I want to patch `workspacePath` of an idle custom-path repo to a new empty folder and run a job, so that the job clones into the new folder and the old folder is unchanged.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A, none configured), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [developer] A test proves `fs.rmSync`/`wipe` is never called on a custom folder by delete or update
-- [ ] [tester] Every E2E scenario automated in `test/e2e.test.js` ("custom workspace path" block) and passing against the real service (API-level; dashboard flows are in tasks 005 and 006)
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion implemented and ticked in `## Acceptance criteria` — AC1–AC5 covered by passing tests · `npm test` · 2026-12-11
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — 695/695 passed ("004" tests in `test/repoRegistry.test.js`, `test/server.test.js`) · `npm test` · 2026-12-11
+- [x] [developer] Lint (N/A, none configured), type-check (`npm run test:web`) and build (`npm run build`) pass — both exit 0 · `npm run test:web`, `npm run build` · 2026-12-11
+- [x] [developer] A test proves `fs.rmSync`/`wipe` is never called on a custom folder by delete or update — `fs.rmSync` spy and no `wipe()` refusal log in the "004 AC1–AC5" tests of `test/repoRegistry.test.js` · `npm test` · 2026-12-11
+- [x] [tester] Every E2E scenario automated in `test/e2e.test.js` ("custom workspace path" block) and passing against the real service (API-level; dashboard flows are in tasks 005 and 006) — 3/3 passed (+2 gap tests, 5/5 cases) · `E2E=1 node --test --test-name-pattern="custom workspace path lifecycle" test/e2e.test.js` · 2026-12-11
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

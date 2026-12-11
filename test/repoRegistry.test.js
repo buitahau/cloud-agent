@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createRepoRegistry, RepoMutationError } from '../src/repoRegistry.js';
-import { createJobStore } from '../src/jobStore.js';
+import { createJobStore, STATUS } from '../src/jobStore.js';
 import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
@@ -863,12 +863,11 @@ test('custom path create: path problems are 400 with problems, sourcePath confli
   assert.equal(f.audits().length, 0);
 });
 
-test('PATCH does not accept workspacePath yet, and another patch keeps the stored value', () => {
+test('custom path: another patch keeps the stored value', () => {
   const f = customFixture();
   const reg = f.make();
   const p = path.join(f.base, 'keep');
   reg.create(custom('web', p), CTX);
-  mutErr(() => reg.update('web', { workspacePath: f.dir('other') }, CTX), 400, /unknown field: workspacePath/);
   assert.equal(reg.update('web', { defaultBranch: 'dev' }, CTX).workspacePath, p);
   assert.equal(f.store.get('web').workspacePath, p);
 });
@@ -1011,14 +1010,241 @@ test('custom 003 AC1/AC2: a sync clones into the custom folder only and status()
   } finally { fx.cleanup(); }
 });
 
-test('custom 003 AC5: wipe() refuses a custom folder (URL change and delete) and logs the refusal', () => {
-  const f = jobFixture();
+// ---- custom workspace path lifecycle (custom-workspace-path 004) ----------------------------------------------------
+
+const NEW_URL = 'https://github.com/o/other.git';
+const refusal = (dir, url) => `url points to a different remote and the folder ${dir} is not a clone of it; the folder is not deleted: ` +
+  `run git remote set-url origin ${url} in the folder, or set a new workspacePath in the same edit`;
+
+/** A custom-path repo "web" on a folder holding `files`, with fs.rmSync spied on from here on. */
+function lifecycleFixture(t, files = { 'file.txt': 'x' }) {
+  const f = customFixture();
+  const open = { n: null };
+  const errors = [];
+  const reg = createRepoRegistry({
+    repoStore: f.store, jobs: f.jobs, workspaceRoot: f.workspaceRoot, gitTimeoutMs: 1000, gitSyncFactory: stubFactory().factory,
+    hasOpenRequest: () => open.n, log: { info() {}, error: (m) => errors.push(m) }, ...f.pathRules,
+  });
   const dir = f.dir('srv', 'app');
-  fs.writeFileSync(path.join(dir, 'file'), 'x');
-  f.reg.create(custom('web', dir), CTX);
-  f.reg.update('web', { url: 'https://github.com/o/other.git' }, CTX);
+  for (const [name, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), content);
+  reg.create(custom('web', dir), CTX);
+  const rm = t.mock.method(fs, 'rmSync');
+  const untouched = () => {
+    assert.equal(rm.mock.callCount(), 0, 'fs.rmSync was called');
+    assert.deepEqual(errors, [], 'wipe() was called');
+    assert.deepEqual(fs.readdirSync(dir).sort(), Object.keys(files).sort());
+  };
+  return { ...f, reg, dir, open, untouched, lastAudit: () => f.audits().at(-1) };
+}
+
+test('004 AC1: delete removes row and token, keeps the folder, audits "kept (custom path)", never calls rmSync', (t) => {
+  const f = lifecycleFixture(t);
   f.reg.remove('web', CTX);
-  assert.ok(fs.existsSync(path.join(dir, 'file')));
-  const refused = `[repos] refused to delete ${dir}: not strictly inside WORKSPACE_ROOT`;
-  assert.deepEqual(f.errors, [refused, refused]);
+  assert.equal(f.reg.has('web'), false);
+  assert.equal(f.store.get('web'), null);
+  assert.equal(f.secretCount(), 0);
+  assert.equal(f.lastAudit().action, 'repo.delete');
+  assert.equal(f.lastAudit().details.workspace, 'kept (custom path)');
+  f.untouched();
+});
+
+test('004 AC1: the 409 rules of delete are unchanged for a custom-path repo', async (t) => {
+  const f = lifecycleFixture(t);
+  f.open.n = 3;
+  mutErr(() => f.reg.remove('web', CTX), 409, waits(3));
+  f.open.n = null;
+  f.jobs.create({ repoId: 'web', prompt: 'p', branch: 'main' });
+  mutErr(() => f.reg.remove('web', CTX), 409, /1 queued and 0 running/);
+  assert.equal(f.reg.has('web'), true);
+  f.untouched();
+});
+
+for (const [what, files] of [['a clone of another remote', { '.git': 'gitdir: elsewhere' }], ['unrelated files only', { 'notes.txt': 'n' }]]) {
+  test(`004 AC2: a URL change to another remote with ${what} in the folder -> 400 with both fixes, nothing stored`, (t) => {
+    const f = lifecycleFixture(t, files);
+    const audits = f.audits().length;
+    const e = mutErr(() => f.reg.update('web', { url: NEW_URL }, CTX), 400);
+    assert.equal(e.message, refusal(f.dir, NEW_URL));
+    assert.deepEqual(e.problems, [e.message]);
+    assert.match(e.message, /git remote set-url origin/);
+    assert.doesNotMatch(e.message, /empty|delete the/i);
+    // a result for another folder does not count
+    mutErr(() => f.reg.update('web', { url: NEW_URL }, CTX, { matchingFolder: `${f.dir}-other` }), 400);
+    assert.equal(f.store.get('web').url, 'https://github.com/o/r.git');
+    assert.equal(f.reg.get('web').config.url, 'https://github.com/o/r.git');
+    assert.equal(f.audits().length, audits);
+    f.untouched();
+  });
+}
+
+test('004 AC2: the URL change succeeds when the folder is empty, missing or reported as a clone of the new URL', (t) => {
+  const empty = lifecycleFixture(t, {});
+  assert.equal(empty.reg.update('web', { url: NEW_URL }, CTX).url, NEW_URL);
+  empty.untouched();
+  t.mock.restoreAll();
+
+  const gone = lifecycleFixture(t, {});
+  fs.rmdirSync(gone.dir);
+  assert.equal(gone.reg.update('web', { url: NEW_URL }, CTX).url, NEW_URL);
+  assert.equal(fs.existsSync(gone.dir), false);
+  t.mock.restoreAll();
+
+  const clone = lifecycleFixture(t);
+  assert.equal(clone.reg.update('web', { url: NEW_URL }, CTX, { matchingFolder: clone.dir }).url, NEW_URL);
+  assert.ok(!('workspace' in clone.lastAudit().details));
+  clone.untouched();
+});
+
+test('004 AC2/AC4: checkUpdateFolder inspects the right folder against the new URL and returns the task 002 problems', async () => {
+  const f = customFixture();
+  const seen = [];
+  let result = { state: 'same-remote' };
+  const reg = createRepoRegistry({
+    repoStore: f.store, jobs: f.jobs, workspaceRoot: f.workspaceRoot, gitTimeoutMs: 1000, gitSyncFactory: stubFactory().factory,
+    inspectFolder: async (dir, o) => { seen.push([dir, o.repoUrl]); return result; }, log: { info() {}, error() {} }, ...f.pathRules,
+  });
+  const dir = f.dir('srv', 'app');
+  reg.create(custom('web', dir), CTX);
+  reg.create(custom('plain'), CTX);
+
+  assert.deepEqual(await reg.checkUpdateFolder('web', { url: NEW_URL }), { matchingFolder: dir });
+  assert.deepEqual(seen, [[dir, NEW_URL]]);
+
+  for (const state of ['missing', 'empty', 'other-remote', 'not-a-clone']) {
+    result = { state };
+    assert.deepEqual(await reg.checkUpdateFolder('web', { url: NEW_URL }), {}, state);
+  }
+  for (const [r, re] of [
+    [{ state: 'origin-credentials', origin: 'https://github.com/o/other' }, /^workspacePath origin contains credentials/],
+    [{ state: 'no-origin' }, /^workspacePath is a git repo without an origin remote$/],
+    [{ state: 'git-error', error: 'boom' }, /^workspacePath could not be read by git: boom$/],
+  ]) {
+    result = r;
+    await assert.rejects(reg.checkUpdateFolder('web', { url: NEW_URL }), (e) => e.status === 400 && re.test(e.message) && e.problems.length === 1);
+  }
+
+  // a new path is checked against the new URL, with every refusing state
+  const next = f.dir('srv', 'next');
+  result = { state: 'other-remote', origin: 'https://github.com/o/r' };
+  await assert.rejects(reg.checkUpdateFolder('web', { url: NEW_URL, workspacePath: next }), (e) => e.status === 400 && /^workspacePath is a clone of /.test(e.message));
+  assert.deepEqual(seen.at(-1), [next, NEW_URL]);
+  result = { state: 'same-remote' };
+  assert.deepEqual(await reg.checkUpdateFolder('web', { workspacePath: next }), {});
+  assert.deepEqual(seen.at(-1), [next, 'https://github.com/o/r.git']);
+
+  // no git for: other repos, unknown ids, patches without url/workspacePath, an unchanged path, a same-remote URL
+  const calls = seen.length;
+  for (const [id, patch] of [
+    ['plain', { url: NEW_URL }], ['nope', { url: NEW_URL }], ['web', { defaultBranch: 'dev' }], ['web', { workspacePath: dir }],
+    ['web', { workspacePath: `${dir}/` }], ['web', { url: 'https://github.com/o/r' }],
+  ]) assert.deepEqual(await reg.checkUpdateFolder(id, patch), {}, JSON.stringify(patch));
+  assert.equal(seen.length, calls);
+  // the errors of update() come before any git command
+  await assert.rejects(reg.checkUpdateFolder('web', { workspacePath: 'rel' }), (e) => e.status === 400 && /must be an absolute path/.test(e.message));
+  assert.equal(seen.length, calls);
+});
+
+test('004 AC3: a same-remote URL change and a URL change with a new path succeed, keep the token rules, wipe nothing', (t) => {
+  const f = lifecycleFixture(t);
+  const same = 'https://github.com/o/r';
+  assert.equal(f.reg.update('web', { url: same }, CTX).url, same);
+  assert.ok(!('workspace' in f.lastAudit().details));
+  assert.ok(!('token' in f.lastAudit().details), 'same host keeps the token');
+  // token rules of a URL change: another host needs a token in the same patch
+  const next = path.join(f.base, 'srv', 'next');
+  mutErr(() => f.reg.update('web', { url: 'https://example.com/o/r.git', workspacePath: next }, CTX), 400, /token is required/);
+  const cfg = f.reg.update('web', { url: 'https://example.com/o/r.git', workspacePath: next, token: TOK }, CTX);
+  assert.equal(cfg.workspaceDir, next);
+  assert.ok(!('workspace' in f.lastAudit().details));
+  assert.match(f.lastAudit().details.token, /^set …/);
+  f.untouched();
+});
+
+test('004 AC4: a path change is stored, audited, rebuilds the entry and leaves the old folder; unchanged is a no-op', (t) => {
+  const f = lifecycleFixture(t);
+  const audits = f.audits().length;
+  const entry = f.reg.get('web');
+  for (const same of [f.dir, `${f.dir}/`]) assert.equal(f.reg.update('web', { workspacePath: same }, CTX).workspacePath, f.dir);
+  assert.equal(f.reg.get('web'), entry);
+  assert.equal(f.audits().length, audits);
+
+  const next = path.join(f.base, 'srv', 'next');
+  const cfg = f.reg.update('web', { workspacePath: `${next}/` }, CTX);
+  assert.equal(cfg.workspacePath, next);
+  assert.equal(f.reg.get('web').workspaceDir, next);
+  assert.equal(f.store.get('web').workspacePath, next);
+  assert.equal(f.reg.status('web', f.jobs, NO_WORKER).workspace_dir, next);
+  assert.equal(f.lastAudit().action, 'repo.update');
+  assert.deepEqual(f.lastAudit().details, { workspacePath: { from: f.dir, to: next } });
+  f.untouched();
+});
+
+test('004 AC4: an unmounted (unwritable) stored folder does not block other edits or moving away', { skip: asRoot && 'root can write anywhere' }, (t) => {
+  const f = lifecycleFixture(t, {});
+  fs.chmodSync(f.dir, 0o500);
+  try {
+    assert.equal(f.reg.update('web', { defaultBranch: 'dev', workspacePath: f.dir }, CTX).defaultBranch, 'dev');
+    const next = path.join(f.base, 'srv', 'next');
+    assert.equal(f.reg.update('web', { workspacePath: next }, CTX).workspacePath, next);
+  } finally { fs.chmodSync(f.dir, 0o700); }
+});
+
+test('004 AC4: a new path follows the create rules (protected folder, overlap, unique index)', (t) => {
+  const f = lifecycleFixture(t);
+  mutErr(() => f.reg.update('web', { workspacePath: path.join(f.workspaceRoot, 'x') }, CTX), 400, /^workspacePath .*WORKSPACE_ROOT/);
+  mutErr(() => f.reg.update('web', { workspacePath: '' }, CTX), 400, /^workspacePath must not be empty$/);
+  const taken = path.join(f.base, 'srv', 'taken');
+  f.reg.create(custom('two', taken), CTX);
+  mutErr(() => f.reg.update('web', { workspacePath: path.join(taken, 'sub') }, CTX), 409, /^workspacePath overlaps project "two"/);
+  const race = path.join(f.base, 'srv', 'race');
+  f.store.insertRepo({ id: 'first', url: 'https://github.com/o/r.git', kind: 'https', defaultBranch: 'main', sshKeyPath: null, workspacePath: race });
+  const audits = f.audits().length;
+  mutErr(() => f.reg.update('web', { workspacePath: race }, CTX), 409, /^workspacePath overlaps project "first"/);
+  assert.equal(f.store.get('web').workspacePath, f.dir);
+  assert.equal(f.audits().length, audits);
+  // its own old folder does not count: a subfolder of it is allowed
+  assert.equal(f.reg.update('web', { workspacePath: path.join(f.dir, 'sub') }, CTX).workspacePath, path.join(f.dir, 'sub'));
+  f.untouched();
+});
+
+for (const status of ['queued', 'running', 'open request']) {
+  test(`004 AC5: path change with a ${status} -> 409 with the reason, nothing changes`, (t) => {
+    const f = lifecycleFixture(t);
+    if (status === 'open request') f.open.n = 7;
+    else {
+      const job = f.jobs.create({ repoId: 'web', prompt: 'p', branch: 'main' });
+      if (status === 'running') f.jobs.transition(job.id, STATUS.PULLING);
+    }
+    const audits = f.audits().length;
+    const re = status === 'open request' ? waits(7)
+      : status === 'queued' ? /1 queued and 0 running job\(s\); wait .* changing the path/ : /0 queued and 1 running job\(s\)/;
+    mutErr(() => f.reg.update('web', { workspacePath: path.join(f.base, 'srv', 'next') }, CTX), 409, re);
+    assert.equal(f.store.get('web').workspacePath, f.dir);
+    assert.equal(f.audits().length, audits);
+    // an unchanged path is still a no-op
+    assert.equal(f.reg.update('web', { workspacePath: f.dir }, CTX).workspacePath, f.dir);
+    f.untouched();
+  });
+}
+
+test('004 AC5: every mode switch is a 400', (t) => {
+  const f = lifecycleFixture(t);
+  const roots = f.dir.replace(/app$/, 'ip');
+  const reg = f.make([path.dirname(f.dir)]);
+  fs.mkdirSync(roots);
+  reg.create({ id: 'inplace', sourcePath: roots }, CTX);
+  reg.create(custom('plain'), CTX);
+  const MODE = /^mode cannot be changed; delete and recreate the project$/;
+  const other = path.join(f.base, 'srv', 'other');
+  for (const [id, patch] of [
+    ['plain', { workspacePath: other }],
+    ['plain', { workspacePath: other, url: NEW_URL }],
+    ['inplace', { workspacePath: other }],
+    ['inplace', { workspacePath: null }],
+    ['web', { workspacePath: null }],
+    ['web', { sourcePath: other }],
+  ]) mutErr(() => reg.update(id, patch, CTX), 400, MODE);
+  assert.equal(f.store.get('web').workspacePath, f.dir);
+  assert.equal(f.store.get('plain').workspacePath, null);
+  assert.equal(f.store.get('inplace').workspacePath, null);
 });

@@ -3022,3 +3022,206 @@ describe('custom workspace path run jobs (custom-workspace-path 003, real claude
     }
   });
 });
+
+// ---- custom workspace path, lifecycle (custom-workspace-path 004) ------------------------------------------------------
+// Own service on a temp DB and temp WORKSPACE_ROOT, ALLOW_LOCAL_REPOS=true so local bare repos are valid URLs. Custom folders
+// are cloned by hand with plain git and adopted through the create API. Only E2E-3 runs a job, with test-support/fake-claude.js
+// as CLAUDE_BIN: its evidence is where the clone lands, not the claude output. No real claude run. Named "004 E2E-n" like the
+// blocks above; "gap 004 (ACn)" marks extra cases for ACs the ticket's E2E scenarios do not cover.
+
+describe('custom workspace path lifecycle through the admin API (custom-workspace-path 004, no real claude run)', { skip: SKIP, timeout: 300_000 }, () => {
+  const LC_ADMIN_USER = 'e2e-admin';
+  const FAKE_CLAUDE = path.join(ROOT, 'test-support', 'fake-claude.js');
+  /** @type {{ svc: any, dir: string, workspaces: string, apiKey: string, adminPassword: string, fixture: any, other: any }|null} */
+  let lc = null;
+
+  const admin = (method, p, body) => fetch(`${lc.svc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${LC_ADMIN_USER}:${lc.adminPassword}`).toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+  /** HEAD, status and every file (name → content) outside of .git: what the service must not touch. */
+  const snapshot = (dir) => {
+    const files = {};
+    const walk = (d) => {
+      for (const name of fs.readdirSync(d)) {
+        if (name === '.git') continue;
+        const p = path.join(d, name);
+        if (fs.statSync(p).isDirectory()) walk(p);
+        else files[path.relative(dir, p)] = fs.readFileSync(p, 'utf8');
+      }
+    };
+    walk(dir);
+    return { head: git(['rev-parse', 'HEAD'], dir), status: git(['status', '--porcelain'], dir), files };
+  };
+
+  /** Clones `remote` by hand into `folder` and adopts it as a custom-path repo `id`; 201 expected. */
+  async function adopt(id, folder, remote = lc.fixture.originUrl) {
+    fs.mkdirSync(path.dirname(folder), { recursive: true });
+    git(['clone', remote, folder], lc.dir);
+    const res = await admin('POST', '/admin/api/repos', { id, url: remote, defaultBranch: 'main', workspacePath: folder });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+  }
+
+  before(async () => {
+    const { createGitFixture } = await import('../test-support/gitFixture.js');
+    const fixture = createGitFixture();
+    const other = createGitFixture(); // a second, unrelated remote
+    const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-lifecycle-')));
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const apiKey = crypto.randomBytes(24).toString('base64url');
+    const svc = await spawnIsolatedService({
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      WORKSPACE_ROOT: path.join(dir, 'workspaces'),
+      ALLOW_LOCAL_REPOS: 'true',
+      API_KEY: apiKey,
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: LC_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+      CLAUDE_BIN: FAKE_CLAUDE,
+      CLAUDE_AUTH_PROBE: 'false',
+    });
+    lc = { svc, dir, workspaces: path.join(dir, 'workspaces'), apiKey, adminPassword, fixture, other };
+  });
+
+  after(async () => {
+    if (!lc) return;
+    await stopIsolatedService(lc.svc);
+    lc.fixture.cleanup();
+    lc.other.cleanup();
+    fs.rmSync(lc.dir, { recursive: true, force: true });
+  });
+
+  test('004 E2E-1 / AC1: an idle custom-path repo is deleted; 204, it no longer lists, its folder and files stay on disk, the audit row says kept (custom path)', async () => {
+    const folder = path.join(lc.dir, 'custom', 'keep');
+    await adopt('keep', folder);
+    const before = snapshot(folder);
+
+    const del = await admin('DELETE', '/admin/api/repos/keep');
+    assert.equal(del.status, 204, await del.text());
+    assert.equal((await admin('GET', '/admin/api/repos/keep')).status, 404);
+    const listed = await (await admin('GET', '/admin/api/repos')).json();
+    assert.ok(!listed.some((r) => r.id === 'keep'), 'the deleted repo is not listed');
+
+    assert.ok(fs.existsSync(path.join(folder, '.git')), 'the clone is still there');
+    assert.deepEqual(snapshot(folder), before, 'the folder and all its files are unchanged');
+
+    const audit = await (await admin('GET', '/admin/api/audit?repo=keep')).json();
+    const del2 = audit.entries.find((e) => e.action === 'repo.delete');
+    assert.ok(del2, 'repo.delete audit row');
+    assert.equal(del2.details.workspace, 'kept (custom path)', JSON.stringify(del2.details));
+  });
+
+  test('004 E2E-2 / AC2: a URL change to another remote is refused with 400 naming both fixes and stores nothing; after git remote set-url in the folder the same change is accepted and the folder is unchanged', async () => {
+    const folder = path.join(lc.dir, 'custom', 'url');
+    await adopt('url-change', folder);
+    const before = snapshot(folder);
+    const oldUrl = lc.fixture.originUrl;
+    const newUrl = lc.other.originUrl;
+
+    const refused = await admin('PATCH', '/admin/api/repos/url-change', { url: newUrl });
+    const refusedText = await refused.text();
+    assert.equal(refused.status, 400, refusedText);
+    const { error, problems = [] } = JSON.parse(refusedText);
+    const message = [error, ...problems].join('\n');
+    assert.ok(message.includes(`git remote set-url origin ${newUrl}`), message);
+    assert.ok(message.includes('workspacePath'), `the message names the new workspacePath fix: ${message}`);
+    assert.ok(!/:\/\/[^/\s]*@/.test(message), 'the message contains no credentials');
+    assert.ok(!/empty|delete the/i.test(message), message);
+
+    const stillOld = await (await admin('GET', '/admin/api/repos/url-change')).json();
+    assert.equal(stillOld.url_display, oldUrl, 'the old URL is still stored');
+    assert.deepEqual(snapshot(folder), before, 'the refused change did not touch the folder');
+
+    git(['remote', 'set-url', 'origin', newUrl], folder);
+    const accepted = await admin('PATCH', '/admin/api/repos/url-change', { url: newUrl });
+    const acceptedText = await accepted.text();
+    assert.equal(accepted.status, 200, acceptedText);
+    const now = await (await admin('GET', '/admin/api/repos/url-change')).json();
+    assert.equal(now.url_display, newUrl, 'GET shows the new URL');
+    const after = snapshot(folder);
+    assert.equal(after.head, before.head, 'HEAD unchanged');
+    assert.deepEqual(after.files, before.files, 'the folder files are unchanged');
+  });
+
+  test('004 E2E-3 / AC4: an idle custom-path repo is moved to a new empty folder; the old folder is untouched and the next job clones into the new folder', async () => {
+    const oldFolder = path.join(lc.dir, 'custom', 'old');
+    await adopt('move', oldFolder);
+    const oldBefore = snapshot(oldFolder);
+    const newFolder = path.join(lc.dir, 'custom', 'new');
+    fs.mkdirSync(newFolder, { recursive: true });
+
+    const res = await admin('PATCH', '/admin/api/repos/move', { workspacePath: newFolder });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    const detail = await (await admin('GET', '/admin/api/repos/move')).json();
+    assert.equal(detail.workspace_path, fs.realpathSync(newFolder), JSON.stringify(detail));
+    assert.equal(detail.cloned, false, 'nothing is cloned by the patch');
+
+    const submitRes = await fetch(`${lc.svc.base}/move/run-agent`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-api-key': lc.apiKey },
+      body: JSON.stringify({ prompt: 'say hello' }),
+    });
+    const queued = await submitRes.text();
+    assert.equal(submitRes.status, 202, queued);
+    const id = JSON.parse(queued).id;
+    let job;
+    const end = Date.now() + 120_000;
+    while (Date.now() < end) {
+      job = await (await fetch(`${lc.svc.base}/move/run-agent/${id}`, { headers: { 'x-api-key': lc.apiKey } })).json();
+      if (['succeeded', 'failed', 'timeout'].includes(job.status)) break;
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    assert.equal(job.status, 'succeeded', `status=${job.status} error=${job.error}\nlogs_tail:\n${job.logs_tail}`);
+    assert.ok(fs.existsSync(path.join(newFolder, '.git')), 'the job cloned into the new folder');
+    assert.ok(fs.existsSync(path.join(newFolder, 'README.md')), 'the clone has the repo files');
+    assert.deepEqual(snapshot(oldFolder), oldBefore, 'the old folder is unchanged');
+  });
+
+  test('gap 004 (AC3): a different-remote URL change with a new workspacePath in the same patch is accepted; the old folder is not deleted', async () => {
+    const oldFolder = path.join(lc.dir, 'custom', 'combo-old');
+    await adopt('combo', oldFolder);
+    const oldBefore = snapshot(oldFolder);
+    const newFolder = path.join(lc.dir, 'custom', 'combo-new');
+    fs.mkdirSync(path.dirname(newFolder), { recursive: true });
+    git(['clone', lc.other.originUrl, newFolder], lc.dir);
+
+    const res = await admin('PATCH', '/admin/api/repos/combo', { url: lc.other.originUrl, workspacePath: newFolder });
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    const detail = await (await admin('GET', '/admin/api/repos/combo')).json();
+    assert.equal(detail.url_display, lc.other.originUrl, JSON.stringify(detail));
+    assert.equal(detail.workspace_path, fs.realpathSync(newFolder), JSON.stringify(detail));
+    assert.ok(fs.existsSync(path.join(oldFolder, '.git')), 'the old folder still exists');
+    assert.deepEqual(snapshot(oldFolder), oldBefore, 'the old folder is unchanged');
+  });
+
+  test('gap 004 (AC5): workspacePath null and sourcePath on a custom-path repo are 400 "mode cannot be changed"; re-sending the same workspacePath is accepted and changes nothing', async () => {
+    const folder = path.join(lc.dir, 'custom', 'mode');
+    await adopt('mode-lock', folder);
+    const before = await (await admin('GET', '/admin/api/repos/mode-lock')).json();
+
+    for (const body of [{ workspacePath: null }, { sourcePath: path.join(lc.dir, 'custom', 'src') }]) {
+      const res = await admin('PATCH', '/admin/api/repos/mode-lock', body);
+      const text = await res.text();
+      assert.equal(res.status, 400, `${JSON.stringify(body)} -> ${text}`);
+      assert.equal(JSON.parse(text).error, 'mode cannot be changed; delete and recreate the project', text);
+    }
+
+    const same = await admin('PATCH', '/admin/api/repos/mode-lock', { workspacePath: folder });
+    assert.equal(same.status, 200, await same.text());
+    const after = await (await admin('GET', '/admin/api/repos/mode-lock')).json();
+    assert.equal(after.workspace_path, before.workspace_path, 'the path is unchanged');
+    assert.equal(after.url_display, before.url_display, 'the URL is unchanged');
+  });
+});

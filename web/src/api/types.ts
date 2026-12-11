@@ -18,7 +18,7 @@ export interface RepoAuth { kind: RepoKind; token: TokenInfo | null; ssh_key_pat
 /** POST /admin/api/repos */
 export interface RepoCreate extends ProjectMeta { id: string; url?: string; defaultBranch?: string; sshKeyPath?: string; token?: string; sourcePath?: string }
 /** PATCH /admin/api/repos/:id */
-export interface RepoPatch extends ProjectMeta { url?: string; defaultBranch?: string; sshKeyPath?: string; enabled?: boolean; token?: string; sourcePath?: string }
+export interface RepoPatch extends ProjectMeta { url?: string; defaultBranch?: string; sshKeyPath?: string; enabled?: boolean; token?: string; sourcePath?: string; workspacePath?: string }
 
 export type AuditAction = 'repo.create' | 'repo.update' | 'repo.enable' | 'repo.disable' | 'repo.delete' | 'token.set' | 'key.rotate' | 'import';
 export interface AuditEntry {
