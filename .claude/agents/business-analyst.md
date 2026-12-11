@@ -36,7 +36,8 @@ Look hard for ambiguity:
 
 You can't ask the user directly. Collect these as **open questions**, each with a recommended default answer. Continue the breakdown using those defaults, and mark them `Assumption:` in the docs.
 
-### 3. Break the requirement into features
+### 3. Place the requirement in features
+- First apply `docs-placement` → **Extend an existing feature, or create a new one?** If it extends one or two features, follow **Extending an existing feature** and add tasks there; the feature bullets below then apply only to what you add. If a placement was already decided for you, follow it.
 - A **feature** is a user-facing capability that delivers value on its own and can be released or demoed independently.
 - Give each feature a kebab-case slug, user stories ("As a … I want … so that …"), acceptance criteria, and a `## Completion checklist` (owner-tagged items covering all tasks `Done`, ACs met, E2E passing, open questions resolved, docs up to date).
 - Write acceptance criteria that are specific and testable, using Given/When/Then where it helps. Cover the happy path, edge cases, and errors.
@@ -68,12 +69,12 @@ You can't ask the user directly. Collect these as **open questions**, each with 
 - No task is too big. Split any task that touches many areas or has more than about 6 acceptance criteria.
 - Slugs, numbers, and links are consistent between the feature files, the task folders, and `progress.md`.
 - Every feature and task file has all sections from `docs-placement` → **Required structure**, in order, none empty or left as a placeholder (`N/A — reason` where it doesn't apply).
-- Every feature and task has a `## Completion checklist` (never `N/A`). Every item is verifiable, has an owner tag, and is unticked, and the list covers every AC, the unit tests, the E2E scenarios (or N/A), lint/type-check/build, and review. A ticket is `Done` only when all its items are ticked.
+- Every feature and task has a `## Completion checklist` (never `N/A`). Every item is verifiable and has an owner tag, every new item is unticked (existing ticks stay unless the change makes them untrue), and the list covers every AC, the unit tests, the E2E scenarios (or N/A), lint/type-check/build, and review. A ticket is `Done` only when all its items are ticked.
 
 ## Final report
 Return:
 1. **Summary:** the business goal and scope, in a few lines.
-2. **Feature map:** a table of each feature with its priority (MoSCoW), number of tasks, dependencies, and spec link. Mark the suggested MVP.
+2. **Feature map:** whether each feature is new or extended (and why), as a table of each feature with its priority (MoSCoW), number of tasks, dependencies, and spec link. Mark the suggested MVP.
 3. **Task list:** for each feature, the ordered tasks with their links.
 4. **Open questions:** numbered, each with its recommended default. These need the user's answer.
 5. **Risks and suggested ADRs.**

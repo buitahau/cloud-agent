@@ -52,6 +52,23 @@ When in doubt:
 
 ## Workflows
 
+### Extend an existing feature, or create a new one?
+Decide this **before** writing anything for a new requirement or change. The default is to extend: add a feature only when no existing one fits.
+
+Read `progress.md` and the existing feature specs, then:
+- **Extend** when the requirement changes, fixes, or adds to what **one or two** existing features already cover (same user goal, screens, endpoints, or modules). This applies whatever their status, `Done` included.
+- **New** when no existing feature covers it, when it is a separate capability that users would get and release on its own (sharing code or a screen with a feature is not enough), or when it spreads across three or more features.
+
+If the requirement itself says which feature to use, or asks for a new one, follow it.
+
+### Extending an existing feature
+1. Don't create a feature file, tasks folder, or Summary row.
+2. In `docs/features/{feature-name}.md`, add to the existing sections: user stories, requirements, acceptance criteria, E2E scenarios, and open questions that the change needs. Continue the existing numbering. If the change replaces an earlier behaviour, update that text and say what it replaces.
+3. Create the next-numbered task file(s) in `docs/tasks/{feature-name}/`. A small change is **one task**. When two features are affected, put the task in the main one and link the other from its Description; split into one task per feature only if each part can ship on its own.
+4. Leave existing task files as they are.
+5. **Reopen the feature:** new acceptance criteria and checklist items start unticked. Untick any feature checklist item that is no longer true (for example, "all tasks `Done`") and remove its evidence; keep the other ticks. Set the status to `In progress` if any task has started, otherwise `Todo`.
+6. In `progress.md`, add the task row(s) and update the feature's Summary row (status, "Tasks done").
+
 ### New feature
 1. Choose the slug `{feature-name}`.
 2. Create `docs/features/{feature-name}.md` from `templates/feature.md`.
