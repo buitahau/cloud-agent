@@ -48,7 +48,9 @@ export class GitSyncError extends Error {
  * @property {(branch: string, log?: (line: string) => void, signal?: AbortSignal) => Promise<{ commit: string|null, cwd?: string, dirty?: number|null }>} sync
  *           Rejects with GitSyncError on any failure. `signal` is forwarded to every run() call; if aborted,
  *           throw GitSyncError(<step>, 'aborted').
- * @property {() => void} [checkWorkspace]  the folder guard alone, no git (resume jobs); only with a `guard`
+ * @property {(log?: (line: string) => void, signal?: AbortSignal) => Promise<void>} [checkWorkspace]  resume jobs: the
+ *           folder guard, then for a custom path the read-only content and origin check of sync() (a missing or empty
+ *           folder is refused too: nothing is cloned). Rejects with GitSyncError; only with a `guard`
  */
 
 /**
@@ -117,8 +119,36 @@ export function createGitSync(opts) {
     }
   };
 
+  /**
+   * The custom-folder check of both sync() and checkWorkspace(): the same read and rules as at create time. Only
+   * read-only git; its output is never logged (an origin may hold credentials).
+   * @returns {Promise<'missing'|'empty'|'same-remote'>} the state of a folder that may be used
+   */
+  const checkCustomFolder = async (safeLog, signal) => {
+    const found = await inspectFolder(workspaceDir, {
+      repoUrl, baseEnv, secretEnvNames, gitBin, timeoutMs, signal,
+      run: (spec) => { safeLog(`[git] $ ${gitBin} ${spec.args.join(' ')}`); return run(spec); },
+    });
+    if (signal?.aborted) throw new GitSyncError('validate', 'aborted');
+    const problem = folderProblemMessage(found, workspaceDir, repoUrl, 'workspace');
+    if (problem) throw new GitSyncError('validate', problem);
+    return /** @type {'missing'|'empty'|'same-remote'} */ (found.state);
+  };
+
+  /** Resume jobs: the session needs the files it left, so unlike sync() a missing or empty folder is refused. */
+  const checkWorkspace = async (log = () => {}, signal) => {
+    guard?.();
+    if (!customPath) return;
+    const safeLog = (line) => { try { log(line); } catch { /* ignore */ } };
+    const state = await checkCustomFolder(safeLog, signal);
+    if (state !== 'same-remote') {
+      throw new GitSyncError('validate', `workspace folder ${state === 'missing' ? 'does not exist' : 'is empty'}; ` +
+        'a resume job does not clone, so start a new run (in Docker, check the bind mount)');
+    }
+  };
+
   return {
-    ...(guard ? { checkWorkspace: guard } : {}),
+    ...(guard ? { checkWorkspace } : {}),
     async sync(branch, log = () => {}, signal) {
       const safeLog = (line) => { try { log(line); } catch { /* ignore */ } };
       guard?.();
@@ -162,15 +192,7 @@ export function createGitSync(opts) {
       // 1. clone on first run; otherwise make sure the workspace really is a clone of THIS repo
       let needsClone;
       if (customPath) {
-        // The same read and rules as at create time; its output is never logged (an origin may hold credentials).
-        const found = await inspectFolder(workspaceDir, {
-          repoUrl, baseEnv, secretEnvNames, gitBin, timeoutMs, signal,
-          run: (spec) => { safeLog(`[git] $ ${gitBin} ${spec.args.join(' ')}`); return run(spec); },
-        });
-        if (signal?.aborted) throw new GitSyncError('validate', 'aborted');
-        const problem = folderProblemMessage(found, workspaceDir, repoUrl, 'workspace');
-        if (problem) throw new GitSyncError('validate', problem);
-        needsClone = found.state !== 'same-remote';
+        needsClone = (await checkCustomFolder(safeLog, signal)) !== 'same-remote';
       } else if (fs.existsSync(path.join(workspaceDir, '.git'))) {
         const r = await git('validate', ['remote', 'get-url', 'origin'], workspaceDir);
         if (normalizeRemote(r.stdout.trim()) !== normalizeRemote(repoUrl)) {

@@ -1246,6 +1246,7 @@ test('a resume job that asks again opens a new request keeping the original prom
 
 // ---- custom workspace path jobs (custom-workspace-path 003) --------------------------------------------------------
 import { submitJob } from '../src/jobs.js';
+import { execFileSync } from 'node:child_process';
 import { runProcess } from '../src/lib/processRunner.js';
 
 /** Worker + real registry + real git + fake claude, with one repo "web" pointing at a custom folder. */
@@ -1306,12 +1307,19 @@ test('custom 003 AC1/AC2: jobs clone into the folder, run claude there; later jo
   });
 });
 
-test('custom 003 AC3: a resume job passes the guard, runs no git and resumes claude in the folder', async () => {
-  await withCustomRepo(async ({ folder, store, done, gitCalls, claudeCalls }) => {
-    fs.mkdirSync(folder);
+/** The only git a resume job of a custom-path repo may run. */
+const READ_ONLY_CHECK = [['rev-parse', '--show-toplevel'], ['config', '--get-all', 'remote.origin.url']];
+
+test('custom 003 AC3: a resume job passes the guard, runs only the read-only checks and resumes claude in the folder', async () => {
+  await withCustomRepo(async ({ fx, folder, store, done, gitCalls, claudeCalls }) => {
+    execFileSync('git', ['clone', '-q', fx.originUrl, folder]);
+    fs.writeFileSync(path.join(folder, 'README.md'), 'uncommitted work of the session\n');
+    fs.writeFileSync(path.join(folder, 'untracked.txt'), 'mine\n');
     const job = await done(store.create({ prompt: 'blue', branch: 'main', repoId: 'web', ...RESUME }));
     assert.equal(job.status, 'succeeded', job.error);
-    assert.deepEqual(gitCalls, []);
+    assert.deepEqual(gitCalls, READ_ONLY_CHECK);
+    assert.equal(fs.readFileSync(path.join(folder, 'README.md'), 'utf8'), 'uncommitted work of the session\n');
+    assert.equal(fs.readFileSync(path.join(folder, 'untracked.txt'), 'utf8'), 'mine\n');
     assert.deepEqual([claudeCalls[0].cwd, claudeCalls[0].resumeSessionId], [folder, 'sess-1']);
   });
 });
@@ -1331,3 +1339,39 @@ test('custom 003 AC3: new and resume jobs fail in pulling when the folder became
     assert.deepEqual(fs.readdirSync(target), ['precious']);
   });
 });
+
+const git = (cwd, ...args) => execFileSync('git', args, { cwd, stdio: 'ignore' });
+const NOT_A_CLONE = 'workspace folder is not empty and is not a clone of this repo';
+const NO_CLONE = 'a resume job does not clone, so start a new run (in Docker, check the bind mount)';
+
+for (const [name, prepare, error, argv] of [
+  ['an origin with credentials', ({ folder }) => git(folder, 'remote', 'set-url', 'origin', 'https://x:secret@example.invalid/o/r.git'),
+    () => 'workspace origin contains credentials; remove them with: git remote set-url origin https://example.invalid/o/r.git', READ_ONLY_CHECK],
+  ['another remote', ({ folder }) => git(folder, 'remote', 'set-url', 'origin', '/somewhere/else.git'),
+    ({ fx }) => `workspace is a clone of /somewhere/else.git, not ${fx.originUrl}; use that URL as the repo URL, or change the folder's origin with: git remote set-url origin ${fx.originUrl}`, READ_ONLY_CHECK],
+  ['no origin', ({ folder }) => git(folder, 'remote', 'remove', 'origin'),
+    () => 'workspace is a git repo without an origin remote', READ_ONLY_CHECK],
+  ['files but no .git', ({ folder }) => fs.rmSync(path.join(folder, '.git'), { recursive: true }),
+    () => NOT_A_CLONE, []],
+  ['a .git git cannot read', ({ folder }) => { fs.rmSync(path.join(folder, '.git'), { recursive: true }); fs.writeFileSync(path.join(folder, '.git'), 'garbage\n'); },
+    () => /^git validate failed: workspace could not be read by git: /, [READ_ONLY_CHECK[0]]],
+  ['an empty folder', ({ folder }) => { fs.rmSync(folder, { recursive: true }); fs.mkdirSync(folder); },
+    () => `workspace folder is empty; ${NO_CLONE}`, []],
+  ['a missing folder', ({ folder }) => fs.rmSync(folder, { recursive: true }),
+    () => `workspace folder does not exist; ${NO_CLONE}`, []],
+]) {
+  test(`custom 003 AC3: a resume job on a folder with ${name} fails in pulling; claude is not started`, async () => {
+    await withCustomRepo(async (f) => {
+      git(f.base, 'clone', '-q', f.fx.originUrl, f.folder);
+      prepare(f);
+      const job = await f.done(f.store.create({ prompt: 'p', branch: 'main', repoId: 'web', ...RESUME }));
+      const expected = error(f);
+      assert.equal(job.status, 'failed');
+      if (expected instanceof RegExp) assert.match(job.error, expected);
+      else assert.equal(job.error, `git validate failed: ${expected}`);
+      assert.deepEqual(job.history.map((h) => h.status), ['queued', 'pulling', 'failed']);
+      assert.deepEqual([f.gitCalls, f.claudeCalls], [argv, []]);
+      assert.ok(!`${job.error}\n${f.store.readLog(job.id).join('\n')}`.includes('secret'));
+    });
+  });
+}

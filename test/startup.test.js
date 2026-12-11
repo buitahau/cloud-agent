@@ -2,7 +2,7 @@
 // Spawn with cwd = a fresh tmp dir (so the project's .env is NOT loaded by dotenv) and an explicit env.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -507,4 +507,55 @@ test('custom workspace paths: a path inside WORKSPACE_ROOT or overlapping anothe
     assert.match(s.err(), /- repo "three": workspacePath .* overlaps project "two"/);
     assert.ok(!s.out().includes('Listening'));
   } finally { s.child.kill('SIGKILL'); s.cleanup(); fs.rmSync(folders, { recursive: true, force: true }); }
+});
+
+// The resume path of a custom-path repo through the running service (HTTP API, fake claude, real git).
+test('custom workspace path: answering a request after the folder origin changed fails the resume job in pulling (custom-workspace-path AC8)', async () => {
+  const fx = createGitFixture();
+  const folders = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'custom-')));
+  const folder = path.join(folders, 'app');
+  const record = path.join(folders, 'claude.jsonl');
+  const s = startService({ ADMIN_PASSWORD: 'admin-pw-123456', CLAUDE_AUTH_PROBE: 'false', FAKE_CLAUDE_RECORD: record }, { repos: null });
+  try {
+    const base = `http://127.0.0.1:${(await s.waitFor(/Listening on :(\d+)/))[1]}`;
+    const headers = {
+      authorization: `Basic ${Buffer.from('admin:admin-pw-123456').toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+      'x-api-key': 'k',
+    };
+    const post = async (url, body, status) => {
+      const res = await fetch(`${base}${url}`, { method: 'POST', headers, body: JSON.stringify(body) });
+      const text = await res.text();
+      assert.equal(res.status, status, text);
+      return JSON.parse(text);
+    };
+    const finished = async (id) => {
+      const end = Date.now() + 20_000;
+      for (;;) {
+        const job = await (await fetch(`${base}/web/run-agent/${id}`, { headers })).json();
+        if (['succeeded', 'failed', 'timeout'].includes(job.status)) return job;
+        assert.ok(Date.now() < end, `job ${id} is still ${job.status}`);
+        await new Promise((r) => setTimeout(r, 50));
+      }
+    };
+    const claudeRuns = () => fs.readFileSync(record, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.argv.includes('-p'));
+
+    await post('/admin/api/repos', { id: 'web', url: fx.originUrl, workspacePath: folder }, 201);
+    const asked = await finished((await post('/web/run-agent', { prompt: '[[fake:needs_input]]' }, 202)).id);
+    assert.equal(asked.status, 'succeeded', asked.error);
+    execFileSync('git', ['-C', folder, 'remote', 'set-url', 'origin', 'https://x:secret@example.invalid/o/r.git']);
+
+    const answer = await post(`/admin/api/requests/${asked.request_id}/answer`, { option: 1 }, 202);
+    const resume = await finished(answer.job_id);
+    assert.deepEqual([resume.status, resume.resume_of, resume.error], ['failed', asked.id,
+      'git validate failed: workspace origin contains credentials; remove them with: git remote set-url origin https://example.invalid/o/r.git']);
+    assert.ok(!JSON.stringify(resume).includes('secret'));
+    assert.equal(claudeRuns().length, 1, 'claude ran for the asking job only');
+  } finally {
+    s.child.kill('SIGKILL');
+    s.cleanup();
+    fx.cleanup();
+    fs.rmSync(folders, { recursive: true, force: true });
+  }
 });

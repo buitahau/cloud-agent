@@ -1,6 +1,6 @@
 # Custom workspace path: sync flow
 
-Feature: [custom-workspace-path](../features/custom-workspace-path.md) (tasks 002, 003, 004 and 007). Shows what happens to a repo's custom folder at create/update time and at the start of each job.
+Feature: [custom-workspace-path](../features/custom-workspace-path.md) (tasks 002, 003, 004 and 007). Shows what happens to a repo's custom folder at create/update time and at the start of each job. A resume job runs the same checks (read-only git), then resumes claude without syncing.
 
 ```mermaid
 flowchart TD
@@ -15,9 +15,7 @@ flowchart TD
   S --> J[Job starts: pulling]
   J --> G{Guard: normalized path == stored and rules still pass}
   G -- no --> F1[Job failed in pulling, no git command run, claude not started]
-  G -- yes --> R{Resume job?}
-  R -- yes --> CL[claude --resume in the folder, no git]
-  R -- no --> D{Folder has .git?}
+  G -- yes --> D{Folder has .git?}
   D -- yes --> TL{"folder is its own git root (rev-parse --show-toplevel)?"}
   TL -- git error --> F5[Job failed: workspace could not be read by git]
   TL -- no --> F3[Job failed: folder is not empty and is not a clone of this repo]
@@ -26,9 +24,13 @@ flowchart TD
   OC -- no --> O{"origin == repo URL (same rule as create)?"}
   O -- no origin --> F6[Job failed: git repo without an origin remote]
   O -- no --> F2[Job failed: clone of a different repo; use that URL or git remote set-url origin]
-  O -- yes --> SY[fetch, checkout -f -B, reset --hard, clean -fdx -e node_modules, rev-parse]
+  O -- yes --> R{Resume job?}
+  R -- yes --> CL[claude --resume in the folder, no sync]
+  R -- no --> SY[fetch, checkout -f -B, reset --hard, clean -fdx -e node_modules, rev-parse]
   D -- no, non-empty --> F3
-  D -- no, missing or empty --> K[git clone --no-checkout into the folder]
+  D -- no, missing or empty --> RE{Resume job?}
+  RE -- yes --> F7[Job failed: a resume job does not clone]
+  RE -- no --> K[git clone --no-checkout into the folder]
   K -- fails --> KF[Guard re-checked; existed before: empty it; created: remove it, intermediate parents stay. Job failed]
   K -- ok --> SY
   SY --> RUN[claude -p with cwd = folder]
