@@ -38,6 +38,9 @@ export class GitSyncError extends Error {
  * @property {import('./lib/processRunner.js').RunFn} [run=runProcess]
  * @property {NodeJS.ProcessEnv} [baseEnv=process.env]
  * @property {string[]} [secretEnvNames=[]]  env var names to hide from git (env vars holding a stored repo token)
+ * @property {() => void} [guard]  re-check of the workspace folder, called before anything else; throws GitSyncError('validate', …)
+ * @property {boolean} [customPath=false]  workspaceDir is a custom workspace path (outside WORKSPACE_ROOT): its content
+ *           and origin are checked with the same function as at create time
  */
 
 /**
@@ -45,22 +48,28 @@ export class GitSyncError extends Error {
  * @property {(branch: string, log?: (line: string) => void, signal?: AbortSignal) => Promise<{ commit: string|null, cwd?: string, dirty?: number|null }>} sync
  *           Rejects with GitSyncError on any failure. `signal` is forwarded to every run() call; if aborted,
  *           throw GitSyncError(<step>, 'aborted').
+ * @property {() => void} [checkWorkspace]  the folder guard alone, no git (resume jobs); only with a `guard`
  */
 
 /**
  * Factory. Exact command sequence for sync(branch) (all via `run`, no shell, cwd as noted):
  *
- *  0. if (!isValidBranchName(branch)) throw new GitSyncError('validate', 'invalid branch name')
+ *  0. guard() when given (custom workspace path), before the token is read or any git command runs
+ *     if (!isValidBranchName(branch)) throw new GitSyncError('validate', 'invalid branch name')
  *     token = getToken() for https URLs (a throw -> GitSyncError('validate', 'token cannot be decrypted' |
  *     'token could not be read'), message never includes the cause's text)
- *  1. if exists(path.join(workspaceDir, '.git')):
+ *  1. if customPath: inspectFolder(workspaceDir) (`rev-parse --show-toplevel` + `config --get-all remote.origin.url`,
+ *     only when the folder has a .git): missing or empty -> clone as below; a clone of the same remote -> step 2;
+ *     anything else -> GitSyncError('validate', ...) whose text never says to delete the folder
+ *     else if exists(path.join(workspaceDir, '.git')):
  *       - git remote get-url origin must equal repoUrl (ignoring a trailing "/" or ".git"),
  *         else GitSyncError('validate', ...) — never sync/run in a clone of another repo
  *     else:
  *       - if workspaceDir exists and is non-empty -> GitSyncError('clone', 'workspace exists and is not a git repo')
  *       - mkdir -p path.dirname(workspaceDir)
  *       - git clone --no-checkout -- <repoUrl> <workspaceDir>          (cwd: dirname(workspaceDir))
- *       - on failure: fs.rmSync(workspaceDir, {recursive:true, force:true}) so the next job retries a clean clone
+ *       - on failure, so the next job retries a clean clone (guard() re-checked first): a folder that did not exist
+ *         is removed; a folder that existed is kept and only emptied. Created parent folders stay.
  *  2. git fetch --upload-pack=git-upload-pack --prune origin +refs/heads/<branch>:refs/remotes/origin/<branch>
  *       (cwd: workspaceDir) explicit refspec so origin/<branch> exists even for branches not in the clone's
  *       default refspec; explicit --upload-pack so a planted remote.origin.uploadpack never runs
@@ -90,11 +99,29 @@ export function createGitSync(opts) {
     run = runProcess,
     baseEnv = process.env,
     secretEnvNames = [],
+    guard,
+    customPath = false,
   } = opts;
 
+  /** Undo a failed clone. A folder that was there before (made by the admin) is emptied, never removed. */
+  const cleanupFailedClone = (existed, log) => {
+    try {
+      guard?.(); // never delete through a folder that was swapped while git ran
+      if (!existed) {
+        fs.rmSync(workspaceDir, { recursive: true, force: true });
+        return;
+      }
+      for (const name of fs.readdirSync(workspaceDir)) fs.rmSync(path.join(workspaceDir, name), { recursive: true, force: true });
+    } catch (err) {
+      log(`[git] could not clean up after the failed clone: ${err?.message ?? err}`);
+    }
+  };
+
   return {
+    ...(guard ? { checkWorkspace: guard } : {}),
     async sync(branch, log = () => {}, signal) {
       const safeLog = (line) => { try { log(line); } catch { /* ignore */ } };
+      guard?.();
       if (!isValidBranchName(branch)) throw new GitSyncError('validate', 'invalid branch name');
       let token = null;
       if (repoUrl.startsWith('https://')) {
@@ -133,21 +160,37 @@ export function createGitSync(opts) {
       };
 
       // 1. clone on first run; otherwise make sure the workspace really is a clone of THIS repo
-      if (fs.existsSync(path.join(workspaceDir, '.git'))) {
+      let needsClone;
+      if (customPath) {
+        // The same read and rules as at create time; its output is never logged (an origin may hold credentials).
+        const found = await inspectFolder(workspaceDir, {
+          repoUrl, baseEnv, secretEnvNames, gitBin, timeoutMs, signal,
+          run: (spec) => { safeLog(`[git] $ ${gitBin} ${spec.args.join(' ')}`); return run(spec); },
+        });
+        if (signal?.aborted) throw new GitSyncError('validate', 'aborted');
+        const problem = folderProblemMessage(found, workspaceDir, repoUrl, 'workspace');
+        if (problem) throw new GitSyncError('validate', problem);
+        needsClone = found.state !== 'same-remote';
+      } else if (fs.existsSync(path.join(workspaceDir, '.git'))) {
         const r = await git('validate', ['remote', 'get-url', 'origin'], workspaceDir);
         if (normalizeRemote(r.stdout.trim()) !== normalizeRemote(repoUrl)) {
           throw new GitSyncError('validate', 'workspace is a clone of a different repo; delete it so it is re-cloned');
         }
+        needsClone = false;
       } else {
         if (fs.existsSync(workspaceDir) && fs.readdirSync(workspaceDir).length > 0) {
           throw new GitSyncError('clone', 'workspace exists and is not a git repo');
         }
+        needsClone = true;
+      }
+      if (needsClone) {
+        const existed = fs.existsSync(workspaceDir);
         const parent = path.dirname(workspaceDir);
         fs.mkdirSync(parent, { recursive: true });
         try {
           await git('clone', ['clone', '--no-checkout', '--', repoUrl, workspaceDir], parent);
         } catch (err) {
-          fs.rmSync(workspaceDir, { recursive: true, force: true });
+          cleanupFailedClone(existed, safeLog);
           throw err;
         }
       }
@@ -198,13 +241,13 @@ export async function readGitInfo(dir, opts = {}) {
 export const INSPECT_TIMEOUT_MS = 10_000;
 
 /** @typedef {{ run?: import('./lib/processRunner.js').RunFn, baseEnv?: NodeJS.ProcessEnv, secretEnvNames?: string[],
- *             gitBin?: string, timeoutMs?: number }} FolderGitOptions */
+ *             gitBin?: string, timeoutMs?: number, signal?: AbortSignal }} FolderGitOptions */
 
 /** One read-only git command in a folder. @param {string} dir @param {string[]} args @param {FolderGitOptions} opts */
 function runFolderGit(dir, args, opts) {
-  const { run = runProcess, baseEnv = process.env, secretEnvNames = [], gitBin = 'git', timeoutMs = INSPECT_TIMEOUT_MS } = opts;
+  const { run = runProcess, baseEnv = process.env, secretEnvNames = [], gitBin = 'git', timeoutMs = INSPECT_TIMEOUT_MS, signal } = opts;
   const env = { ...buildGitEnv({ baseEnv, repoUrl: dir, secretEnvNames }), GIT_OPTIONAL_LOCKS: '0' };
-  return run({ cmd: gitBin, args, cwd: dir, env, timeoutMs, onLine: () => {} });
+  return run({ cmd: gitBin, args, cwd: dir, env, timeoutMs, signal, onLine: () => {} });
 }
 
 /** Hide userinfo of any URL inside a line of git output. @param {string} line */
@@ -336,31 +379,32 @@ export async function inspectFolder(dir, opts) {
 }
 
 /**
- * The `workspacePath …` problem of an inspected folder, or null when it may be used.
+ * The problem of an inspected folder, or null when it may be used.
  * @param {FolderInspection} result
  * @param {string} dir
  * @param {string} repoUrl
+ * @param {'workspacePath'|'workspace'} [subject]  'workspacePath' = create/update field problem; 'workspace' = job error
  * @returns {string|null}
  */
-export function folderProblemMessage(result, dir, repoUrl) {
+export function folderProblemMessage(result, dir, repoUrl, subject = 'workspacePath') {
   switch (result.state) {
     case 'missing':
     case 'empty':
     case 'same-remote':
       return null;
     case 'origin-credentials':
-      return originCredentialsMessage(result.origin, undefined, result.urlCount);
+      return originCredentialsMessage(result.origin, subject, result.urlCount);
     case 'other-remote':
-      return otherRemoteMessage(result.origin, repoUrl, undefined, result.urlCount);
+      return otherRemoteMessage(result.origin, repoUrl, subject, result.urlCount);
     case 'no-origin':
-      return 'workspacePath is a git repo without an origin remote';
+      return `${subject} is a git repo without an origin remote`;
     case 'not-a-clone':
-      return 'workspacePath is not empty and is not a clone of this repo';
+      return `${subject === 'workspace' ? 'workspace folder' : subject} is not empty and is not a clone of this repo`;
     default: {
       const hint = result.dubiousOwnership
         ? `; run: git config --global --add safe.directory ${shellWord(dir)} as the service user`
         : '';
-      return `workspacePath could not be read by git: ${result.error}${hint}`;
+      return `${subject} could not be read by git: ${result.error}${hint}`;
     }
   }
 }

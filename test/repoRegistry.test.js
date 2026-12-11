@@ -13,6 +13,9 @@ import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
 import { createRepoStore, checkStoredRepos } from '../src/repoStore.js';
+import { createGitSync } from '../src/gitSync.js';
+import { runProcess } from '../src/lib/processRunner.js';
+import { createGitFixture } from '../test-support/gitFixture.js';
 import { createRequestStore } from '../src/requestStore.js';
 
 const ROOT = '/tmp/cloud-agent-registry-test';
@@ -928,4 +931,94 @@ test('custom path: a repo created with a not-yet-cloned folder passes the startu
   f.make().create(custom('web', path.join(f.base, 'gone')), CTX);
   const opts = { allowLocal: false, sshKeysDir: null, pathRules: f.pathRules, log: { warn() {} } };
   assert.deepEqual(checkStoredRepos(f.store, opts), { problems: [], warnings: [] });
+});
+
+// ---- custom workspace path at job time (custom-workspace-path 003) -------------------------------------------------
+
+/** A registry with the real gitSync, recording every git argv. */
+function jobFixture() {
+  const f = customFixture();
+  const calls = [];
+  const errors = [];
+  const reg = createRepoRegistry({
+    repoStore: f.store, jobs: f.jobs, workspaceRoot: f.workspaceRoot, gitTimeoutMs: 30_000, allowLocal: true,
+    gitSyncFactory: (o) => createGitSync({ ...o, run: (s) => { calls.push(s.args); return runProcess(s); } }),
+    log: { info() {}, error: (m) => errors.push(m) }, ...f.pathRules,
+  });
+  return { ...f, reg, calls, errors };
+}
+const asRoot = process.getuid?.() === 0;
+
+/** The guard refuses both as a resume check and as a sync, and git is never run. @param {ReturnType<typeof jobFixture>} f */
+async function guardRefuses(f, re) {
+  const { gitSync } = f.reg.get('web');
+  assert.throws(() => gitSync.checkWorkspace(), (e) => e.step === 'validate' && re.test(e.message));
+  await assert.rejects(gitSync.sync('main'), (e) => e.step === 'validate' && re.test(e.message));
+  assert.deepEqual(f.calls, []);
+}
+
+for (const level of ['the folder', 'an ancestor']) {
+  test(`custom 003 AC3: a symlink swapped in for ${level} fails the guard, no git runs`, async () => {
+    const f = jobFixture();
+    const dir = f.dir('srv', 'team', 'app');
+    f.reg.create(custom('web', dir), CTX);
+    f.reg.get('web').gitSync.checkWorkspace(); // healthy
+    const target = f.dir('elsewhere', 'app');
+    fs.writeFileSync(path.join(target, 'precious'), 'x');
+    const swapped = level === 'the folder' ? dir : path.dirname(dir);
+    fs.rmSync(swapped, { recursive: true });
+    fs.symlinkSync(level === 'the folder' ? target : path.dirname(target), swapped);
+    await guardRefuses(f, /^git validate failed: workspacePath now resolves to a different path \(symlink changed\)$/);
+    assert.deepEqual(fs.readdirSync(target), ['precious']);
+  });
+}
+
+test('custom 003 AC3: a path that became protected fails the guard, no git runs', async () => {
+  const f = jobFixture();
+  const dir = f.dir('srv', 'app');
+  f.reg.create(custom('web', dir), CTX);
+  f.pathRules.protectedPaths.push(['the service directory', path.dirname(dir)]);
+  await guardRefuses(f, /^git validate failed: workspacePath must not be, contain or be inside the service directory$/);
+});
+
+test('custom 003 AC3: a folder that became non-writable fails the guard, no git runs', { skip: asRoot && 'root can write anywhere' }, async () => {
+  const f = jobFixture();
+  const dir = f.dir('srv', 'ro');
+  f.reg.create(custom('web', dir), CTX);
+  fs.chmodSync(dir, 0o500);
+  try {
+    await guardRefuses(f, /^git validate failed: workspacePath is not writable by the service user: /);
+  } finally { fs.chmodSync(dir, 0o700); }
+});
+
+test('custom 003 AC3: only custom-path repos get the guard', () => {
+  const f = jobFixture();
+  f.reg.create({ id: 'plain', url: 'https://github.com/o/r.git', token: TOK }, CTX);
+  assert.equal(f.reg.get('plain').gitSync.checkWorkspace, undefined);
+});
+
+test('custom 003 AC1/AC2: a sync clones into the custom folder only and status() then shows cloned', async () => {
+  const f = jobFixture();
+  const fx = createGitFixture();
+  try {
+    const dir = path.join(f.base, 'srv', 'app');
+    f.reg.create({ id: 'web', url: fx.originUrl, workspacePath: dir }, CTX);
+    assert.equal(f.reg.status('web', f.jobs, NO_WORKER).cloned, false);
+    const { commit } = await f.reg.get('web').gitSync.sync('main');
+    assert.ok(fx.head('main').startsWith(commit));
+    assert.equal(f.reg.status('web', f.jobs, NO_WORKER).cloned, true);
+    assert.equal(fs.existsSync(path.join(f.workspaceRoot, 'web')), false);
+  } finally { fx.cleanup(); }
+});
+
+test('custom 003 AC5: wipe() refuses a custom folder (URL change and delete) and logs the refusal', () => {
+  const f = jobFixture();
+  const dir = f.dir('srv', 'app');
+  fs.writeFileSync(path.join(dir, 'file'), 'x');
+  f.reg.create(custom('web', dir), CTX);
+  f.reg.update('web', { url: 'https://github.com/o/other.git' }, CTX);
+  f.reg.remove('web', CTX);
+  assert.ok(fs.existsSync(path.join(dir, 'file')));
+  const refused = `[repos] refused to delete ${dir}: not strictly inside WORKSPACE_ROOT`;
+  assert.deepEqual(f.errors, [refused, refused]);
 });

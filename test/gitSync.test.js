@@ -644,3 +644,239 @@ test('sameRemote and the message builders (AC3, AC7; reused by job-time checks)'
     'workspace origin contains credentials; remove them with: git remote set-url origin ssh://h/o/r');
   assert.match(originCredentialsMessage('https://u@h/o;touch x'), /set-url origin 'https:\/\/h\/o;touch x'$/);
 });
+
+// ---- custom workspace path at job time (custom-workspace-path 003) -------------------------------------------------
+
+/** A gitSync that records every argv it hands to the runner (the real runner executes it unless `run` is given). */
+function recorded(opts, run = runProcess) {
+  const calls = [];
+  const gs = createGitSync({ timeoutMs: 30_000, ...opts, run: (spec) => { calls.push(spec.args); return run(spec); } });
+  return { gs, calls };
+}
+const verbs = (calls) => calls.map((a) => a[0]);
+const ORIGIN_READ = ['config', '--get-all', 'remote.origin.url'];
+const DESTRUCTIVE = ['fetch', 'checkout', 'reset', 'clean'];
+const SYNC_SEQUENCE = ['fetch', 'checkout', 'reset', 'clean', 'rev-parse'];
+
+test('custom 003 AC1: a missing (or empty) folder is cloned into with --no-checkout, then the normal sequence follows', async () => {
+  for (const kind of ['missing', 'empty']) {
+    const fx = createGitFixture();
+    try {
+      const dir = path.join(fx.root, 'srv', 'deep', 'app');
+      if (kind === 'empty') fs.mkdirSync(dir, { recursive: true });
+      const { gs, calls } = recorded({ repoUrl: fx.originUrl, workspaceDir: dir, customPath: true, guard: () => {} });
+      const { commit } = await gs.sync('dev');
+      assert.deepEqual(calls[0], ['clone', '--no-checkout', '--', fx.originUrl, dir], kind);
+      assert.deepEqual(verbs(calls), ['clone', ...SYNC_SEQUENCE], kind);
+      assert.ok(fx.head('dev').startsWith(commit));
+      assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), 'dev\n');
+    } finally { fx.cleanup(); }
+  }
+});
+
+test('custom 003 AC2: an existing clone of the same remote is synced in place, on the requested branch, without a clone', async () => {
+  const fx = createGitFixture();
+  try {
+    const dir = path.join(fx.root, 'hand-made');
+    git(['clone', `${fx.originUrl}`, dir], fx.root);
+    git(['config', 'e2e.marker', 'kept'], dir);
+    const { gs, calls } = recorded({ repoUrl: fx.originUrl, workspaceDir: dir, customPath: true, guard: () => {} });
+    for (const branch of ['dev', 'main']) {
+      calls.length = 0;
+      const { commit } = await gs.sync(branch);
+      assert.deepEqual(verbs(calls), ['rev-parse', 'config', ...SYNC_SEQUENCE]);
+      assert.deepEqual(calls[1], ORIGIN_READ);
+      assert.ok(fx.head(branch).startsWith(commit));
+      assert.equal(git(['rev-parse', '--abbrev-ref', 'HEAD'], dir), branch);
+    }
+    assert.equal(git(['config', 'e2e.marker'], dir), 'kept');
+  } finally { fx.cleanup(); }
+});
+
+test('custom 003 AC3: a throwing guard stops the sync before the token is read and before any git command', async () => {
+  const fx = createGitFixture();
+  try {
+    let tokenReads = 0;
+    const { gs, calls } = recorded({
+      repoUrl: 'https://github.com/o/r.git', workspaceDir: fx.workspaceDir, customPath: true,
+      getToken: () => { tokenReads++; return 't'; },
+      guard: () => { throw new GitSyncError('validate', 'workspacePath moved'); },
+    });
+    await assert.rejects(gs.sync('main'), { message: 'git validate failed: workspacePath moved' });
+    assert.throws(() => gs.checkWorkspace(), { message: 'git validate failed: workspacePath moved' });
+    assert.deepEqual([calls, tokenReads], [[], 0]);
+    assert.equal(fs.existsSync(fx.workspaceDir), false);
+  } finally { fx.cleanup(); }
+});
+
+test('custom 003: without a guard there is no checkWorkspace', () => {
+  assert.equal('checkWorkspace' in createGitSync({ repoUrl: '/x.git', workspaceDir: '/y', timeoutMs: 1 }), false);
+});
+
+/** A folder per refusal case, each with a tracked-file edit and an untracked file that a sync would destroy. */
+function refusedFolder(fx, name, { origin, git: isGit = true }) {
+  const dir = path.join(fx.root, name);
+  createWorkingFolder(dir, { git: isGit });
+  if (origin) git(['remote', 'add', 'origin', origin], dir);
+  fs.writeFileSync(path.join(dir, 'README.md'), 'edited by the admin\n');
+  fs.writeFileSync(path.join(dir, 'untracked.txt'), 'mine\n');
+  return dir;
+}
+const untouched = (dir) => {
+  assert.equal(fs.readFileSync(path.join(dir, 'README.md'), 'utf8'), 'edited by the admin\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'untracked.txt'), 'utf8'), 'mine\n');
+};
+
+async function refusal(repoUrl, dir) {
+  const logs = [];
+  const { gs, calls } = recorded({ repoUrl, workspaceDir: dir, customPath: true, guard: () => {} });
+  const err = await gs.sync('main', (l) => logs.push(l)).then(() => assert.fail('sync succeeded'), (e) => e);
+  assert.ok(err instanceof GitSyncError, String(err));
+  assert.equal(err.step, 'validate');
+  assert.doesNotMatch(err.message, /delete/i);
+  assert.deepEqual(verbs(calls).filter((v) => [...DESTRUCTIVE, 'clone', 'remote'].includes(v)), []);
+  untouched(dir);
+  return { message: err.message, calls, logs };
+}
+
+test('custom 003 AC4: an origin with credentials fails the job; the credential is in neither the error nor the log', async () => {
+  const fx = createGitFixture();
+  try {
+    const dir = refusedFolder(fx, 'cred', { origin: 'https://user:secret@example.invalid/o/r.git' });
+    const { message, calls, logs } = await refusal(fx.originUrl, dir);
+    assert.equal(message, 'git validate failed: workspace origin contains credentials; remove them with: ' +
+      'git remote set-url origin https://example.invalid/o/r.git');
+    assert.ok(calls.some((a) => a.join(' ') === ORIGIN_READ.join(' ')));
+    assert.ok(logs.includes('[git] $ git config --get-all remote.origin.url'));
+    assert.ok(!`${message}\n${logs.join('\n')}`.includes('secret'));
+  } finally { fx.cleanup(); }
+});
+
+test('custom 003 AC4: a clone of another remote (also file:// vs plain path) fails with the two ways to fix it', async () => {
+  const fx = createGitFixture();
+  const other = createGitFixture();
+  try {
+    for (const [name, origin] of [['other', other.originUrl], ['fileurl', `file://${fx.originUrl}`]]) {
+      const { message } = await refusal(fx.originUrl, refusedFolder(fx, name, { origin }));
+      assert.equal(message, `git validate failed: workspace is a clone of ${origin}, not ${fx.originUrl}; use that URL as the ` +
+        `repo URL, or change the folder's origin with: git remote set-url origin ${fx.originUrl}`);
+    }
+    // userinfo that is not a credential (a plain ssh user) is still redacted in the message
+    const dir = refusedFolder(fx, 'sshuser', { origin: 'ssh://someone@example.invalid/o/r.git' });
+    const { message } = await refusal(fx.originUrl, dir);
+    assert.match(message, /is a clone of ssh:\/\/…@example\.invalid\/o\/r\.git, not /);
+    assert.ok(!message.includes('someone'));
+  } finally { fx.cleanup(); other.cleanup(); }
+});
+
+test('custom 003 AC4: non-git files, a repo without origin and a broken .git inside a parent clone are refused', async () => {
+  const fx = createGitFixture();
+  try {
+    const plain = await refusal(fx.originUrl, refusedFolder(fx, 'plain', { git: false }));
+    assert.equal(plain.message, 'git validate failed: workspace folder is not empty and is not a clone of this repo');
+    assert.deepEqual(plain.calls, []);
+
+    const noOrigin = await refusal(fx.originUrl, refusedFolder(fx, 'no-origin', {}));
+    assert.equal(noOrigin.message, 'git validate failed: workspace is a git repo without an origin remote');
+
+    // An empty .git directory makes git walk up: the parent has the right origin but must never be reset or cleaned.
+    const parent = path.join(fx.root, 'parent');
+    git(['clone', fx.originUrl, parent], fx.root);
+    const child = refusedFolder(fx, path.join('parent', 'child'), { git: false });
+    fs.mkdirSync(path.join(child, '.git'));
+    const nested = await refusal(fx.originUrl, child);
+    assert.equal(nested.message, 'git validate failed: workspace folder is not empty and is not a clone of this repo');
+  } finally { fx.cleanup(); }
+});
+
+test('custom 003 AC4: default-workspace repos keep today\'s command and messages for the same folders', async () => {
+  const fx = createGitFixture();
+  const other = createGitFixture();
+  try {
+    const cases = [
+      [refusedFolder(fx, 'cred', { origin: 'https://user:secret@example.invalid/o/r.git' }), 'validate'],
+      [refusedFolder(fx, 'other', { origin: other.originUrl }), 'validate'],
+      [refusedFolder(fx, 'plain', { git: false }), 'clone'],
+    ];
+    for (const [dir, step] of cases) {
+      const { gs, calls } = recorded({ repoUrl: fx.originUrl, workspaceDir: dir });
+      await assert.rejects(gs.sync('main'), {
+        message: step === 'clone'
+          ? 'git clone failed: workspace exists and is not a git repo'
+          : 'git validate failed: workspace is a clone of a different repo; delete it so it is re-cloned',
+      });
+      assert.deepEqual(calls, step === 'clone' ? [] : [['remote', 'get-url', 'origin']]);
+      untouched(dir);
+    }
+  } finally { fx.cleanup(); other.cleanup(); }
+});
+
+test('custom 003 AC4: create time and job time read origin with the same commands', async () => {
+  const fx = createGitFixture();
+  try {
+    const dir = path.join(fx.root, 'clone');
+    git(['clone', fx.originUrl, dir], fx.root);
+    const created = [];
+    await inspectFolder(dir, { repoUrl: fx.originUrl, run: (s) => { created.push(s.args); return runProcess(s); } });
+    const { gs, calls } = recorded({ repoUrl: fx.originUrl, workspaceDir: dir, customPath: true });
+    await gs.sync('main');
+    assert.deepEqual(calls.slice(0, created.length), created);
+    assert.deepEqual(created.at(-1), ORIGIN_READ);
+  } finally { fx.cleanup(); }
+});
+
+/** A clone that leaves partial files behind and fails, like a git killed by its timeout. */
+const failingClone = (before = () => {}) => async (spec) => {
+  const target = spec.args.at(-1);
+  fs.mkdirSync(path.join(target, '.git'), { recursive: true });
+  fs.writeFileSync(path.join(target, 'partial'), 'x');
+  before(target);
+  return { code: 128, stdout: '', stderr: 'fatal: boom\n' };
+};
+
+test('custom 003 AC5: a failed clone empties a folder that existed, removes a created one and keeps created parents', async () => {
+  const fx = createGitFixture();
+  try {
+    for (const customPath of [true, false]) {
+      const kept = path.join(fx.root, `kept-${customPath}`);
+      fs.mkdirSync(kept);
+      await rejectsStep(recorded({ repoUrl: fx.originUrl, workspaceDir: kept, customPath }, failingClone()).gs.sync('main'), 'clone');
+      assert.deepEqual(fs.readdirSync(kept), []);
+
+      const parent = path.join(fx.root, `new-${customPath}`);
+      const made = path.join(parent, 'app');
+      await rejectsStep(recorded({ repoUrl: fx.originUrl, workspaceDir: made, customPath }, failingClone()).gs.sync('main'), 'clone');
+      assert.equal(fs.existsSync(made), false);
+      assert.ok(fs.statSync(parent).isDirectory());
+    }
+    // the same with a real git that cannot reach the remote
+    const dir = path.join(fx.root, 'real');
+    fs.mkdirSync(dir);
+    await rejectsStep(recorded({ repoUrl: path.join(fx.root, 'nope.git'), workspaceDir: dir, customPath: true }).gs.sync('main'), 'clone');
+    assert.deepEqual(fs.readdirSync(dir), []);
+  } finally { fx.cleanup(); }
+});
+
+test('custom 003 AC5: a folder swapped while git ran is not emptied (the guard is re-checked before deleting)', async () => {
+  const fx = createGitFixture();
+  try {
+    const dir = path.join(fx.root, 'app');
+    fs.mkdirSync(dir);
+    const victim = path.join(fx.root, 'victim');
+    fs.mkdirSync(victim);
+    fs.writeFileSync(path.join(victim, 'precious'), 'x');
+    let swapped = false;
+    const { gs } = recorded({
+      repoUrl: fx.originUrl, workspaceDir: dir, customPath: true,
+      guard: () => { if (swapped) throw new GitSyncError('validate', 'swapped'); },
+    }, failingClone(() => {
+      fs.rmSync(dir, { recursive: true });
+      fs.symlinkSync(victim, dir);
+      swapped = true;
+    }));
+    const logs = [];
+    await assert.rejects(gs.sync('main', (l) => logs.push(l)), { message: 'git clone failed: fatal: boom' });
+    assert.ok(fs.existsSync(path.join(victim, 'precious')));
+    assert.ok(logs.some((l) => l.startsWith('[git] could not clean up after the failed clone: ')));
+  } finally { fx.cleanup(); }
+});

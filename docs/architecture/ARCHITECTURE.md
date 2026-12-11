@@ -69,7 +69,7 @@ flowchart LR
 | `src/jobs.js` | `submitJob()`, the one way the public API and `POST /admin/api/repos/:id/run` create a job: validation, the open-request guard (409 while an `asked`/`max_turns` request is open; `force` abandons it), create + enqueue, `job.create` audit (no prompt text). `answerRequest()` (`POST /admin/api/requests/:id/answer`) queues the resume job of an open request, marks it answered and audits `job.resume` in one transaction; the worker runs it without git sync ([ADR-0002](../adr/0002-resume-jobs-skip-git-sync.md)). `freshRunFromRequest()` (`POST /admin/api/requests/:id/fresh-run`) queues a new run (new session, normal git sync, `fresh_run_of` = request) whose prompt carries the original prompt, question and answer; it is also accepted for an answered request whose answer job failed before claude reported a session. Both share one helper: create the job, claim the request and write the audit row (`job.create` for a fresh run) in one transaction, then enqueue. |
 | `src/jobPersistence.js` | Optional append-only JSONL of job snapshots (`JOBS_FILE`), compacted atomically. |
 | `src/worker.js` | Scheduler: global FIFO, at most one job per repo, at most `MAX_CONCURRENT_JOBS` overall. Repeats the open-request guard on every pump pass (a non-resume job is failed before any git call if a blocking request is open or it is queued ahead of an unfinished answer job), and abandons an advisory request when a new run starts. |
-| `src/gitSync.js` | Bring a repo's workspace to a pristine checkout of `origin/<branch>`; refuse a workspace cloned from another repo; report the short commit. `createNoSync` is the in-place variant: it never writes (only `rev-parse` and `status --porcelain`), re-checks the folder's realpath on every sync and returns `commit: null` for a non-git folder. `inspectFolder` is the read-only content check of a custom `workspace_path` at create time (only `rev-parse --show-toplevel` and `config --get-all remote.origin.url`, capped at 10 s): a missing or empty folder or a clone of the same remote passes; an origin with embedded credentials, another remote, no origin, a non-clone or a git error is refused. `repoRegistry.checkCreateFolder` runs it before the synchronous `create`. |
+| `src/gitSync.js` | Bring a repo's workspace to a pristine checkout of `origin/<branch>`; refuse a workspace cloned from another repo; report the short commit. `createNoSync` is the in-place variant: it never writes (only `rev-parse` and `status --porcelain`), re-checks the folder's realpath on every sync and returns `commit: null` for a non-git folder. `inspectFolder` is the read-only content check of a custom `workspace_path` at create time (only `rev-parse --show-toplevel` and `config --get-all remote.origin.url`, capped at 10 s): a missing or empty folder or a clone of the same remote passes; an origin with embedded credentials, another remote, no origin, a non-clone or a git error is refused. `repoRegistry.checkCreateFolder` runs it before the synchronous `create`. At job time a custom-path `gitSync` first runs its guard (the path rules including writability still hold and the folder still normalizes to the stored path; also exposed as `checkWorkspace()` for resume jobs), then the same `inspectFolder` read instead of `remote get-url`, so no destructive git command runs in a folder that is not a clone of the repo. A failed clone empties a folder that existed and removes only a folder it created. |
 | `src/claudeRunner.js` | Run `claude -p --output-format stream-json --verbose`, map each NDJSON line to a live event (`toEvents`), classify the outcome. Args are built per call: a new run adds `--session-id <job.session_id> --append-system-prompt <PROTOCOL>`, a resume run (`resume_of` set) adds `--resume <session_id>` only. |
 | `src/protocol.js` | Versioned needs-input protocol (`PROTOCOL`, `PROTOCOL_VERSION`) appended to the system prompt of every new run. |
 | `src/lib/processRunner.js` | The only place that spawns processes: timeout, abort, process-group kill, output capture. |
@@ -86,10 +86,25 @@ flowchart LR
 
 | Mode | Repo kind | Sync | claude `cwd` |
 |---|---|---|---|
-| Clone (`createGitSync`) | `source_path` is null | clone/fetch, `checkout -f -B`, `reset --hard`, `clean -fdx` of `origin/<branch>` | `workspace_path` when set (a custom folder, path rules and folder content checked at create time; format, deny-list and overlap rules re-checked at startup, where a violation is fatal and a missing folder only logs one line, [ADR-0004](../adr/0004-custom-workspace-paths.md)), else `WORKSPACE_ROOT/<id>` |
+| Clone (`createGitSync`) | `source_path` is null | clone/fetch, `checkout -f -B`, `reset --hard`, `clean -fdx` of `origin/<branch>` | `workspace_path` when set (a custom folder, path rules and folder content checked at create time; format, deny-list and overlap rules re-checked at startup, where a violation is fatal and a missing folder only logs one line, [ADR-0004](../adr/0004-custom-workspace-paths.md)), else `WORKSPACE_ROOT/<id>`. A custom folder is guarded at the start of every job, see [Workspaces](#workspaces) |
 | In place (`createNoSync`) | `source_path` set | none: read-only `rev-parse` + `status --porcelain`; folder realpath must equal the stored path, be inside `EXISTING_SOURCE_ROOTS` and be a directory, else the job fails in `pulling` | the realpath |
 
 In-place jobs carry `workspace: {in_place, dirty_before, dirty_after}` (porcelain line counts, read before claude starts and again after it ends, whatever the outcome; both are null for resume jobs). `branch` overrides are rejected at the API. Repo status for in-place projects adds `git: {branch, head, dirty}|null` from a per-project cache in `repoRegistry` (30 s TTL, stale-while-revalidate with a single-flight background refresh; `gitInfo(id)` exposes the cached value to other consumers; the worker force-refreshes it after each in-place job; removing a project or changing its path drops the entry). The wipe guard lives in the single `wipe` helper of `repoRegistry`: it deletes only when the realpath is strictly inside the realpath of `WORKSPACE_ROOT` (otherwise it logs a refusal), so removing an in-place project keeps its folder (audit `workspace: 'kept (external)'`). The mode is immutable after create (400), `sourcePath` can change only while no job is queued or running and no input request is open (409), and `setToken` returns 400 for in-place projects.
+
+## Workspaces
+
+A clone project works in `WORKSPACE_ROOT/<id>`, or in its custom `workspace_path`. Both run the same sync; a custom
+folder differs because it is outside `WORKSPACE_ROOT` and belongs to the admin
+([custom-workspace-sync-flow](../diagram/custom-workspace-sync-flow.md)):
+
+- **Guard first.** Before the first git command of every sync, and before a resume job starts claude, the path rules
+  (including writability) are re-checked and the normalized path must equal the stored one. Otherwise the job fails in
+  `pulling` with `git validate failed: <reason>`.
+- **Origin check.** A folder with a `.git` must be its own git root and have an `origin` equal to the repo URL with no
+  embedded credentials, read with `rev-parse --show-toplevel` and `config --get-all remote.origin.url` as at create
+  time. A refused folder is left as it is, and the error never says to delete it.
+- **No removal.** A failed clone empties a folder that existed (a created one is removed, created parents stay), and
+  `wipe()` never deletes anything outside `WORKSPACE_ROOT`.
 
 ## Job lifecycle
 
@@ -120,10 +135,10 @@ terminal `result` event. Jobs that were not finished when the process died are l
 2. **Schedule.** The worker walks its FIFO and starts every job whose repo is not busy, up to
    `MAX_CONCURRENT_JOBS`. A job behind a busy repo keeps its place; other repos' jobs go ahead of it.
 3. **Pull.** The job moves to `pulling`. The repo's `gitSync` clones on first use (otherwise checks that the
-   workspace's `origin` is this repo), then fetches `origin/<branch>` and does checkout / reset / clean so
-   every new run on a clone project starts from a pristine tree. Resume jobs skip the sync (`commit` stays null).
+   workspace's `origin` is this repo; a custom folder is guarded and inspected first, see [Workspaces](#workspaces)), then fetches `origin/<branch>` and does checkout / reset / clean so
+   every new run on a clone project starts from a pristine tree. Resume jobs skip the sync (`commit` stays null) and only run the folder check of an in-place or custom-path project.
 4. **Run.** The job moves to `running`. `claudeRunner` spawns `claude -p` with the prompt on stdin and
-   `cwd = workspaces/<repo>` (the source folder for an in-place project), so the repo's own `.claude/` agents,
+   `cwd = workspaces/<repo>` (the custom folder when `workspace_path` is set, the source folder for an in-place project), so the repo's own `.claude/` agents,
    skills and commands apply.
 5. **Stream.** Each stdout line of the stream-json output becomes a live event
    (`init`, `thinking`, `assistant_text`, `tool_use`, `tool_result`) appended to the job's event ring;

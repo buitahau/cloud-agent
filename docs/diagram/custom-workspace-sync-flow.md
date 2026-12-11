@@ -18,14 +18,18 @@ flowchart TD
   G -- yes --> R{Resume job?}
   R -- yes --> CL[claude --resume in the folder, no git]
   R -- no --> D{Folder has .git?}
-  D -- yes --> OC{origin has credentials?}
+  D -- yes --> TL{"folder is its own git root (rev-parse --show-toplevel)?"}
+  TL -- git error --> F5[Job failed: workspace could not be read by git]
+  TL -- no --> F3[Job failed: folder is not empty and is not a clone of this repo]
+  TL -- yes --> OC{"any origin URL (config --get-all remote.origin.url) has credentials?"}
   OC -- yes --> F4[Job failed: origin contains credentials]
-  OC -- no --> O{"origin (config --get-all remote.origin.url, same rule as create) == repo URL?"}
+  OC -- no --> O{"origin == repo URL (same rule as create)?"}
+  O -- no origin --> F6[Job failed: git repo without an origin remote]
   O -- no --> F2[Job failed: clone of a different repo; use that URL or git remote set-url origin]
-  O -- yes --> SY[fetch, checkout -f -B, reset --hard, clean -fdx -e node_modules]
-  D -- no, non-empty --> F3[Job failed: folder is not empty and is not a clone of this repo]
+  O -- yes --> SY[fetch, checkout -f -B, reset --hard, clean -fdx -e node_modules, rev-parse]
+  D -- no, non-empty --> F3
   D -- no, missing or empty --> K[git clone --no-checkout into the folder]
-  K -- fails --> KF[Existed before: empty it; created: remove it, intermediate parents stay. Job failed]
+  K -- fails --> KF[Guard re-checked; existed before: empty it; created: remove it, intermediate parents stay. Job failed]
   K -- ok --> SY
   SY --> RUN[claude -p with cwd = folder]
 
