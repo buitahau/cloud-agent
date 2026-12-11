@@ -2440,3 +2440,176 @@ describe('custom workspace path through the admin API (custom-workspace-path 001
     assert.match(JSON.parse(text).error, /overlaps project "custom-app"/);
   });
 });
+
+// ---- custom workspace path, existing folder check on create (custom-workspace-path 002) ----------------------------------
+// Own service on a temp DB and temp WORKSPACE_ROOT, ALLOW_LOCAL_REPOS=true so local bare repos are valid URLs. The folders
+// are cloned by hand with plain git (no claude run, no network). Named "002 E2E-n" like the 001 block above.
+
+describe('custom workspace path folder check through the admin API (custom-workspace-path 002, no claude run)', { skip: SKIP, timeout: 300_000 }, () => {
+  /** @type {{ child: import('node:child_process').ChildProcess, base: string, log: string, dir: string, workspaces: string, adminPassword: string, fixture: any, other: any }|null} */
+  let fc = null;
+  const FC_ADMIN_USER = 'e2e-admin';
+
+  const admin = (method, p, body) => fetch(`${fc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${FC_ADMIN_USER}:${fc.adminPassword}`).toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const git = (args, cwd) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+  /** Snapshot of a folder: HEAD, status, origin config, and every file (name → content) outside of .git. */
+  const snapshot = (dir) => {
+    const files = {};
+    const walk = (d) => {
+      for (const name of fs.readdirSync(d)) {
+        if (name === '.git') continue;
+        const p = path.join(d, name);
+        if (fs.statSync(p).isDirectory()) walk(p);
+        else files[path.relative(dir, p)] = fs.readFileSync(p, 'utf8');
+      }
+    };
+    walk(dir);
+    return {
+      head: git(['rev-parse', 'HEAD'], dir),
+      status: git(['status', '--porcelain'], dir),
+      gitConfig: fs.readFileSync(path.join(dir, '.git', 'config'), 'utf8'),
+      files,
+    };
+  };
+
+  before(async () => {
+    const { createGitFixture } = await import('../test-support/gitFixture.js');
+    const fixture = createGitFixture();
+    const other = createGitFixture(); // a second, unrelated remote
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-folder-check-'));
+    const workspaces = path.join(dir, 'workspaces');
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const env = {
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      WORKSPACE_ROOT: workspaces,
+      ALLOW_LOCAL_REPOS: 'true',
+      API_KEY: crypto.randomBytes(24).toString('base64url'),
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: FC_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    };
+    const child = spawn(process.execPath, [path.join(ROOT, 'src', 'index.js')], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    fc = { child, base: '', log: '', dir, workspaces, adminPassword, fixture, other };
+    child.stdout.setEncoding('utf8').on('data', (c) => { fc.log += c; });
+    child.stderr.setEncoding('utf8').on('data', (c) => { fc.log += c; });
+    const end = Date.now() + 180_000;
+    while (Date.now() < end) {
+      const m = /Listening on :(\d+)/.exec(fc.log);
+      if (m) { fc.base = `http://127.0.0.1:${m[1]}`; return; }
+      if (child.exitCode !== null) break;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error(`service did not start:\n${fc.log}`);
+  });
+
+  after(async () => {
+    if (!fc) return;
+    if (fc.child.exitCode === null) {
+      fc.child.kill('SIGTERM');
+      await new Promise((r) => { fc.child.on('close', r); setTimeout(r, 15_000); });
+    }
+    fc.fixture.cleanup();
+    fc.other.cleanup();
+    fs.rmSync(fc.dir, { recursive: true, force: true });
+  });
+
+  test('002 E2E-1 / AC2: a hand-made clone of the repo is adopted; 201 and the folder (HEAD, files, .git/config) is unchanged', async () => {
+    const folder = path.join(fc.dir, 'adopt');
+    git(['clone', fc.fixture.originUrl, folder], fc.dir);
+    const before = snapshot(folder);
+
+    const res = await admin('POST', '/admin/api/repos', { id: 'adopt', url: fc.fixture.originUrl, defaultBranch: 'main', workspacePath: folder });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+
+    const detail = await (await admin('GET', '/admin/api/repos/adopt')).json();
+    assert.equal(detail.workspace_path, fs.realpathSync(folder));
+    assert.deepEqual(snapshot(folder), before, 'the folder is not modified by the create');
+  });
+
+  test('002 E2E-2 / AC3, AC4: a clone of another remote and a folder with only notes.txt are refused with 400 workspacePath problems; no repo is added', async () => {
+    const otherClone = path.join(fc.dir, 'other-clone');
+    git(['clone', fc.other.originUrl, otherClone], fc.dir);
+
+    const cases = [
+      { id: 'wrong-remote', workspacePath: otherClone, expect: (p) => p.startsWith('workspacePath is a clone of ') && p.includes(`not ${fc.fixture.originUrl}`) },
+      { id: 'notes-only', workspacePath: path.join(fc.dir, 'notes'), setup: (d) => fs.writeFileSync(path.join(d, 'notes.txt'), 'hello\n'), expect: (p) => p === 'workspacePath is not empty and is not a clone of this repo' },
+    ];
+    for (const { id, workspacePath, setup, expect } of cases) {
+      if (setup) { fs.mkdirSync(workspacePath, { recursive: true }); setup(workspacePath); }
+      const res = await admin('POST', '/admin/api/repos', { id, url: fc.fixture.originUrl, defaultBranch: 'main', workspacePath });
+      const text = await res.text();
+      assert.equal(res.status, 400, `${id}: ${text}`);
+      const body = JSON.parse(text);
+      assert.ok(Array.isArray(body.problems) && body.problems.length === 1 && expect(body.problems[0]), `${id}: ${text}`);
+      assert.equal((await admin('GET', `/admin/api/repos/${id}`)).status, 404, `${id}: no repo added`);
+    }
+  });
+
+  test('002 E2E-3 / AC3: a file:// clone is refused with the set-url hint; running that command, the same create returns 201', async () => {
+    const folder = path.join(fc.dir, 'filecl');
+    git(['clone', `file://${fc.fixture.originUrl}`, folder], fc.dir);
+
+    const first = await admin('POST', '/admin/api/repos', { id: 'filecl', url: fc.fixture.originUrl, defaultBranch: 'main', workspacePath: folder });
+    const firstText = await first.text();
+    assert.equal(first.status, 400, firstText);
+    const problem = JSON.parse(firstText).problems[0];
+    assert.ok(problem.includes('use that URL as the repo URL (with the matching token or ssh key), or change the folder\'s origin with: git remote set-url origin '), problem);
+    assert.ok(problem.includes(fc.fixture.originUrl), problem);
+    assert.equal((await admin('GET', '/admin/api/repos/filecl')).status, 404, 'no repo added by the refused create');
+
+    const cmd = /git remote set-url origin (\S+)$/.exec(problem);
+    assert.ok(cmd, `the hint names the set-url command: ${problem}`);
+    git(['remote', 'set-url', 'origin', cmd[1]], folder);
+
+    const second = await admin('POST', '/admin/api/repos', { id: 'filecl', url: fc.fixture.originUrl, defaultBranch: 'main', workspacePath: folder });
+    const secondText = await second.text();
+    assert.equal(second.status, 201, secondText);
+  });
+
+  test('002 E2E-4 / AC7: an origin with credentials is refused with the stripped URL in the hint; the secret appears in no response, log or audit row; no repo is added', async () => {
+    const folder = path.join(fc.dir, 'creds');
+    git(['clone', fc.fixture.originUrl, folder], fc.dir);
+    git(['remote', 'set-url', 'origin', 'https://x-access-token:secret123@example.invalid/org/repo'], folder);
+
+    const res = await admin('POST', '/admin/api/repos', { id: 'creds', url: fc.fixture.originUrl, defaultBranch: 'main', workspacePath: folder });
+    const text = await res.text();
+    assert.equal(res.status, 400, text);
+    const body = JSON.parse(text);
+    assert.deepEqual(body.problems, ['workspacePath origin contains credentials; remove them with: git remote set-url origin https://example.invalid/org/repo'], text);
+    assert.ok(!text.includes('secret123') && !text.includes('x-access-token'), text);
+    assert.equal((await admin('GET', '/admin/api/repos/creds')).status, 404, 'no repo added');
+
+    const audit = await (await admin('GET', '/admin/api/audit')).text();
+    assert.ok(!audit.includes('secret123') && !audit.includes('x-access-token'), 'audit has no credentials');
+    assert.ok(!fc.log.includes('secret123'), 'service log has no credentials');
+  });
+
+  test('002 gap (AC1): a workspacePath that is an empty folder is accepted without a clone; 201', async () => {
+    const folder = path.join(fc.dir, 'empty-folder');
+    fs.mkdirSync(folder);
+    const res = await admin('POST', '/admin/api/repos', { id: 'empty-folder', url: fc.fixture.originUrl, defaultBranch: 'main', workspacePath: folder });
+    const text = await res.text();
+    assert.equal(res.status, 201, text);
+    assert.deepEqual(fs.readdirSync(folder), [], 'the empty folder stays empty until the first job');
+  });
+
+  test('002 gap (AC6): two creates racing on the same new path give one 201 and one 409; no repo is added twice', async () => {
+    const folder = path.join(fc.dir, 'race', 'app');
+    const make = (id) => admin('POST', '/admin/api/repos', { id, url: fc.fixture.originUrl, defaultBranch: 'main', workspacePath: folder });
+    const results = await Promise.all([make('race-a'), make('race-b')]);
+    const statuses = results.map((r) => r.status).sort();
+    assert.deepEqual(statuses, [201, 409], `statuses: ${statuses}`);
+  });
+});

@@ -14,7 +14,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | orchestrator-chat | Done | 8 / 8 | | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 | default-workspace-option | Done | 2 / 2 | | [spec](default-workspace-option.md) |
-| custom-workspace-path | In progress | 1 / 7 | | [spec](custom-workspace-path.md) |
+| custom-workspace-path | In progress | 2 / 7 | | [spec](custom-workspace-path.md) |
 
 Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). custom-workspace-path (Must; reverses the 2026-12-10 "unticked = in place" decision: unticked clones into or reuses any custom folder): MVP 001–007: 001 → 002 and 007 (parallel) → 003 and 004 (parallel, after 002) → 005 → 006; release to `main` only after 006 and 007. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
 
@@ -90,7 +90,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | # | Task | Status | Assignee | Notes |
 |---|---|---|---|---|
 | 001 | [Store and validate a custom workspace path (create API)](../tasks/custom-workspace-path/001-store-and-validate-custom-path.md) | Done | | Branch `feat/custom-workspace-path-api`; migration 6 (`workspace_path`); ADR-0004 (Accepted). Developer items done (unit 632/632); review approved (cycle 1, 0 🔴 / 0 🟡); E2E 4/4 passed (`test/e2e.test.js` "custom workspace path" block, API-level) |
-| 002 | [Check an existing folder's content when a custom path is set](../tasks/custom-workspace-path/002-check-existing-folder-content.md) | Todo | | Depends on 001; refuses an origin with embedded credentials (Q9); transport-mismatch hint (Q10) |
+| 002 | [Check an existing folder's content when a custom path is set](../tasks/custom-workspace-path/002-check-existing-folder-content.md) | Done | | Branch `feat/custom-path-folder-check`; depends on 001; refuses an origin with embedded credentials (Q9); transport-mismatch hint (Q10). Developer items done (unit 646/646); review approved (cycle 1, 0 🔴 / 0 🟡); E2E 6/6 passed (`test/e2e.test.js` "custom workspace path" block, API-level; E2E-1..4 plus 2 gap tests) |
 | 003 | [Run jobs in a custom workspace path](../tasks/custom-workspace-path/003-run-jobs-in-custom-path.md) | Todo | | Depends on 001, 002; job-time guard and origin checks; real claude E2E |
 | 004 | [Delete, URL change and path change for custom-path repos](../tasks/custom-workspace-path/004-custom-path-lifecycle-rules.md) | Todo | | Depends on 001, 002 |
 | 005 | [Create form: unticked means "clone into this folder"](../tasks/custom-workspace-path/005-create-form-custom-path.md) | Todo | | Depends on 001–004, 007; README; moves existing dashboard E2E scenarios |

@@ -8,7 +8,7 @@ import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import {
   ALG, IV_BYTES, TAG_BYTES, SecretDecryptError, decodeMasterKey, parseKeyRingEnv, deriveKeyId, createKeyRing,
-  originOf, buildAad, makeHint, encryptSecret, decryptSecret, needsRotation, reencryptSecret,
+  originOf, hasUrlCredentials, redactUrl, stripUrlCredentials, buildAad, makeHint, encryptSecret, decryptSecret, needsRotation, reencryptSecret,
 } from '../src/secrets.js';
 
 const K1 = crypto.randomBytes(32);
@@ -245,4 +245,28 @@ test('DB integration: store and read back an encrypted secret', () => {
     assert.equal(row.hint, '7890');
     assert.equal(decryptSecret(ring, row, { repoId: row.repo_id, name: row.name, origin: originOf('https://github.com/o/web.git') }), PLAIN);
   } finally { closeDb(db); }
+});
+
+test('hasUrlCredentials: http(s) userinfo and passwords only; a plain ssh user is not a credential (AC7)', () => {
+  for (const url of ['https://u@h/p', 'https://u:p@h/p', 'HTTP://u@h/p', 'ssh://u:p@h/p', 'https://u:p/w@h/p', ' https://u@h/p', 'x::https://u:p@h/p']) {
+    assert.equal(hasUrlCredentials(url), true, url);
+  }
+  for (const url of ['git@h:o/r.git', 'ssh://git@h/o/r', 'https://h/p', 'https://h/p@v1', 'https://@h/p', '/srv/a@b.git', 'file:///srv/a.git']) {
+    assert.equal(hasUrlCredentials(url), false, url);
+  }
+});
+
+test('redactUrl and stripUrlCredentials replace or drop the userinfo (AC3, AC7)', () => {
+  const cases = [
+    ['https://x-access-token:ghp_s@host/org/repo', 'https://…@host/org/repo', 'https://host/org/repo'],
+    ['ssh://git@h:22/o/r', 'ssh://…@h:22/o/r', 'ssh://h:22/o/r'],
+    ['https://u:p@a@h/p', 'https://…@h/p', 'https://h/p'],
+    ['https://u:p/w@h/p', 'https://…@h/p', 'https://h/p'],
+    ['git@h:o/r.git', 'git@h:o/r.git', 'git@h:o/r.git'],
+    ['/srv/app.git', '/srv/app.git', '/srv/app.git'],
+  ];
+  for (const [url, redacted, stripped] of cases) {
+    assert.equal(redactUrl(url), redacted, url);
+    assert.equal(stripUrlCredentials(url), stripped, url);
+  }
 });

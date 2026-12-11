@@ -14,7 +14,10 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { createGitSync, createNoSync, normalizeRemote, readGitInfo as defaultReadGitInfo } from './gitSync.js';
+import {
+  createGitSync, createNoSync, normalizeRemote, readGitInfo as defaultReadGitInfo, inspectFolder as defaultInspectFolder,
+  folderProblemMessage, INSPECT_TIMEOUT_MS,
+} from './gitSync.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { validateRepoInput, validateToken, isSameOrInside } from './lib/repoValidate.js';
 import { resolveStatusFile } from './lib/statusFile.js';
@@ -93,7 +96,7 @@ export class RepoMutationError extends Error {
  *           workspaceRoot: string, gitTimeoutMs: number, secretEnvNames?: string[], gitSyncFactory?: typeof createGitSync, noSyncFactory?: typeof createNoSync,
  *           allowLocal?: boolean, sshKeysDir?: string|null, existingSourceRoots?: string[],
  *           protectedPaths?: [string, string][], homeDir?: string, homeDenied?: [string, string][],
- *           readGitInfo?: typeof defaultReadGitInfo, now?: () => number,
+ *           readGitInfo?: typeof defaultReadGitInfo, inspectFolder?: typeof defaultInspectFolder, now?: () => number,
  *           log?: { info: (m: string) => void, error: (m: string) => void } }} opts
  *   Read-only callers (tests) may pass a repoStore with only list/getToken/tokenInfo.
  *   protectedPaths, homeDir and homeDenied come from the config; without all three, `workspacePath` is a 400.
@@ -306,6 +309,31 @@ export function createRepoRegistry(opts) {
       if (o && (isSameOrInside(folder, o) || isSameOrInside(o, folder))) throw overlap(field, other.config.id, o);
     }
   };
+  const inspect = opts.inspectFolder ?? defaultInspectFolder;
+
+  /**
+   * Every synchronous check of a create (body, rules, duplicate id, overlap, token). Writes nothing.
+   * @param {unknown} input
+   */
+  const prepareCreate = (input) => {
+    checkBody(input, CREATE_FIELDS);
+    const body = /** @type {Record<string, any>} */ (input);
+    const v = validateRepoInput(body, rules); // checkKeyFile: true (default)
+    if (!v.ok) throw invalid(v.problems);
+    const repo = v.repo;
+    if (entries.has(repo.id) || repoStore.get(repo.id)) throw new RepoMutationError(409, `repo "${repo.id}" already exists`);
+    if (repo.sourcePath) assertNoOverlap('sourcePath', repo.sourcePath);
+    if (repo.workspacePath) assertNoOverlap('workspacePath', repo.workspacePath);
+    let token = null;
+    if (repo.kind === 'https') {
+      if (!given(body.token)) throw new RepoMutationError(400, 'https repos need a token');
+      token = checkToken(body.token);
+    } else if (given(body.token)) {
+      throw new RepoMutationError(400, 'token only applies to https URLs');
+    }
+    return { repo, token };
+  };
+
   const MODE_MSG = 'mode cannot be changed; delete and recreate the project';
 
   /** PATCH of an in-place project: sourcePath (idle and no open request only, re-validated, no overlap), defaultBranch, enabled. @param {RepoEntry} e @param {Record<string, any>} p @param {MutationContext} ctx */
@@ -388,6 +416,27 @@ export function createRepoRegistry(opts) {
     list: () => [...entries.values()].map((e) => e.config),
 
     /**
+     * Content check of the `workspacePath` of a create: a missing or empty folder or a clone of the same remote passes.
+     * Async (read-only git), so call it BEFORE create(), which stays synchronous and repeats every other check: a
+     * concurrent create is still refused there. Does nothing without a `workspacePath`.
+     * @param {unknown} input  the create() input
+     * @returns {Promise<void>}
+     * @throws {RepoMutationError} the errors of create(), or 400 with the folder's problem
+     */
+    async checkCreateFolder(input) {
+      if (!isObj(input) || !given(/** @type {Record<string, any>} */ (input).workspacePath)) return;
+      const { repo } = prepareCreate(input);
+      const dir = /** @type {string} */ (repo.workspacePath);
+      const result = await inspect(dir, {
+        repoUrl: repo.url,
+        secretEnvNames: opts.secretEnvNames ?? [],
+        timeoutMs: Math.min(opts.gitTimeoutMs ?? INSPECT_TIMEOUT_MS, INSPECT_TIMEOUT_MS),
+      });
+      const problem = folderProblemMessage(result, dir, repo.url);
+      if (problem) throw invalid([problem]);
+    },
+
+    /**
      * Add a repo (https needs a token). Does not wipe a leftover <workspaceRoot>/<id> dir: gitSync refuses a
      * clone of another remote with an actionable message.
      * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, token?, sourcePath?, workspacePath?, projectType?, description?, statusFile? }
@@ -396,21 +445,7 @@ export function createRepoRegistry(opts) {
      * @throws {RepoMutationError}
      */
     create(input, ctx) {
-      checkBody(input, CREATE_FIELDS);
-      const body = /** @type {Record<string, any>} */ (input);
-      const v = validateRepoInput(body, rules); // checkKeyFile: true (default)
-      if (!v.ok) throw invalid(v.problems);
-      const repo = v.repo;
-      if (entries.has(repo.id) || repoStore.get(repo.id)) throw new RepoMutationError(409, `repo "${repo.id}" already exists`);
-      if (repo.sourcePath) assertNoOverlap('sourcePath', repo.sourcePath);
-      if (repo.workspacePath) assertNoOverlap('workspacePath', repo.workspacePath);
-      let token = null;
-      if (repo.kind === 'https') {
-        if (!given(body.token)) throw new RepoMutationError(400, 'https repos need a token');
-        token = checkToken(body.token);
-      } else if (given(body.token)) {
-        throw new RepoMutationError(400, 'token only applies to https URLs');
-      }
+      const { repo, token } = prepareCreate(input);
       /** @type {Record<string, unknown>} */
       const details = { url: repo.url, kind: repo.kind, defaultBranch: repo.defaultBranch, sshKeyPath: repo.sshKeyPath };
       if (repo.sourcePath) details.source_path = repo.sourcePath;
