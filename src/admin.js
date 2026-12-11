@@ -212,8 +212,10 @@ export function createAdminRouter(deps) {
       res.status(err.status).json(err.problems ? { error: err.message, problems: err.problems } : { error: err.message });
     };
 
-    api.post('/repos', (req, res, next) => {
+    api.post('/repos', async (req, res, next) => {
       try {
+        // async folder check first; create() itself stays synchronous (see repoRegistry.js)
+        await repos.checkCreateFolder(req.body);
         const c = repos.create(req.body, ctx(req));
         res.status(201).json(repos.status(c.id, store, worker));
       } catch (err) { fail(err, res, next); }

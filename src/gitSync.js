@@ -7,7 +7,7 @@ import path from 'node:path';
 import { runProcess } from './lib/processRunner.js';
 import { isValidBranchName, validateRepoUrl } from './lib/validate.js';
 import { withoutSecrets } from './lib/secretEnv.js';
-import { SecretDecryptError } from './secrets.js';
+import { SecretDecryptError, hasUrlCredentials, redactUrl, stripUrlCredentials } from './secrets.js';
 import { isSameOrInside } from './lib/repoValidate.js';
 
 /**
@@ -191,6 +191,177 @@ export async function readGitInfo(dir, opts = {}) {
     return { branch, head, dirty: status === '' ? 0 : status.split(/\r?\n/).filter(Boolean).length };
   } catch {
     return null;
+  }
+}
+
+/** Time cap of the whole folder inspection (both git commands). */
+export const INSPECT_TIMEOUT_MS = 10_000;
+
+/** @typedef {{ run?: import('./lib/processRunner.js').RunFn, baseEnv?: NodeJS.ProcessEnv, secretEnvNames?: string[],
+ *             gitBin?: string, timeoutMs?: number }} FolderGitOptions */
+
+/** One read-only git command in a folder. @param {string} dir @param {string[]} args @param {FolderGitOptions} opts */
+function runFolderGit(dir, args, opts) {
+  const { run = runProcess, baseEnv = process.env, secretEnvNames = [], gitBin = 'git', timeoutMs = INSPECT_TIMEOUT_MS } = opts;
+  const env = { ...buildGitEnv({ baseEnv, repoUrl: dir, secretEnvNames }), GIT_OPTIONAL_LOCKS: '0' };
+  return run({ cmd: gitBin, args, cwd: dir, env, timeoutMs, onLine: () => {} });
+}
+
+/** Hide userinfo of any URL inside a line of git output. @param {string} line */
+const redactLine = (line) => line.replace(/(:\/\/)[^/\s'"]*@/g, '$1…@');
+
+/** @param {import('./lib/processRunner.js').RunResult} r @param {number} timeoutMs */
+function gitFailure(r, timeoutMs) {
+  const lines = (r.stderr ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const dubiousOwnership = /dubious ownership/i.test(r.stderr ?? '');
+  // git ends a dubious-ownership refusal with the command to run, so the cause is its `fatal:` line, not the last one
+  let error = (dubiousOwnership ? lines.findLast((l) => l.startsWith('fatal:')) : undefined)
+    ?? lines.at(-1) ?? `exit code ${r.code ?? r.signal}`;
+  if (r.timedOut) error = `timed out after ${Math.round(timeoutMs / 1000)}s`;
+  else if (r.spawnError) error = r.spawnError.message;
+  return { error: redactLine(error), dubiousOwnership };
+}
+
+const failed = (r) => Boolean(r.aborted || r.spawnError || r.timedOut || r.code !== 0);
+
+/**
+ * The origin of a folder as configured (no `insteadOf` rewriting). `origin` is the URL `git fetch` uses (the first
+ * one), `urls` every configured value. The values are RAW and may hold credentials: redact before showing them.
+ * `--get-all`, because plain `--get` returns the last value while fetch uses the first. Never throws.
+ * @param {string} dir
+ * @param {FolderGitOptions} [opts]
+ * @returns {Promise<{ origin: string|null, urls: string[] } | { error: string, dubiousOwnership?: boolean }>}
+ */
+export async function readFolderOrigin(dir, opts = {}) {
+  try {
+    const r = await runFolderGit(dir, ['config', '--get-all', 'remote.origin.url'], opts);
+    // exit 1 without output on stderr = the key is not set
+    if (r.code === 1 && !r.timedOut && !r.spawnError && !r.stderr.trim()) return { origin: null, urls: [] };
+    if (failed(r)) return gitFailure(r, opts.timeoutMs ?? INSPECT_TIMEOUT_MS);
+    const values = r.stdout.replace(/\r?\n$/, '').split(/\r?\n/);
+    // an empty value resets the list
+    const live = values.slice(values.lastIndexOf('') + 1);
+    return { origin: live[0] ?? null, urls: values.filter(Boolean) };
+  } catch (err) {
+    return { error: redactLine(String(err?.message ?? err)) };
+  }
+}
+
+/** Whether a folder's origin is the repo's remote. @param {string} origin @param {string} repoUrl */
+export function sameRemote(origin, repoUrl) {
+  return normalizeRemote(origin) === normalizeRemote(repoUrl);
+}
+
+/** A word of a command an admin may copy into a shell: quoted only when needed. @param {string} s */
+const shellWord = (s) => (/^[A-Za-z0-9_@%+=:,./~…-]+$/.test(s) ? s : `'${s.replaceAll("'", `'\\''`)}'`);
+
+/** `git remote set-url` refuses a key with several values, so name the command that does replace them. */
+const manyUrlsNote = (target, urlCount) => (urlCount > 1
+  ? ` (origin has ${urlCount} URLs, which set-url cannot replace; run instead: git config --replace-all remote.origin.url ${shellWord(target)})`
+  : '');
+
+/**
+ * Refusal of an origin with embedded credentials.
+ * @param {string} origin  raw or redacted; its userinfo never appears in the result
+ * @param {string} [subject]
+ * @param {number} [urlCount]  number of configured origin URLs
+ */
+export function originCredentialsMessage(origin, subject = 'workspacePath', urlCount = 1) {
+  const target = stripUrlCredentials(origin);
+  return `${subject} origin contains credentials; remove them with: git remote set-url origin ${shellWord(target)}` +
+    manyUrlsNote(target, urlCount);
+}
+
+/**
+ * Refusal of a clone of another remote, with the two ways to fix it. The command keeps a plain ssh user of the repo
+ * URL, so it can be run as shown.
+ * @param {string} origin  raw or redacted
+ * @param {string} repoUrl
+ * @param {string} [subject]  'workspacePath' (create/update) also names the credential to use
+ * @param {number} [urlCount]  number of configured origin URLs
+ */
+export function otherRemoteMessage(origin, repoUrl, subject = 'workspacePath', urlCount = 1) {
+  const note = subject === 'workspacePath' ? ' (with the matching token or ssh key)' : '';
+  const target = hasUrlCredentials(repoUrl) ? redactUrl(repoUrl) : repoUrl;
+  return `${subject} is a clone of ${redactUrl(origin)}, not ${redactUrl(repoUrl)}; use that URL as the repo URL${note}, ` +
+    `or change the folder's origin with: git remote set-url origin ${shellWord(target)}` + manyUrlsNote(target, urlCount);
+}
+
+/**
+ * @typedef {Object} FolderInspection
+ * @property {'missing'|'empty'|'same-remote'|'other-remote'|'origin-credentials'|'no-origin'|'not-a-clone'|'git-error'} state
+ * @property {string} [origin]  always redacted
+ * @property {number} [urlCount]  set only when origin has more than one URL
+ * @property {string} [error]   git-error only
+ * @property {boolean} [dubiousOwnership]  git-error only
+ */
+
+/**
+ * What is in a custom workspace folder. Read-only: no git command for a missing, empty or `.git`-less folder,
+ * otherwise only `rev-parse --show-toplevel` and `config --get-all remote.origin.url`. Never throws.
+ * @param {string} dir
+ * @param {FolderGitOptions & { repoUrl: string }} opts  timeoutMs caps the whole inspection
+ * @returns {Promise<FolderInspection>}
+ */
+export async function inspectFolder(dir, opts) {
+  const { repoUrl, timeoutMs = INSPECT_TIMEOUT_MS } = opts;
+  try {
+    let names;
+    try {
+      names = fs.readdirSync(dir);
+    } catch (err) {
+      if (err?.code === 'ENOENT') return { state: 'missing' };
+      throw err;
+    }
+    if (!names.length) return { state: 'empty' };
+    if (!names.includes('.git')) return { state: 'not-a-clone' };
+
+    const deadline = Date.now() + timeoutMs;
+    const left = () => Math.max(1, deadline - Date.now());
+    const top = await runFolderGit(dir, ['rev-parse', '--show-toplevel'], { ...opts, timeoutMs: left() });
+    if (failed(top)) return { state: 'git-error', ...gitFailure(top, timeoutMs) };
+    if (fs.realpathSync(top.stdout.replace(/\r?\n$/, '')) !== fs.realpathSync(dir)) return { state: 'not-a-clone' };
+
+    const read = await readFolderOrigin(dir, { ...opts, timeoutMs: left() });
+    if ('error' in read) return { state: 'git-error', ...read };
+    const many = read.urls.length > 1 ? { urlCount: read.urls.length } : {};
+    const secret = read.urls.find(hasUrlCredentials);
+    if (secret !== undefined) return { state: 'origin-credentials', origin: redactUrl(secret), ...many };
+    if (read.origin === null) return { state: 'no-origin' };
+    const state = sameRemote(read.origin, repoUrl) ? 'same-remote' : 'other-remote';
+    return { state, origin: redactUrl(read.origin), ...many };
+  } catch (err) {
+    return { state: 'git-error', error: redactLine(String(err?.message ?? err)) };
+  }
+}
+
+/**
+ * The `workspacePath …` problem of an inspected folder, or null when it may be used.
+ * @param {FolderInspection} result
+ * @param {string} dir
+ * @param {string} repoUrl
+ * @returns {string|null}
+ */
+export function folderProblemMessage(result, dir, repoUrl) {
+  switch (result.state) {
+    case 'missing':
+    case 'empty':
+    case 'same-remote':
+      return null;
+    case 'origin-credentials':
+      return originCredentialsMessage(result.origin, undefined, result.urlCount);
+    case 'other-remote':
+      return otherRemoteMessage(result.origin, repoUrl, undefined, result.urlCount);
+    case 'no-origin':
+      return 'workspacePath is a git repo without an origin remote';
+    case 'not-a-clone':
+      return 'workspacePath is not empty and is not a clone of this repo';
+    default: {
+      const hint = result.dubiousOwnership
+        ? `; run: git config --global --add safe.directory ${shellWord(dir)} as the service user`
+        : '';
+      return `workspacePath could not be read by git: ${result.error}${hint}`;
+    }
   }
 }
 

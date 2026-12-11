@@ -5,7 +5,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createGitSync, createNoSync, readGitInfo, buildGitEnv, normalizeRemote, GitSyncError } from '../src/gitSync.js';
+import {
+  createGitSync, createNoSync, readGitInfo, buildGitEnv, normalizeRemote, GitSyncError, inspectFolder, readFolderOrigin,
+  sameRemote, originCredentialsMessage, otherRemoteMessage, folderProblemMessage,
+} from '../src/gitSync.js';
+import { runProcess } from '../src/lib/processRunner.js';
 import { SecretDecryptError } from '../src/secrets.js';
 import { createGitFixture, createWorkingFolder, git } from '../test-support/gitFixture.js';
 
@@ -500,4 +504,143 @@ test('createNoSync: dirtyCount returns null without running git when the folder 
     assert.equal(await ns.dirtyCount(), null);
     assert.equal(s.calls.length, 0);
   } finally { s.cleanup(); }
+});
+
+// ---- inspectFolder (custom-workspace-path 002) ---------------------------------------------------------------------
+
+/** A hand-made clone of the fixture's bare repo, and a runner that records argv + env. */
+function inspection(over = {}) {
+  const fx = createGitFixture();
+  const dir = path.join(fx.root, 'byhand');
+  git(['clone', fx.originUrl, dir], fx.root);
+  const calls = [];
+  const run = (o) => { calls.push(o); return runProcess(o); };
+  const inspect = (d = dir, repoUrl = fx.originUrl) => inspectFolder(d, { repoUrl, run, ...over });
+  return { fx, dir, calls, inspect };
+}
+/** path -> [mtime, content] of every file below dir. */
+function snapshot(dir) {
+  const out = {};
+  for (const e of fs.readdirSync(dir, { recursive: true, withFileTypes: true })) {
+    const p = path.join(e.parentPath, e.name);
+    out[p] = e.isFile() ? [fs.statSync(p).mtimeMs, fs.readFileSync(p, 'base64')] : null;
+  }
+  return out;
+}
+
+test('inspectFolder: a missing or empty folder runs no git command (AC1)', async () => {
+  const f = inspection();
+  try {
+    const empty = path.join(f.fx.root, 'empty');
+    fs.mkdirSync(empty);
+    assert.deepEqual(await f.inspect(path.join(f.fx.root, 'nope', 'deeper')), { state: 'missing' });
+    assert.deepEqual(await f.inspect(empty), { state: 'empty' });
+    assert.equal(f.calls.length, 0);
+  } finally { f.fx.cleanup(); }
+});
+
+test('inspectFolder: a clone of the same remote; only read commands run and nothing changes (AC2)', async () => {
+  const f = inspection();
+  try {
+    fs.writeFileSync(path.join(f.dir, 'README.md'), 'dirty\n');
+    const before = snapshot(f.dir);
+    assert.deepEqual(await f.inspect(), { state: 'same-remote', origin: f.fx.originUrl });
+    assert.equal((await f.inspect(f.dir, `${f.fx.originUrl}/`)).state, 'same-remote');
+    assert.deepEqual(snapshot(f.dir), before);
+    assert.deepEqual(f.calls.slice(0, 2).map((c) => c.args), [['rev-parse', '--show-toplevel'], ['config', '--get-all', 'remote.origin.url']]);
+    assert.ok(f.calls.every((c) => c.env.GIT_OPTIONAL_LOCKS === '0' && c.cwd === f.dir && c.timeoutMs <= 10_000));
+  } finally { f.fx.cleanup(); }
+});
+
+test('inspectFolder: other remote (also file:// versus the plain path) and no origin (AC3)', async () => {
+  const f = inspection();
+  try {
+    git(['remote', 'set-url', 'origin', `file://${f.fx.originUrl}`], f.dir);
+    assert.deepEqual(await f.inspect(), { state: 'other-remote', origin: `file://${f.fx.originUrl}` });
+    git(['remote', 'remove', 'origin'], f.dir);
+    assert.deepEqual(await f.inspect(), { state: 'no-origin' });
+  } finally { f.fx.cleanup(); }
+});
+
+test('inspectFolder: unrelated files, and a subfolder of a larger checkout, are not a clone (AC4)', async () => {
+  const f = inspection();
+  try {
+    const plain = createWorkingFolder(path.join(f.fx.root, 'plain'), { git: false }).dir;
+    assert.deepEqual(await f.inspect(plain), { state: 'not-a-clone' });
+    const sub = path.join(f.dir, 'sub');
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, 'a.txt'), 'a');
+    assert.deepEqual(await f.inspect(sub), { state: 'not-a-clone' });
+    // a stray .git folder inside a checkout: git reports the parent's top level
+    fs.mkdirSync(path.join(sub, '.git'));
+    assert.deepEqual(await f.inspect(sub), { state: 'not-a-clone' });
+  } finally { f.fx.cleanup(); }
+});
+
+test('inspectFolder: git failures are returned, never thrown (AC5)', async () => {
+  const f = inspection();
+  try {
+    const result = (over) => ({ code: 128, signal: null, stdout: '', stderr: '', timedOut: false, aborted: false, spawnError: null, ...over });
+    const withRun = (r) => inspectFolder(f.dir, { repoUrl: f.fx.originUrl, run: async () => result(r) });
+    const dubious = await withRun({ stderr: `fatal: detected dubious ownership in repository at '${f.dir}'\nTo add an exception for this directory, call:\n\n\tgit config --global --add safe.directory ${f.dir}\n` });
+    assert.equal(dubious.state, 'git-error');
+    assert.equal(dubious.dubiousOwnership, true);
+    assert.equal(folderProblemMessage(dubious, f.dir, f.fx.originUrl),
+      `workspacePath could not be read by git: fatal: detected dubious ownership in repository at '${f.dir}'; ` +
+      `run: git config --global --add safe.directory ${f.dir} as the service user`);
+
+    const timeout = await withRun({ code: null, timedOut: true });
+    assert.equal(folderProblemMessage(timeout, f.dir, 'x'), 'workspacePath could not be read by git: timed out after 10s');
+
+    const missingGit = await inspectFolder(f.dir, { repoUrl: f.fx.originUrl, gitBin: path.join(f.fx.root, 'no-git') });
+    assert.equal(missingGit.state, 'git-error');
+    assert.match(missingGit.error, /ENOENT/);
+
+    const thrown = await inspectFolder(f.dir, { repoUrl: 'x', run: async () => { throw new Error('boom'); } });
+    assert.deepEqual(thrown, { state: 'git-error', error: 'boom' });
+    assert.deepEqual(await readFolderOrigin(f.dir, { run: async () => result({ stderr: 'fatal: bad https://u:tok@h/r\n' }) }),
+      { error: 'fatal: bad https://…@h/r', dubiousOwnership: false });
+  } finally { f.fx.cleanup(); }
+});
+
+test('inspectFolder: credentials in any configured origin URL are reported redacted, matching or not (AC7)', async () => {
+  const f = inspection();
+  try {
+    const url = 'https://host.invalid/org/repo';
+    const secret = 'https://x-access-token:ghp_secret@host.invalid/org/repo';
+    git(['remote', 'set-url', 'origin', secret], f.dir);
+    for (const repoUrl of [url, 'https://host.invalid/other/repo']) {
+      const r = await f.inspect(f.dir, repoUrl);
+      assert.deepEqual(r, { state: 'origin-credentials', origin: 'https://…@host.invalid/org/repo' });
+      assert.equal(folderProblemMessage(r, f.dir, repoUrl),
+        `workspacePath origin contains credentials; remove them with: git remote set-url origin ${url}`);
+    }
+    // a second URL value: `config --get` would only see the last one, while fetch uses the first
+    git(['config', '--add', 'remote.origin.url', url], f.dir);
+    assert.equal((await f.inspect(f.dir, url)).state, 'origin-credentials');
+    git(['config', '--replace-all', 'remote.origin.url', 'https://host.invalid/first/repo'], f.dir);
+    git(['config', '--add', 'remote.origin.url', url], f.dir);
+    const several = await f.inspect(f.dir, url);
+    assert.equal(several.state, 'other-remote', 'the first URL is the one fetch uses');
+    // `set-url` refuses several values, so the message also names a command that works
+    const note = ` (origin has 2 URLs, which set-url cannot replace; run instead: git config --replace-all remote.origin.url ${url})`;
+    assert.ok(folderProblemMessage(several, f.dir, url).endsWith(`git remote set-url origin ${url}${note}`));
+    assert.ok(originCredentialsMessage(secret, 'workspace', 2).endsWith(`git remote set-url origin ${url}${note}`));
+    git(['config', '--replace-all', 'remote.origin.url', url], f.dir);
+    assert.deepEqual(await f.inspect(f.dir, url), { state: 'same-remote', origin: url });
+  } finally { f.fx.cleanup(); }
+});
+
+test('sameRemote and the message builders (AC3, AC7; reused by job-time checks)', () => {
+  assert.equal(sameRemote('https://GitHub.com/o/r.git', 'https://github.com/o/r'), true);
+  assert.equal(sameRemote('git@github.com:o/r.git', 'https://github.com/o/r'), false);
+  assert.equal(otherRemoteMessage('git@github.com:org/repo.git', 'https://github.com/org/repo'),
+    'workspacePath is a clone of git@github.com:org/repo.git, not https://github.com/org/repo; use that URL as the repo URL ' +
+    "(with the matching token or ssh key), or change the folder's origin with: git remote set-url origin https://github.com/org/repo");
+  assert.equal(otherRemoteMessage('https://u:s3cret@h/o/x', 'ssh://git@h/o/r', 'workspace'),
+    'workspace is a clone of https://…@h/o/x, not ssh://…@h/o/r; use that URL as the repo URL, ' +
+    "or change the folder's origin with: git remote set-url origin ssh://git@h/o/r");
+  assert.equal(originCredentialsMessage('ssh://u:p@h/o/r', 'workspace'),
+    'workspace origin contains credentials; remove them with: git remote set-url origin ssh://h/o/r');
+  assert.match(originCredentialsMessage('https://u@h/o;touch x'), /set-url origin 'https:\/\/h\/o;touch x'$/);
 });

@@ -20,7 +20,7 @@ flowchart TD
   R -- no --> D{Folder has .git?}
   D -- yes --> OC{origin has credentials?}
   OC -- yes --> F4[Job failed: origin contains credentials]
-  OC -- no --> O{"origin (config --get remote.origin.url, same rule as create) == repo URL?"}
+  OC -- no --> O{"origin (config --get-all remote.origin.url, same rule as create) == repo URL?"}
   O -- no --> F2[Job failed: clone of a different repo; use that URL or git remote set-url origin]
   O -- yes --> SY[fetch, checkout -f -B, reset --hard, clean -fdx -e node_modules]
   D -- no, non-empty --> F3[Job failed: folder is not empty and is not a clone of this repo]

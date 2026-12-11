@@ -179,6 +179,53 @@ export function originOf(url) {
 }
 
 /**
+ * Split a `scheme://userinfo@rest` URL; null when there is no userinfo (scp-like `user@host:path` has none). An
+ * unparsable URL (e.g. a password with an unencoded "/") counts everything up to the last "@" as userinfo.
+ * @param {string} url
+ * @returns {{ scheme: string, userinfo: string, rest: string }|null}
+ */
+function splitUserinfo(url) {
+  const m = /^([^/]*?:\/\/)(.*)$/s.exec(url.trim());
+  if (!m) return null;
+  const [, scheme, after] = m;
+  const authority = after.split('/', 1)[0];
+  const at = URL.canParse(url.trim()) ? authority.lastIndexOf('@') : after.lastIndexOf('@');
+  return at < 0 ? null : { scheme, userinfo: after.slice(0, at), rest: after.slice(at + 1) };
+}
+
+/**
+ * Whether a remote URL carries a credential: any userinfo in http(s)://, a password in any other scheme (ssh://).
+ * A plain ssh user such as `git@` is not a credential.
+ * @param {string} url
+ * @returns {boolean}
+ */
+export function hasUrlCredentials(url) {
+  const p = splitUserinfo(url);
+  if (!p || p.userinfo === '') return false;
+  return /https?:\/\/$/i.test(p.scheme) || p.userinfo.includes(':');
+}
+
+/**
+ * The URL with any userinfo replaced by `…@`, for messages.
+ * @param {string} url
+ * @returns {string}
+ */
+export function redactUrl(url) {
+  const p = splitUserinfo(url);
+  return p ? `${p.scheme}…@${p.rest}` : url;
+}
+
+/**
+ * The URL without any userinfo.
+ * @param {string} url
+ * @returns {string}
+ */
+export function stripUrlCredentials(url) {
+  const p = splitUserinfo(url);
+  return p ? `${p.scheme}${p.rest}` : url;
+}
+
+/**
  * Additional authenticated data: a row only decrypts for the same repo, secret name and origin.
  * @param {AadParts} parts
  * @returns {Buffer}

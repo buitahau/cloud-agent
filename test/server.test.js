@@ -18,6 +18,8 @@ import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
 import { createRepoStore } from '../src/repoStore.js';
 import { createRequestStore } from '../src/requestStore.js';
+import { inspectFolder } from '../src/gitSync.js';
+import { createGitFixture, git as gitCmd } from '../test-support/gitFixture.js';
 
 const KEY = 'test-key';
 const silent = { info() {}, warn() {}, error() {} };
@@ -446,6 +448,145 @@ test('admin API: workspacePath on create -> 201 and shown by GET; $HOME -> 400 w
     closeDb(db);
     fs.rmSync(base, { recursive: true, force: true });
   }
+});
+
+// ---- custom workspace path: folder content check on create (custom-workspace-path 002) ------------------------------
+
+/** Admin app with custom paths on, local repos allowed, a bare origin repo and every log line captured. */
+async function withFolderCheckAdmin(fn, over = {}) {
+  const fx = createGitFixture();
+  const base = fs.realpathSync(fx.root);
+  const db = openDb(':memory:');
+  migrate(db);
+  const lines = [];
+  const logger = { info: (...a) => lines.push(a.join(' ')), error: (...a) => lines.push(a.join(' ')), warn: (...a) => lines.push(a.join(' ')) };
+  const workspaceRoot = path.join(base, 'ws');
+  const registry = createRepoRegistry({
+    repoStore: createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) }),
+    workspaceRoot, gitTimeoutMs: 30_000, allowLocal: true, protectedPaths: [['WORKSPACE_ROOT', workspaceRoot]],
+    homeDir: path.join(base, 'home'), homeDenied: [], log: logger, ...over,
+  });
+  const store = createJobStore();
+  const worker = { enqueue() {}, poke() {}, stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0 };
+  const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, logger, publicDir: ADMIN_FIXTURE });
+  const server = await startServer(createApp({ config: { apiKey: KEY }, store, worker, repos: registry, logger, adminRouter }), 0, '127.0.0.1');
+  const api = `http://127.0.0.1:${server.address().port}/admin/api`;
+  const headers = { ...AUTH, 'x-admin-request': '1', 'content-type': 'application/json' };
+  const create = async (id, workspacePath, url = fx.originUrl, token = undefined) => {
+    const res = await fetch(`${api}/repos`, { method: 'POST', headers, body: JSON.stringify({ id, url, token, workspacePath }) });
+    const text = await res.text();
+    return { status: res.status, text, body: JSON.parse(text) };
+  };
+  const clone = (name) => {
+    const dir = path.join(base, name);
+    gitCmd(['clone', fx.originUrl, dir], base);
+    return dir;
+  };
+  try {
+    await fn({ fx, base, create, clone, registry, lines });
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+    closeDb(db);
+    fx.cleanup();
+  }
+}
+
+test('admin API: a hand-made clone of the same remote is adopted unchanged -> 201 (002 AC2)', async () => {
+  await withFolderCheckAdmin(async ({ create, clone }) => {
+    const dir = clone('mine');
+    fs.writeFileSync(path.join(dir, 'local.txt'), 'keep');
+    const head = gitCmd(['rev-parse', 'HEAD'], dir);
+    const res = await create('web', dir);
+    assert.equal(res.status, 201);
+    assert.deepEqual([res.body.workspace_path, res.body.cloned], [dir, true]);
+    assert.equal(gitCmd(['rev-parse', 'HEAD'], dir), head);
+    assert.equal(fs.readFileSync(path.join(dir, 'local.txt'), 'utf8'), 'keep');
+  });
+});
+
+test('admin API: other remote, no origin, unrelated files and a subfolder of a checkout -> 400, nothing added (002 AC3, AC4)', async () => {
+  await withFolderCheckAdmin(async ({ fx, base, create, clone, registry }) => {
+    const refused = async (dir, problem) => {
+      const res = await create('web', dir);
+      assert.equal(res.status, 400, res.text);
+      assert.deepEqual(res.body.problems, [problem]);
+      assert.equal(res.body.error, problem);
+    };
+    const other = clone('other');
+    gitCmd(['remote', 'set-url', 'origin', `file://${fx.originUrl}`], other);
+    await refused(other,
+      `workspacePath is a clone of file://${fx.originUrl}, not ${fx.originUrl}; use that URL as the repo URL ` +
+      `(with the matching token or ssh key), or change the folder's origin with: git remote set-url origin ${fx.originUrl}`);
+    const bare = clone('noorigin');
+    gitCmd(['remote', 'remove', 'origin'], bare);
+    await refused(bare, 'workspacePath is a git repo without an origin remote');
+    const notes = path.join(base, 'notes');
+    fs.mkdirSync(notes);
+    fs.writeFileSync(path.join(notes, 'notes.txt'), 'x');
+    await refused(notes, 'workspacePath is not empty and is not a clone of this repo');
+    const sub = path.join(clone('big'), 'sub');
+    fs.mkdirSync(sub);
+    fs.writeFileSync(path.join(sub, 'a.txt'), 'a');
+    await refused(sub, 'workspacePath is not empty and is not a clone of this repo');
+    assert.deepEqual(registry.ids(), []);
+    // the fix named by the error works
+    gitCmd(['remote', 'set-url', 'origin', fx.originUrl], other);
+    assert.equal((await create('web', other)).status, 201);
+  });
+});
+
+test('admin API: git refusing the folder -> 400 with the safe.directory hint (002 AC5)', async () => {
+  // the shape of real git's refusal: the command to run is its last line
+  const run = async ({ cwd }) => ({
+    code: 128, signal: null, stdout: '', timedOut: false, aborted: false, spawnError: null,
+    stderr: `fatal: detected dubious ownership in repository at '${cwd}'\nTo add an exception for this directory, call:\n\n` +
+      `\tgit config --global --add safe.directory ${cwd}\n`,
+  });
+  await withFolderCheckAdmin(async ({ create, clone, registry }) => {
+    const dir = clone('theirs');
+    const res = await create('web', dir);
+    assert.equal(res.status, 400);
+    assert.deepEqual(res.body.problems, [
+      `workspacePath could not be read by git: fatal: detected dubious ownership in repository at '${dir}'; ` +
+        `run: git config --global --add safe.directory ${dir} as the service user`,
+    ]);
+    assert.deepEqual(registry.ids(), []);
+  }, { inspectFolder: (dir, o) => inspectFolder(dir, { ...o, run }) });
+});
+
+test('admin API: two concurrent creates on one path -> one 201, one 409 (002 AC6)', async () => {
+  await withFolderCheckAdmin(async ({ base, create, clone, registry }) => {
+    for (const [dir, ids] of [[path.join(base, 'new'), ['a', 'b']], [clone('shared'), ['c', 'd']]]) {
+      const results = await Promise.all(ids.map((id) => create(id, dir)));
+      assert.deepEqual(results.map((r) => r.status).sort(), [201, 409]);
+      assert.match(results.find((r) => r.status === 409).body.error, /^workspacePath overlaps project "/);
+    }
+    assert.equal(registry.ids().length, 2);
+  });
+});
+
+test('admin API: an origin with credentials -> 400 and the credentials are in no response, log line or audit row (002 AC3, AC7)', async () => {
+  await withFolderCheckAdmin(async ({ create, clone, registry, lines }) => {
+    const dir = clone('tokened');
+    const origin = 'https://x-access-token:ghp_secret@example.invalid/org/repo';
+    gitCmd(['remote', 'set-url', 'origin', origin], dir);
+    const seen = [];
+    for (const url of ['https://example.invalid/org/repo', 'https://example.invalid/org/different']) {
+      const res = await create('web', dir, url, 'ghp_routetoken1234');
+      assert.equal(res.status, 400);
+      assert.deepEqual(res.body.problems, [
+        'workspacePath origin contains credentials; remove them with: git remote set-url origin https://example.invalid/org/repo',
+      ]);
+      seen.push(res.text);
+    }
+    // an accepted create afterwards, so that the audit log and the log lines are not empty
+    assert.equal((await create('other', `${dir}-new`)).status, 201);
+    seen.push(JSON.stringify(registry.listAudit()), ...lines);
+    assert.ok(lines.some((l) => l.includes('[audit]')));
+    assert.ok(!/ghp_secret|x-access-token/.test(seen.join('\n')));
+    assert.deepEqual(registry.ids(), ['other']);
+  });
 });
 
 test('admin: not mounted without adminRouter (ADMIN_PASSWORD unset) -> 404', async () => {
