@@ -664,7 +664,8 @@ one supersedes it). Admins list, answer and abandon them through the admin API (
 
 An answer queues a **resume job** (`resume_of` = the asking job, `request_id` = the answered request, same `session_id`)
 in the normal queue. It does **not** sync git: the workspace is left as the agent left it (in-place projects only get
-the folder check), and claude runs with `--resume <session_id>`, receiving the answer as its prompt.
+the folder check; custom folders get the path and `origin` checks, read-only, and the job fails if the folder is
+refused, missing or empty), and claude runs with `--resume <session_id>`, receiving the answer as its prompt.
 
 #### Fresh run with context
 

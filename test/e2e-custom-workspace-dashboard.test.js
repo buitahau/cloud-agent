@@ -6,7 +6,8 @@
 //   instance A on E2E_NOROOT_PORT (default 3911) without EXISTING_SOURCE_ROOTS, ALLOW_LOCAL_REPOS=true,
 //   instance B on E2E_ROOTS_PORT (default 3912) with EXISTING_SOURCE_ROOTS=<temp roots>,
 // then drives the dashboard (/admin/) in headless Chrome over the DevTools protocol (Node's built-in WebSocket, no browser
-// test dependency). Clone sources are local bare repos from test-support/gitFixture.js; no network, no claude run.
+// test dependency). Clone sources are local bare repos from test-support/gitFixture.js. Two tests run one real claude CLI
+// job each (the default CLAUDE_BIN, the machine's subscription login): "E2E-1 (job)" and "E2E-9"; the others run no job.
 // Needs the dashboard build (npm run build:web).
 //
 // Knobs (env):
@@ -268,6 +269,45 @@ function withShot(name, fn) {
 function cloneInto(dir, url) {
   fs.mkdirSync(path.dirname(dir), { recursive: true });
   execFileSync('git', ['clone', '-q', url, dir], { stdio: 'ignore' });
+  return dir;
+}
+
+// ---- real claude runs (E2E-1 job, E2E-9) -----------------------------------------------------------------------------
+const RUN_WAIT_MS = Number(process.env.E2E_JOB_WAIT_SECONDS || 1800) * 1000;
+
+/** Submits a job through the job API (x-api-key, as a caller would) and returns its id. */
+async function submitRun(origin, repoId, body) {
+  const res = await fetch(`${origin}/${repoId}/run-agent`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': API_KEY },
+    body: JSON.stringify(body),
+  });
+  const text = await res.text();
+  assert.equal(res.status, 202, text);
+  return JSON.parse(text).id;
+}
+
+/** Polls the job (2s interval, RUN_WAIT_MS cap) until it is terminal. */
+async function finishRun(origin, repoId, jobId) {
+  const end = Date.now() + RUN_WAIT_MS;
+  for (;;) {
+    const job = await (await fetch(`${origin}/${repoId}/run-agent/${jobId}`, { headers: { 'x-api-key': API_KEY } })).json();
+    if (['succeeded', 'failed', 'timeout'].includes(job.status)) return job;
+    if (Date.now() > end) throw new Error(`job ${jobId} did not finish, status=${job.status}`);
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+
+const gitOut = (dir, args) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+/** A git folder on main with one commit (an in-place project needs git for its HEAD and branch). */
+function initGitFolder(dir) {
+  fs.mkdirSync(dir, { recursive: true });
+  const env = { ...process.env, GIT_AUTHOR_NAME: 'e2e', GIT_AUTHOR_EMAIL: 'e2e@example.invalid', GIT_COMMITTER_NAME: 'e2e', GIT_COMMITTER_EMAIL: 'e2e@example.invalid' };
+  execFileSync('git', ['init', '--initial-branch=main'], { cwd: dir, env, stdio: 'ignore' });
+  fs.writeFileSync(path.join(dir, 'README.md'), 'in-place fixture\n');
+  execFileSync('git', ['add', '-A'], { cwd: dir, env, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, env, stdio: 'ignore' });
   return dir;
 }
 
@@ -600,5 +640,116 @@ describe('custom workspace path in the create form, headless Chrome (custom-work
       assert.deepEqual(await checkboxState(page, DEFAULT_WS_LABEL), { checked: false, disabled: true }, 'the in-place checkbox must be unticked and read-only');
       await waitText(page, IN_PLACE_WARNING);
       assert.equal((await bodyText(page)).includes(WARNING_TEXT), false, 'the default-workspace reset warning must not be shown');
+    }));
+
+  test('E2E-1 (job) / AC2, AC6, AC14: a repo added in the form with a folder that does not exist shows the folder on its page; a real claude run clones into it and writes the file there, and WORKSPACE_ROOT/<id> is not created',
+    { timeout: RUN_WAIT_MS + 300000 }, withShot('E2E-1 job', async () => {
+      const id = 'cw-e1-job';
+      const fx = createGitFixture();
+      const customDir = path.join(tmp, 'custom-e1-job', 'app');
+      try {
+        await openCreateForm(page, noRootBase);
+        await fill(page, 'Repo id', id);
+        await untick(page);
+        await fill(page, 'Git URL', fx.originUrl);
+        await fill(page, PATH_LABEL, customDir);
+        await clickButton(page, 'Add repository');
+        const repo = await repoOf(noRootBase, id);
+        assert.equal(repo.workspace_dir, customDir, 'the saved folder is the one typed');
+        await until(async () => (await page.eval('location.pathname')).endsWith(`/repos/${id}`), { what: 'navigation to the new repo page' });
+        await waitText(page, customDir);
+        assert.equal(fs.existsSync(customDir), false, 'nothing is cloned at create time');
+
+        const wsRoot = (await api(noRootBase, 'GET', '/admin/api/summary')).body.workspace_root;
+        const jobId = await submitRun(noRootBase, id, { prompt: 'Create a file named e2e-e1.txt in the current directory containing exactly the text form-e1. Do not commit anything.' });
+        const job = await finishRun(noRootBase, id, jobId);
+        assert.equal(job.status, 'succeeded', `status=${job.status} error=${job.error}\nlogs_tail:\n${job.logs_tail}`);
+        assert.ok(fs.existsSync(path.join(customDir, '.git')), 'the job cloned into the folder');
+        assert.equal(fs.readFileSync(path.join(customDir, 'e2e-e1.txt'), 'utf8').trim(), 'form-e1', 'claude wrote the file in the folder (cwd)');
+        assert.ok(fx.head('main').startsWith(job.commit), `commit ${job.commit} is not the head of main`);
+        assert.equal(fs.existsSync(path.join(wsRoot, id)), false, 'WORKSPACE_ROOT/<id> is not created');
+      } finally {
+        fx.cleanup();
+      }
+    }));
+
+  test('E2E-3 (server problems) / AC3, AC5: a folder that is $HOME, then a non-empty folder without a clone, each show their server problem on the box; no repo is added',
+    { timeout: 120000 }, withShot('E2E-3 problems', async () => {
+      const id = 'cw-e3-srv';
+      const fx = createGitFixture();
+      const notes = path.join(tmp, 'custom-e3-srv', 'notes');
+      fs.mkdirSync(notes, { recursive: true });
+      fs.writeFileSync(path.join(notes, 'notes.txt'), 'hello\n');
+      try {
+        await openCreateForm(page, noRootBase);
+        await fill(page, 'Repo id', id);
+        await untick(page);
+        await fill(page, 'Git URL', fx.originUrl);
+        await fill(page, PATH_LABEL, os.homedir());
+        await clickButton(page, 'Add repository');
+        const home = await until(async () => (await fieldError(page, PATH_LABEL)) || null, { what: 'problem for $HOME on the path field' });
+        assert.match(home, /^workspacePath /, home);
+        assert.equal((await api(noRootBase, 'GET', `/admin/api/repos/${id}`)).status, 404, 'no repo may be created for $HOME');
+
+        await fill(page, PATH_LABEL, notes);
+        await until(async () => (await fieldError(page, PATH_LABEL)) === '', { what: 'previous server problem cleared' });
+        await clickButton(page, 'Add repository');
+        const nonEmpty = await until(async () => (await fieldError(page, PATH_LABEL)) || null, { what: 'problem for the non-empty folder on the path field' });
+        assert.match(nonEmpty, /^workspacePath /, nonEmpty);
+        assert.match(nonEmpty, /not empty/, nonEmpty);
+        assert.equal((await api(noRootBase, 'GET', `/admin/api/repos/${id}`)).status, 404, 'no repo may be created for the non-empty folder');
+        assert.equal(fs.existsSync(path.join(notes, 'notes.txt')), true, 'the folder is not touched');
+      } finally {
+        fx.cleanup();
+      }
+    }));
+
+  test('E2E-7 / AC12, AC16: editing a cloned custom-path repo shows the read-only unticked checkbox; changing its folder shows "Custom folder: <new path>" on the repo page and the old folder stays on disk',
+    { timeout: 120000 }, withShot('E2E-7', async () => {
+      const id = 'cw-e7';
+      const fx = createGitFixture();
+      const oldDir = cloneInto(path.join(tmp, 'custom-e7', 'old'), fx.originUrl);
+      const newDir = path.join(tmp, 'custom-e7', 'new');
+      try {
+        await createRepo(noRootBase, { id, url: fx.originUrl, workspacePath: oldDir });
+        await openEdit(page, noRootBase, id);
+        assert.deepEqual(await checkboxState(page, DEFAULT_WS_LABEL), { checked: false, disabled: true }, 'the checkbox must be unticked and read-only');
+        await fill(page, PATH_LABEL, newDir);
+        await clickButton(page, 'Save changes');
+        await until(async () => (await repoOf(noRootBase, id)).workspace_path === newDir, { what: 'the new folder to be saved' });
+        await until(async () => (await customPathText(page)) === `Custom folder: ${newDir}`, { what: 'the repo page to show the new folder' });
+        assert.equal(fs.existsSync(path.join(oldDir, '.git')), true, 'the old folder must stay on disk');
+        assert.equal(fs.readFileSync(path.join(oldDir, 'README.md'), 'utf8'), 'main\n', 'the old folder files are unchanged');
+      } finally {
+        fx.cleanup();
+      }
+    }));
+
+  test('E2E-9 / AC17: an in-place project created through the API opens with its "In-place" line, an edit saves, and a real claude run succeeds with the folder HEAD and branch unchanged',
+    { timeout: RUN_WAIT_MS + 300000 }, withShot('E2E-9', async () => {
+      const id = 'cw-e9';
+      const dir = initGitFolder(path.join(fs.realpathSync(roots), id));
+      const headBefore = gitOut(dir, ['rev-parse', 'HEAD']);
+      const branchBefore = gitOut(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+      await createRepo(rootsBase, { id, sourcePath: dir });
+
+      await page.goto(`${rootsBase}/admin/repos/${id}`);
+      await waitText(page, `In-place: ${dir}`);
+      await openEdit(page, rootsBase, id);
+      assert.deepEqual(await checkboxState(page, DEFAULT_WS_LABEL), { checked: false, disabled: true }, 'the in-place checkbox must be unticked and read-only');
+      await fill(page, 'Description', 'edited-e9');
+      await clickButton(page, 'Save changes');
+      await until(async () => (await repoOf(rootsBase, id)).description === 'edited-e9', { what: 'the description to be saved' });
+
+      await page.goto(`${rootsBase}/admin/repos/${id}`);
+      await waitText(page, `In-place: ${dir}`);
+      assert.equal(await customPathText(page), null, 'no custom folder line may be shown');
+
+      const jobId = await submitRun(rootsBase, id, { prompt: 'Reply with exactly: OK. Do not change, create or commit any file.' });
+      const job = await finishRun(rootsBase, id, jobId);
+      assert.equal(job.status, 'succeeded', `status=${job.status} error=${job.error}\nlogs_tail:\n${job.logs_tail}`);
+      assert.equal(job.workspace?.in_place, true, JSON.stringify(job.workspace));
+      assert.equal(gitOut(dir, ['rev-parse', 'HEAD']), headBefore, 'the folder HEAD must not move');
+      assert.equal(gitOut(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), branchBefore, 'the folder branch must not change');
     }));
 });

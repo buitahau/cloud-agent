@@ -2632,10 +2632,11 @@ describe('custom workspace path folder check through the admin API (custom-works
 // ---- custom workspace path, startup check (custom-workspace-path 007) ---------------------------------------------------
 // Each test has its own temp DB and folders. A custom-path repo is added through the admin API while a service runs, the
 // service is stopped, the config or the folder is changed, and the service is started again (or its start is expected to
-// fail). The job in E2E-1 uses test-support/fake-claude.js as CLAUDE_BIN: the startup check is about the service and the
-// clone, not the claude CLI. CLAUDE_AUTH_PROBE=false keeps the subscription out of it. Named "007 E2E-n" like the blocks above.
+// fail). E2E-1's next job runs the REAL claude CLI (CLAUDE_BIN=claude, the subscription login, one short prompt that writes a
+// file); the other tests use test-support/fake-claude.js or start no job. CLAUDE_AUTH_PROBE=false keeps the startup probe out of
+// it. Named "007 E2E-n" like the blocks above.
 
-describe('custom workspace path startup check (custom-workspace-path 007, no real claude run)', { skip: SKIP, timeout: 300_000 }, () => {
+describe('custom workspace path startup check (custom-workspace-path 007)', { skip: SKIP, timeout: JOB_WAIT_MS + 900_000 }, () => {
   const FAKE_CLAUDE = path.join(ROOT, 'test-support', 'fake-claude.js');
   const SU_ADMIN_USER = 'e2e-admin';
 
@@ -2665,7 +2666,7 @@ describe('custom workspace path startup check (custom-workspace-path 007, no rea
       MASTER_KEY: st.masterKey,
       ADMIN_USER: SU_ADMIN_USER,
       ADMIN_PASSWORD: st.adminPassword,
-      CLAUDE_BIN: FAKE_CLAUDE,
+      CLAUDE_BIN: st.claudeBin ?? FAKE_CLAUDE,
       CLAUDE_AUTH_PROBE: 'false',
     });
     return st;
@@ -2721,6 +2722,7 @@ describe('custom workspace path startup check (custom-workspace-path 007, no rea
   test('007 E2E-1 / AC3: after the custom folder is removed, a restart starts with exactly one bind-mount warning for that repo, and the next job clones into the folder', async () => {
     const st = await setup('missing');
     try {
+      st.claudeBin = 'claude'; // the job below runs the real CLI, not the fake
       cloneCustom(st);
       await start(st, st.workspaces);
       await addCustomRepo(st, 'startup-missing', st.custom);
@@ -2735,21 +2737,23 @@ describe('custom workspace path startup check (custom-workspace-path 007, no rea
       const res = await fetch(`${st.svc.base}/startup-missing/run-agent`, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-api-key': st.apiKey },
-        body: JSON.stringify({ prompt: 'say hello' }),
+        body: JSON.stringify({ prompt: 'Create a file named e2e-007.txt in the current directory containing exactly the text startup-007. Do not commit anything.' }),
       });
       const queued = await res.text();
       assert.equal(res.status, 202, queued);
       const id = JSON.parse(queued).id;
       let job;
-      const end = Date.now() + 120_000;
+      const end = Date.now() + JOB_WAIT_MS;
       while (Date.now() < end) {
         job = await (await fetch(`${st.svc.base}/startup-missing/run-agent/${id}`, { headers: { 'x-api-key': st.apiKey } })).json();
         if (['succeeded', 'failed', 'timeout'].includes(job.status)) break;
-        await new Promise((r) => setTimeout(r, 1000));
+        await new Promise((r) => setTimeout(r, 2000));
       }
       assert.equal(job.status, 'succeeded', `status=${job.status} error=${job.error}\nlogs_tail:\n${job.logs_tail}`);
       assert.ok(fs.existsSync(path.join(st.custom, '.git')), 'the job cloned into the custom folder');
       assert.ok(fs.existsSync(path.join(st.custom, 'README.md')), 'the clone has the repo files');
+      assert.equal(fs.readFileSync(path.join(st.custom, 'e2e-007.txt'), 'utf8').trim(), 'startup-007', 'claude wrote the file in the folder (cwd)');
+      assert.ok(st.fixture.head('main').startsWith(job.commit), `commit ${job.commit} is not the head of main`);
       assert.ok(!fs.existsSync(path.join(st.workspaces, 'startup-missing')), 'nothing cloned into the default workspace');
     } finally {
       await teardown(st);
@@ -3032,6 +3036,70 @@ describe('custom workspace path run jobs (custom-workspace-path 003, real claude
         assert.ok(!text.includes('secret123'), `secret appears in ${where}`);
       }
       assert.ok(!/\[git\] \$ git (fetch|checkout|reset|clean)\b/.test(job.logs_tail), `a git command ran after the origin check:\n${job.logs_tail}`);
+    } finally {
+      await teardown(st);
+    }
+  });
+
+  /** Admin JSON call with Basic auth; a write sends X-Admin-Request like the dashboard does. */
+  const adminJson = async (st, method, p, body) => {
+    const res = await fetch(`${st.svc.base}${p}`, {
+      method,
+      headers: {
+        authorization: `Basic ${Buffer.from(`${RJ_ADMIN_USER}:${st.adminPassword}`).toString('base64')}`,
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(method === 'GET' ? {} : { 'x-admin-request': '1' }),
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, text: await res.text() };
+  };
+
+  test('E2E-11 / AC8: a real claude run on a custom-path clone asks a question; after its origin gains credentials, answering it queues a resume job that fails in pulling with the "origin contains credentials" message, claude is not resumed (no running step), and secret123 appears in no job record, event, response or service log', T, async () => {
+    const st = await setup('resume-credentials');
+    try {
+      cloneCustom(st);
+      await startWith(st);
+      await addRepo(st, 'run-resume-credentials', st.custom);
+      const askId = await submitJob(st, 'run-resume-credentials', { prompt: process.env.E2E_NEEDS_INPUT_PROMPT || DEFAULT_NEEDS_INPUT });
+      const ask = await finish(st, 'run-resume-credentials', askId);
+      assert.equal(ask.status, 'succeeded', explain(ask));
+      assert.equal(ask.attention?.reason, 'asked', JSON.stringify(ask.attention));
+      const open = await adminJson(st, 'GET', '/admin/api/requests?state=open&repoId=run-resume-credentials');
+      assert.equal(open.status, 200, open.text);
+      const req = JSON.parse(open.text).requests.find((r) => r.job_id === askId);
+      assert.ok(req, `no open request for job ${askId}: ${open.text}`);
+
+      gitIn(st.custom, ['remote', 'set-url', 'origin', 'https://x-access-token:secret123@example.invalid/org/repo']);
+
+      const answer = await adminJson(st, 'POST', `/admin/api/requests/${req.id}/answer`, { option: 2 });
+      assert.equal(answer.status, 202, answer.text);
+      const resumeId = JSON.parse(answer.text).job_id;
+      const resume = await finish(st, 'run-resume-credentials', resumeId);
+      assert.equal(resume.status, 'failed', explain(resume));
+      assert.equal(resume.resume_of, askId, 'the failed job must be the resume of the asking job');
+      assert.match(resume.error, /^git validate failed: workspace origin contains credentials; remove them with: git remote set-url origin https:\/\/example\.invalid\/org\/repo/, explain(resume));
+      assert.ok(!/delete/i.test(resume.error), explain(resume));
+      assert.equal(resume.commit, null, 'no commit was pulled');
+      const sse = await eventsOf(st, 'run-resume-credentials', resumeId);
+      assert.deepEqual(statusSeq(sse), ['pulling', 'failed'], `claude must not start (no running step):\n${sse}`);
+      assert.ok(!/\[git\] \$ git (fetch|checkout|reset|clean)\b/.test(resume.logs_tail), `a git command ran after the origin check:\n${resume.logs_tail}`);
+
+      const jobs = await fetch(`${st.svc.base}/run-resume-credentials/run-agent`, { headers: { 'x-api-key': st.apiKey } });
+      const listed = await jobs.text();
+      assert.equal(jobs.status, 200, listed);
+      const requests = await adminJson(st, 'GET', '/admin/api/requests?repoId=run-resume-credentials');
+      const evidence = [
+        ['resume job record', JSON.stringify(resume)],
+        ['job list', listed],
+        ['events', sse],
+        ['answer response', answer.text],
+        ['request list', requests.text],
+        ['service log', st.svc.log],
+      ];
+      for (const [where, text] of evidence) {
+        assert.ok(!text.includes('secret123'), `secret appears in ${where}`);
+      }
     } finally {
       await teardown(st);
     }

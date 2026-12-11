@@ -5,6 +5,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { createRepoRegistry, RepoMutationError } from '../src/repoRegistry.js';
@@ -951,7 +952,7 @@ const asRoot = process.getuid?.() === 0;
 /** The guard refuses both as a resume check and as a sync, and git is never run. @param {ReturnType<typeof jobFixture>} f */
 async function guardRefuses(f, re) {
   const { gitSync } = f.reg.get('web');
-  assert.throws(() => gitSync.checkWorkspace(), (e) => e.step === 'validate' && re.test(e.message));
+  await assert.rejects(gitSync.checkWorkspace(), (e) => e.step === 'validate' && re.test(e.message));
   await assert.rejects(gitSync.sync('main'), (e) => e.step === 'validate' && re.test(e.message));
   assert.deepEqual(f.calls, []);
 }
@@ -961,7 +962,11 @@ for (const level of ['the folder', 'an ancestor']) {
     const f = jobFixture();
     const dir = f.dir('srv', 'team', 'app');
     f.reg.create(custom('web', dir), CTX);
-    f.reg.get('web').gitSync.checkWorkspace(); // healthy
+    execFileSync('git', ['init', '-q', dir]);
+    execFileSync('git', ['-C', dir, 'remote', 'add', 'origin', custom('web', dir).url]);
+    await f.reg.get('web').gitSync.checkWorkspace(); // healthy: read-only git
+    assert.deepEqual(f.calls.map((a) => a[0]), ['rev-parse', 'config']);
+    f.calls.length = 0;
     const target = f.dir('elsewhere', 'app');
     fs.writeFileSync(path.join(target, 'precious'), 'x');
     const swapped = level === 'the folder' ? dir : path.dirname(dir);

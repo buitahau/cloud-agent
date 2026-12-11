@@ -7,10 +7,10 @@
 //
 // No race between a mutation and the worker: every mutation is fully synchronous (the 409 checks, the DB
 // transaction on DatabaseSync, the Map swap and fs.rmSync all run in one JS turn). The worker's pump() also runs
-// synchronously inside a setImmediate callback, and processJob only yields at `await gitSync.sync` and
-// `await claudeRunner.run`. start() defers processJob by one microtask, so for that window a picked job is still
-// "queued" in the store; but microtasks drain before any I/O callback and an HTTP handler is an I/O callback, so
-// a handler always sees "pulling" or later. remove() counts every non-terminal job anyway.
+// synchronously inside a setImmediate callback, and processJob only yields at `await gitSync.sync`,
+// `await gitSync.checkWorkspace` (both while 'pulling') and `await claudeRunner.run`. start() defers processJob by
+// one microtask, so for that window a picked job is still "queued" in the store; but
+// microtasks drain before any I/O callback and an HTTP handler is an I/O callback, so a handler always sees "pulling" or later. remove() counts every non-terminal job anyway.
 
 import fs from 'node:fs';
 import path from 'node:path';

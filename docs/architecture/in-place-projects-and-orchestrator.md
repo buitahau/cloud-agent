@@ -11,7 +11,7 @@ This document holds the design decisions, risks and backlog behind four planned 
 |---|---|---|
 | `createNoSync` (`src/gitSync.js`) | Read-only "sync" for in-place projects: realpath re-check, branch/HEAD/dirty count; no write path | git via `buildGitEnv` |
 | `wipe()` guard (`src/repoRegistry.js`) | Deletes only strictly inside `realpath(WORKSPACE_ROOT)` | fs |
-| Custom workspace guard (`src/repoRegistry.js`, `src/gitSync.js`) | The only place destructive git runs outside `WORKSPACE_ROOT`: a custom-path folder, re-checked (path rules, unchanged normalized path, own git root with the repo's `origin`) before git or a resume run | `validateWorkspacePath`, `inspectFolder` |
+| Custom workspace guard (`src/repoRegistry.js`, `src/gitSync.js`) | The only place destructive git runs outside `WORKSPACE_ROOT`: a custom-path folder, re-checked (path rules, unchanged normalized path, own git root with the repo's `origin` and no credentials in it) before a sync and, read-only, before a resume run (which also refuses a missing or empty folder). In Docker it is a container path, bind-mounted read-write, writable by uid 1000 (`safe.directory` if git reports "dubious ownership") | `validateWorkspacePath`, `inspectFolder` |
 | `src/protocol.js` | Versioned needs-input protocol appended to every new run | `--append-system-prompt` |
 | `src/stuckDetector.js` | `detectAttention()` → asked / max_turns / timeout / failed | pure |
 | `src/requestStore.js` | Durable `input_requests`, one open per project | SQLite |
@@ -30,7 +30,7 @@ See [needs-input-resume-flow](../diagram/needs-input-resume-flow.md). Summary:
 2. On completion `detectAttention` sets `job.attention`; a non-null value inserts an open `input_requests` row (`#code`) and the notifier posts to chat. Failures before claude starts (git sync, folder check) never create a request: the `failed` rule needs a session id reported by claude.
    - Requests with reason `asked` or `max_turns` are **blocking**: new non-resume runs get 409 (unless `force`), and a non-resume job already queued when the request opened is failed at dequeue without touching the workspace. The same dequeue rule fails a non-resume job enqueued before the answer job of any answered request (blocking or advisory) while that answer job is not yet terminal, because the job sits ahead of it in the FIFO (compared by a monotonic in-process `enqueue_seq`; the answer job is never refused by its own request). The request row is inserted synchronously at the asking job's terminal transition, before the repo lock is released. Requests with reason `failed` or `timeout` are **advisory**: listed and resumable, but a new run proceeds and auto-abandons them (actor `system`).
 3. An answer (button, `#12 <text>`, or a confirmed LLM proposal) runs `answerRequest` atomically and enqueues a resume job in the normal FIFO; the per-repo `busyRepos` lock is the "only if claude is not already running there" rule.
-4. Resume jobs skip git sync and run `--resume <session_id>` in the same cwd.
+4. Resume jobs skip git sync (a custom-path folder still gets its read-only check) and run `--resume <session_id>` in the same cwd.
 5. Chat free text goes to the orchestrator lane: prompt = fixed instructions + `<digest>` + last 12 messages; output `{reply, action?}`; actions are stored `pending` and run only on Confirm.
 
 ## Data model

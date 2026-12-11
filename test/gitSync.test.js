@@ -703,7 +703,7 @@ test('custom 003 AC3: a throwing guard stops the sync before the token is read a
       guard: () => { throw new GitSyncError('validate', 'workspacePath moved'); },
     });
     await assert.rejects(gs.sync('main'), { message: 'git validate failed: workspacePath moved' });
-    assert.throws(() => gs.checkWorkspace(), { message: 'git validate failed: workspacePath moved' });
+    await assert.rejects(gs.checkWorkspace(), { message: 'git validate failed: workspacePath moved' });
     assert.deepEqual([calls, tokenReads], [[], 0]);
     assert.equal(fs.existsSync(fx.workspaceDir), false);
   } finally { fx.cleanup(); }

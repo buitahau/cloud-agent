@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-11
 - **Feature:** [custom-workspace-path](../features/custom-workspace-path.md) (task [001](../tasks/custom-workspace-path/001-store-and-validate-custom-path.md))
+- **Follow-up (2026-12-11):** the same read-only content and `origin` check also runs before a resume job starts claude (feature AC8). A resume job still runs no sync and no git write ([ADR-0002](0002-resume-jobs-skip-git-sync.md)), and a missing or empty folder fails it. The decision here is unchanged.
 
 ## Context
 A clone project is always cloned to `WORKSPACE_ROOT/<id>`, and the existing-source-folder feature guarantees that no destructive git command targets a folder outside `WORKSPACE_ROOT`. On 2026-12-10 the user decided that a custom path always means "run in place" (no git URL, no git writes, under `EXISTING_SOURCE_ROOTS`). Admins who cloned a repo by hand now want the service to use that clone and to sync it like any other repo. This reverses both 2026-12-10 decisions of [default-workspace-option](../features/default-workspace-option.md) and the "destructive commands only inside `WORKSPACE_ROOT`" rule.
