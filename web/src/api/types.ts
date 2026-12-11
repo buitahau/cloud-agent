@@ -16,7 +16,7 @@ export interface TokenInfo { set: true; hint: string; updated_at: string }
 export interface RepoAuth { kind: RepoKind; token: TokenInfo | null; ssh_key_path: string | null }
 
 /** POST /admin/api/repos */
-export interface RepoCreate extends ProjectMeta { id: string; url?: string; defaultBranch?: string; sshKeyPath?: string; token?: string; sourcePath?: string }
+export interface RepoCreate extends ProjectMeta { id: string; url?: string; defaultBranch?: string; sshKeyPath?: string; token?: string; sourcePath?: string; workspacePath?: string }
 /** PATCH /admin/api/repos/:id */
 export interface RepoPatch extends ProjectMeta { url?: string; defaultBranch?: string; sshKeyPath?: string; enabled?: boolean; token?: string; sourcePath?: string; workspacePath?: string }
 

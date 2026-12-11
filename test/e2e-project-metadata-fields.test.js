@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createGitFixture } from '../test-support/gitFixture.js';
 
 const SKIP = process.env.E2E === '1' ? false : 'set E2E=1 to run the browser flows';
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -105,6 +106,7 @@ async function startService({ port, name }) {
     WORKSPACE_ROOT: path.join(dir, 'ws'),
     PORT: String(port),
     EXISTING_SOURCE_ROOTS: roots,
+    ALLOW_LOCAL_REPOS: 'true', // the create-form scenario clones from a local bare repo (custom-workspace-path 005)
   };
   const proc = spawn(process.execPath, ['src/index.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
@@ -317,7 +319,9 @@ describe('project metadata fields in headless Chrome (project-status-digest 001)
     roots = path.join(tmp, 'roots');
     fs.mkdirSync(roots);
     // One folder per scenario so each test owns its state.
-    for (const n of ['e1', 'e2', 'e3', 'card', 'create', 'api']) projects[n] = makeProject(`proj-meta-${n}`);
+    for (const n of ['e1', 'e2', 'e3', 'card', 'api']) projects[n] = makeProject(`proj-meta-${n}`);
+    // A clone folder that does not exist yet: the create form clones into it (custom-workspace-path 005).
+    projects.create = path.join(tmp, 'custom-meta-create', 'app');
     base = await startService({ port: PORT, name: 'instance-meta' });
     await launchChrome();
   });
@@ -447,32 +451,40 @@ describe('project metadata fields in headless Chrome (project-status-digest 001)
   test('E2E-1 (create form) / AC4: the Add repo form has the three fields; a deployment project is created with them',
     { timeout: 120000 }, withShot('AC4-create', async () => {
       const id = 'meta-create';
-      await page.goto(`${base}/admin/`);
-      await until(() => page.eval(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Add repo')`),
-        { what: 'Add repo button' });
-      await clickButton(page, 'Add repo');
-      await until(() => exists(page, '#statusFile'), { what: 'Add repository form' });
-      assert.equal(await selectedLabel(page, 'projectType'), 'Development', 'the create form starts with Development');
+      const fx = createGitFixture();
+      try {
+        await page.goto(`${base}/admin/`);
+        await until(() => page.eval(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Add repo')`),
+          { what: 'Add repo button' });
+        await clickButton(page, 'Add repo');
+        await until(() => exists(page, '#statusFile'), { what: 'Add repository form' });
+        assert.equal(await selectedLabel(page, 'projectType'), 'Development', 'the create form starts with Development');
 
-      await typeIn(page, '#id', id);
-      // "Use default workspace" starts ticked; clicking it unticks it (in-place), which mounts the editable folder field.
-      const found = await page.eval(`(() => { const l = [...document.querySelectorAll('.ant-modal .ant-checkbox-wrapper')]
-        .find((x) => x.textContent.includes('Use default workspace')); l?.click(); return !!l; })()`);
-      assert.equal(found, true, 'the "Use default workspace" checkbox must exist');
-      await until(() => page.eval(`(() => { const l = [...document.querySelectorAll('.ant-modal .ant-checkbox-wrapper')]
-        .find((x) => x.textContent.includes('Use default workspace')); return !!l && l.querySelector('input').checked === false; })()`),
-      { what: 'the "Use default workspace" checkbox unticked' });
-      await until(() => page.eval(`!!document.querySelector('#sourcePath:not([disabled])')`), { what: 'editable folder path field' });
-      await typeIn(page, '#sourcePath', projects.create);
-      await pickOption(page, 'projectType', 'Deployment');
-      await typeIn(page, '#description', DESCRIPTION);
-      await typeIn(page, '#statusFile', 'STATUS.md');
-      await clickButton(page, 'Add repository', true);
+        await typeIn(page, '#id', id);
+        // "Use default workspace" starts ticked; clicking it unticks it, which mounts the custom folder field (#workspacePath).
+        const found = await page.eval(`(() => { const l = [...document.querySelectorAll('.ant-modal .ant-checkbox-wrapper')]
+          .find((x) => x.textContent.includes('Use default workspace')); l?.click(); return !!l; })()`);
+        assert.equal(found, true, 'the "Use default workspace" checkbox must exist');
+        await until(() => page.eval(`(() => { const l = [...document.querySelectorAll('.ant-modal .ant-checkbox-wrapper')]
+          .find((x) => x.textContent.includes('Use default workspace')); return !!l && l.querySelector('input').checked === false; })()`),
+        { what: 'the "Use default workspace" checkbox unticked' });
+        await until(() => page.eval(`!!document.querySelector('#workspacePath:not([disabled])')`), { what: 'editable folder path field' });
+        await typeIn(page, '#url', fx.originUrl);
+        await typeIn(page, '#workspacePath', projects.create);
+        await pickOption(page, 'projectType', 'Deployment');
+        await typeIn(page, '#description', DESCRIPTION);
+        await typeIn(page, '#statusFile', 'STATUS.md');
+        await clickButton(page, 'Add repository', true);
 
-      await until(async () => (await page.eval('location.pathname')).endsWith(`/repos/${id}`), { what: 'navigation to the new repo page' });
-      const saved = await repoOf(base, id);
-      assert.equal(saved.project_type, 'deploy');
-      assert.equal(saved.description, DESCRIPTION);
-      assert.equal(saved.status_file, 'STATUS.md');
+        await until(async () => (await page.eval('location.pathname')).endsWith(`/repos/${id}`), { what: 'navigation to the new repo page' });
+        const saved = await repoOf(base, id);
+        assert.equal(saved.project_type, 'deploy');
+        assert.equal(saved.description, DESCRIPTION);
+        assert.equal(saved.status_file, 'STATUS.md');
+        assert.equal(saved.in_place, false, 'the create form makes a clone in the custom folder');
+        assert.equal(saved.workspace_dir, projects.create);
+      } finally {
+        fx.cleanup();
+      }
     }));
 });

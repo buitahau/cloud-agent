@@ -43,7 +43,8 @@ const IN_PLACE_LABEL = 'Use default workspace';
 const IN_PLACE_TOOLTIP = 'Set EXISTING_SOURCE_ROOTS on the server to use another folder';
 const PATH_LABEL = 'Source folder on the server';
 const SOURCE_FIXED_TOOLTIP = "The source location can't be changed after the repo is added. Delete and add the repo again to switch.";
-const EDITABLE_PATH = `!!document.querySelector('#sourcePath:not([disabled])')`;
+// The create form's editable folder is the custom clone folder (`workspacePath`); `#sourcePath` is only in the legacy edit form.
+const EDITABLE_PATH = `!!document.querySelector('#workspacePath:not([disabled])')`;
 
 let tmp = '';
 let artifacts = '';
@@ -331,35 +332,37 @@ describe('in-place dashboard in headless Chrome (existing-source-folder 007)', {
     console.log(`E2E artifacts: ${artifacts}`);
   });
 
-  test('E2E-1 / AC1, AC2: admin ticks the checkbox, enters a path and saves; project shows In-place and no URL/token fields are sent',
+  test('E2E-1 / AC1, AC2 (moved to the custom-path form, see custom-workspace-path 005): unticking no longer offers in-place; the URL, branch and token fields stay and a clone saves with its folder',
     { timeout: 120000 }, withShot('E2E-1', async () => {
       const id = 'ip-ui';
-      await page.goto(`${base}/admin/`);
-      await clickButton(page, 'Add repo');
-      await fill(page, 'Repo id', id);
-      await untick(page);
-      for (const hidden of ['Git URL', 'Default branch', 'SSH key path', 'Access token']) {
-        assert.equal(await hasLabel(page, hidden), false, `"${hidden}" must be hidden for an in-place project`);
+      const fx = createGitFixture();
+      const customDir = path.join(tmp, 'custom-ip-ui', 'app');
+      try {
+        await page.goto(`${base}/admin/`);
+        await clickButton(page, 'Add repo');
+        await fill(page, 'Repo id', id);
+        await untick(page);
+        for (const shown of ['Git URL', 'Default branch']) {
+          assert.equal(await hasLabel(page, shown), true, `"${shown}" must stay visible while unticked`);
+        }
+        assert.equal(await hasLabel(page, 'SSH key path'), false, 'no ssh field before an ssh URL is typed');
+        assert.equal((await bodyText(page)).includes('Nothing is reset or cleaned'), false, 'the in-place warning must not be shown');
+        await waitText(page, 'Before every job this folder is reset');
+        await fill(page, 'Git URL', fx.originUrl);
+        await fill(page, PATH_LABEL, customDir);
+        await clickButton(page, 'Add repository');
+        const repo = await until(async () => {
+          const r = await api(base, 'GET', `/admin/api/repos/${id}`);
+          return r.status === 200 ? r.body : null;
+        }, { what: `repo ${id} to be created` });
+        assert.equal(repo.in_place, false, 'the form must not create an in-place project');
+        assert.equal(repo.source_path ?? null, null, 'no sourcePath may be stored');
+        assert.equal(repo.workspace_dir, customDir);
+        await page.goto(`${base}/admin/repos/${id}`);
+        await waitText(page, customDir);
+      } finally {
+        fx.cleanup();
       }
-      await waitText(page, 'Nothing is reset or cleaned');
-      await fill(page, PATH_LABEL, projects.clean);
-      await clickButton(page, 'Add repository');
-      const repo = await until(async () => {
-        const r = await api(base, 'GET', `/admin/api/repos/${id}`);
-        return r.status === 200 ? r.body : null;
-      }, { what: `repo ${id} to be created` });
-      assert.equal(repo.in_place, true);
-      assert.equal(repo.source_path, projects.clean);
-      assert.equal(repo.auth.kind, 'local', 'no URL auth kind expected for in-place');
-      assert.equal(repo.auth.token, null, 'no token must be stored for in-place');
-      await waitText(page, `In-place: ${projects.clean}`);
-      // AC5 on the repo page: branch, HEAD and dirty count instead of "cloned / not cloned".
-      await page.goto(`${base}/admin/repos/${id}`);
-      const info = await repoGitInfo(page);
-      assert.equal(info.path, projects.clean);
-      assert.equal(info.branch, 'main');
-      assert.match(info.head, /^[0-9a-f]{7,8}$/);
-      assert.match(info.dirty, /^\d+ uncommitted changes?$/);
     }));
 
   test('E2E-2 / AC3: a relative path shows "must be an absolute path" before submitting', { timeout: 60000 }, withShot('E2E-2', async () => {
@@ -377,33 +380,37 @@ describe('in-place dashboard in headless Chrome (existing-source-folder 007)', {
   test('AC3 (gap, not in the E2E scenarios): a server validation problem is shown on the path field',
     { timeout: 60000 }, withShot('AC3-gap-server-problem', async () => {
       const id = 'ip-outside';
-      await page.goto(`${base}/admin/`);
-      await clickButton(page, 'Add repo');
-      await fill(page, 'Repo id', id);
-      await untick(page);
-      // Absolute, so the client rule passes; outside EXISTING_SOURCE_ROOTS, so the server answers 400 with problems.
-      await fill(page, PATH_LABEL, '/etc');
-      await clickButton(page, 'Add repository');
-      const msg = await until(async () => {
-        const e = await fieldError(page, PATH_LABEL);
-        return e || null;
-      }, { what: 'server problem shown on the path field' });
-      assert.match(msg, /outside/i);
-      assert.equal((await api(base, 'GET', `/admin/api/repos/${id}`)).status, 404, 'no repo may be created');
+      const fx = createGitFixture();
+      try {
+        const wsRoot = (await api(base, 'GET', '/admin/api/summary')).body.workspace_root;
+        await page.goto(`${base}/admin/`);
+        await clickButton(page, 'Add repo');
+        await fill(page, 'Repo id', id);
+        await untick(page);
+        await fill(page, 'Git URL', fx.originUrl);
+        // Absolute, so the client rule passes; inside WORKSPACE_ROOT, so the server answers 400 with a workspacePath problem.
+        await fill(page, PATH_LABEL, path.join(wsRoot, id));
+        await clickButton(page, 'Add repository');
+        const msg = await until(async () => {
+          const e = await fieldError(page, PATH_LABEL);
+          return e || null;
+        }, { what: 'server problem shown on the path field' });
+        assert.match(msg, /^workspacePath .*WORKSPACE_ROOT/);
+        assert.equal((await api(base, 'GET', `/admin/api/repos/${id}`)).status, 404, 'no repo may be created');
+      } finally {
+        fx.cleanup();
+      }
     }));
 
-  test('E2E-3 / AC1: on a server without roots the checkbox is disabled and its tooltip explains how to enable it',
+  test('E2E-3 / AC1: on a server without roots the checkbox is ticked and enabled, with no tooltip, and the clone fields are offered',
     { timeout: 60000 }, withShot('E2E-3', async () => {
       await page.goto(`${noRootBase}/admin/`);
       await clickButton(page, 'Add repo');
       await until(() => hasLabel(page, 'Repo id'), { what: 'create form' });
-      await until(async () => (await checkboxState(page, IN_PLACE_LABEL))?.disabled === true, { what: 'checkbox disabled' });
-      const state = await checkboxState(page, IN_PLACE_LABEL);
-      assert.equal(state.checked, true, 'the checkbox is ticked (default workspace) and disabled');
-      await until(async () => {
-        await hoverCheckbox(page, IN_PLACE_LABEL);
-        return (await bodyText(page)).includes(IN_PLACE_TOOLTIP);
-      }, { what: `tooltip "${IN_PLACE_TOOLTIP}"` });
+      await until(async () => (await checkboxState(page, IN_PLACE_LABEL))?.checked === true, { what: 'checkbox ticked' });
+      assert.equal((await checkboxState(page, IN_PLACE_LABEL)).disabled, false, 'the checkbox must be enabled without roots');
+      await hoverCheckbox(page, IN_PLACE_LABEL);
+      assert.equal((await bodyText(page)).includes(IN_PLACE_TOOLTIP), false, 'the no-roots tooltip must not be shown');
     }));
 
   test('E2E-4 / AC5, AC6: in-place project shows branch, HEAD and dirty count; a timed-out job that left edits shows the warning',
@@ -527,28 +534,34 @@ describe('in-place dashboard in headless Chrome (existing-source-folder 007)', {
       }
     }));
 
-  test('default-workspace E2E-2 / AC3, AC4: unticking hides the clone fields and the project saves in place', { timeout: 120000 },
-    withShot('default-workspace-E2E-2', async () => {
-      const id = 'dw-inplace';
-      const folder = makeProject('proj-dw-inplace');
-      await page.goto(`${base}/admin/`);
-      await clickButton(page, 'Add repo');
-      await fill(page, 'Repo id', id);
-      await untick(page);
-      for (const hidden of ['Git URL', 'Default branch', 'SSH key path', 'Access token']) {
-        assert.equal(await hasLabel(page, hidden), false, `"${hidden}" must be hidden while unticked`);
+  test('default-workspace E2E-2 / AC3, AC4: unticking keeps the clone fields (no in-place form) and the project saves as a clone in the custom folder',
+    { timeout: 120000 }, withShot('default-workspace-E2E-2', async () => {
+      const id = 'dw-custom';
+      const fx = createGitFixture();
+      const folder = path.join(tmp, 'custom-dw', 'folder');
+      try {
+        await page.goto(`${base}/admin/`);
+        await clickButton(page, 'Add repo');
+        await fill(page, 'Repo id', id);
+        await untick(page);
+        for (const shown of ['Git URL', 'Default branch']) {
+          assert.equal(await hasLabel(page, shown), true, `"${shown}" must be shown while unticked`);
+        }
+        assert.equal((await bodyText(page)).includes('Nothing is reset or cleaned'), false, 'the in-place warning must not be shown');
+        await fill(page, 'Git URL', fx.originUrl);
+        await fill(page, PATH_LABEL, folder);
+        await clickButton(page, 'Add repository');
+        const repo = await until(async () => {
+          const r = await api(base, 'GET', `/admin/api/repos/${id}`);
+          return r.status === 200 ? r.body : null;
+        }, { what: `repo ${id} to be created` });
+        assert.equal(repo.in_place, false);
+        assert.equal(repo.workspace_dir, folder);
+        await page.goto(`${base}/admin/repos/${id}`);
+        await waitText(page, folder);
+      } finally {
+        fx.cleanup();
       }
-      await waitText(page, 'Nothing is reset or cleaned');
-      await fill(page, PATH_LABEL, folder);
-      await clickButton(page, 'Add repository');
-      const repo = await until(async () => {
-        const r = await api(base, 'GET', `/admin/api/repos/${id}`);
-        return r.status === 200 ? r.body : null;
-      }, { what: `repo ${id} to be created` });
-      assert.equal(repo.in_place, true);
-      assert.equal(repo.source_path, folder);
-      await page.goto(`${base}/admin/repos/${id}`);
-      await waitText(page, `In-place: ${folder}`);
     }));
 
   test('default-workspace E2E-3 / AC3: re-ticking restores the disabled default path and the clone fields and drops the typed path',
@@ -559,6 +572,7 @@ describe('in-place dashboard in headless Chrome (existing-source-folder 007)', {
       await clickButton(page, 'Add repo');
       await fill(page, 'Repo id', id);
       await untick(page);
+      assert.equal(await hasLabel(page, 'Git URL'), true, 'clone fields are shown while unticked');
       await fill(page, PATH_LABEL, '/srv/typed-but-not-saved');
       await clickCheckbox(page, IN_PLACE_LABEL);
       await until(async () => (await checkboxState(page, IN_PLACE_LABEL))?.checked === true, { what: 'checkbox ticked again' });
@@ -570,29 +584,36 @@ describe('in-place dashboard in headless Chrome (existing-source-folder 007)', {
       assert.equal((await api(base, 'GET', `/admin/api/repos/${id}`)).status, 404, 'nothing may be saved');
     }));
 
-  test('default-workspace E2E-4 / AC4: a relative path shows the client error, then a path outside the roots shows the server problem; no repo is added',
+  test('default-workspace E2E-4 / AC4: a relative path shows the client error, then a path inside WORKSPACE_ROOT shows the server problem; no repo is added',
     { timeout: 60000 }, withShot('default-workspace-E2E-4', async () => {
       const id = 'dw-bad';
-      await page.goto(`${base}/admin/`);
-      await clickButton(page, 'Add repo');
-      await fill(page, 'Repo id', id);
-      await untick(page);
-      await fill(page, PATH_LABEL, 'projects/relative');
-      await waitText(page, 'The path must be an absolute path (start with /)');
-      assert.equal(await fieldError(page, PATH_LABEL), 'The path must be an absolute path (start with /)');
-      await fill(page, PATH_LABEL, '/etc');
-      // The client rule now passes, so the old "absolute path" error must clear before the server answer is checked.
-      await until(async () => (await fieldError(page, PATH_LABEL)) === '', { what: 'client error cleared' });
-      await clickButton(page, 'Add repository');
-      const msg = await until(async () => {
-        const e = await fieldError(page, PATH_LABEL);
-        return /outside/i.test(e) ? e : null;
-      }, { what: 'server problem on the path field' });
-      assert.match(msg, /outside/i);
-      assert.equal((await api(base, 'GET', `/admin/api/repos/${id}`)).status, 404, 'no repo may be created');
+      const fx = createGitFixture();
+      try {
+        const wsRoot = (await api(base, 'GET', '/admin/api/summary')).body.workspace_root;
+        await page.goto(`${base}/admin/`);
+        await clickButton(page, 'Add repo');
+        await fill(page, 'Repo id', id);
+        await untick(page);
+        await fill(page, 'Git URL', fx.originUrl);
+        await fill(page, PATH_LABEL, 'projects/relative');
+        await waitText(page, 'The path must be an absolute path (start with /)');
+        assert.equal(await fieldError(page, PATH_LABEL), 'The path must be an absolute path (start with /)');
+        await fill(page, PATH_LABEL, path.join(wsRoot, 'dw-bad'));
+        // The client rule now passes, so the old "absolute path" error must clear before the server answer is checked.
+        await until(async () => (await fieldError(page, PATH_LABEL)) === '', { what: 'client error cleared' });
+        await clickButton(page, 'Add repository');
+        const msg = await until(async () => {
+          const e = await fieldError(page, PATH_LABEL);
+          return /WORKSPACE_ROOT/.test(e) ? e : null;
+        }, { what: 'server problem on the path field' });
+        assert.match(msg, /^workspacePath /);
+        assert.equal((await api(base, 'GET', `/admin/api/repos/${id}`)).status, 404, 'no repo may be created');
+      } finally {
+        fx.cleanup();
+      }
     }));
 
-  test('default-workspace E2E-5 / AC5: without EXISTING_SOURCE_ROOTS the checkbox is ticked and disabled with its tooltip, and a clone repo can still be added',
+  test('default-workspace E2E-5 / AC5: without EXISTING_SOURCE_ROOTS the checkbox is ticked and enabled with no tooltip, and a clone repo can be added',
     { timeout: 120000 }, withShot('default-workspace-E2E-5', async () => {
       const id = 'dw-noroot';
       const fx = createGitFixture();
@@ -601,12 +622,10 @@ describe('in-place dashboard in headless Chrome (existing-source-folder 007)', {
         await clickButton(page, 'Add repo');
         await until(async () => {
           const st = await checkboxState(page, IN_PLACE_LABEL);
-          return st?.checked === true && st.disabled === true;
-        }, { what: 'checkbox ticked and disabled' });
-        await until(async () => {
-          await hoverCheckbox(page, IN_PLACE_LABEL);
-          return (await bodyText(page)).includes(IN_PLACE_TOOLTIP);
-        }, { what: `tooltip "${IN_PLACE_TOOLTIP}"` });
+          return st?.checked === true && st.disabled === false;
+        }, { what: 'checkbox ticked and enabled' });
+        await hoverCheckbox(page, IN_PLACE_LABEL);
+        assert.equal((await bodyText(page)).includes(IN_PLACE_TOOLTIP), false, 'the no-roots tooltip must not be shown');
         await fill(page, 'Repo id', id);
         await fill(page, 'Git URL', fx.originUrl);
         await clickButton(page, 'Add repository');
