@@ -1,6 +1,6 @@
 // Client-side mirror of src/lib/validate.js (validateRepoUrl, isValidRepoId), the project metadata rules of
 // src/lib/repoValidate.js and the token rule in src/repoRegistry.js update(). Hints only: the server re-validates everything.
-import type { ProjectMeta, ProjectType, RepoKind, RepoPatch, RepoStatus } from '../api/types';
+import type { ProjectMeta, ProjectType, RepoCreate, RepoKind, RepoPatch, RepoStatus } from '../api/types';
 
 export const REPO_ID_RE = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 export const RESERVED_REPO_IDS = ['admin', 'health', 'repos', 'run-agent'];
@@ -18,13 +18,16 @@ export function urlKind(url: string): RepoKind | null {
   return null;
 }
 
-/** Absolute POSIX path (client-side hint; the server checks it against EXISTING_SOURCE_ROOTS). */
+/** Absolute POSIX path (client-side hint; the server applies the path rules). */
 export const isAbsPath = (p: string) => /^\/[^\x00-\x1f\x7f]*$/.test(p);
 
 /** Where the server clones a repo (`<WORKSPACE_ROOT>/<id>`), for display only. */
 export function defaultWorkspacePath(root: string | null | undefined, id: string): string {
   return `${(root ?? 'WORKSPACE_ROOT').replace(/\/$/, '')}/${id.trim() || '<id>'}`;
 }
+
+/** Placeholder of the custom folder box. */
+export const customPathPlaceholder = (id: string) => `/srv/projects/${id.trim() || 'my-repo'}`;
 
 /** https origin a stored token is bound to (src/secrets.js originOf), or null. */
 export function httpsOrigin(url: string): string | null {
@@ -113,4 +116,26 @@ export function inPlacePatch(
   const next = (values.sourcePath ?? '').trim();
   if (next !== (repo.source_path ?? '')) patch.sourcePath = next;
   return patch;
+}
+
+export interface CreateValues extends MetaValues {
+  id?: string; url?: string; defaultBranch?: string; sshKeyPath?: string; token?: string;
+  useDefaultWorkspace?: boolean; workspacePath?: string;
+}
+
+/** The POST body of the create form: always a clone; unticked "Use default workspace" adds the custom folder. */
+export function createBody(v: CreateValues): RepoCreate {
+  const url = (v.url ?? '').trim();
+  const kind = urlKind(url);
+  const body: RepoCreate = { id: (v.id ?? '').trim(), url, defaultBranch: (v.defaultBranch ?? '').trim() || 'main', ...metaChanges(v) };
+  if (v.useDefaultWorkspace === false) body.workspacePath = (v.workspacePath ?? '').trim();
+  if (kind === 'ssh') body.sshKeyPath = (v.sshKeyPath ?? '').trim();
+  if (kind === 'https') body.token = v.token;
+  return body;
+}
+
+/** Server problems of a rejected create: those about the custom folder go on its box, the rest in the general alert. */
+export function splitProblems(problems: string[]): { path: string[]; other: string[] } {
+  const isPath = (p: string) => p.startsWith('workspacePath ');
+  return { path: problems.filter(isPath), other: problems.filter((p) => !isPath(p)) };
 }

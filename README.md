@@ -66,10 +66,16 @@ and enter:
 - the git URL and default branch
 - for https, an access token; for ssh, the path of a key under `SSH_KEYS_DIR`
 
-**Use default workspace** is ticked by default: the repo is cloned to `WORKSPACE_ROOT/<id>`. To work in a folder that
-already exists on the server, set `EXISTING_SOURCE_ROOTS` first (see [Repos](#repos-stored-in-sqlite)), untick it and
-enter a folder under `EXISTING_SOURCE_ROOTS` (no git URL, branch or token needed). Claude then edits those files
-directly.
+**Use default workspace** is ticked by default: the repo is cloned to `WORKSPACE_ROOT/<id>`. Untick it to use a
+**custom folder** instead: enter any absolute path on the server (the git URL, branch and token or ssh key stay as
+above). An existing clone of the repo is reused; a missing or empty folder is cloned into.
+
+> **Warning:** before every job a custom folder is reset to the latest pushed commit of the branch. Unpushed local
+> commits on that branch, uncommitted changes and untracked files (including ignored files such as `.env`, except
+> `node_modules`) are lost. Each job also checks out the job's branch, so the folder does not stay on the branch you
+> had checked out. Deleting the repo leaves the folder on disk.
+
+See [Custom folders](#custom-folders) for the path rules, Docker and the checks on an existing clone.
 
 ### 6. Run a prompt
 
@@ -156,10 +162,11 @@ ignores them. Any other variable holding a stored repo token gets a warning and 
 - Each repo is cloned to `WORKSPACE_ROOT/<id>` (default `./workspaces/<id>`) by its first job. A `workspaceRoot` in
   `repos.json` is ignored (with a warning if it differs; set `WORKSPACE_ROOT` to that path to keep existing clones).
   If a workspace turns out to be a clone of a different repo, its jobs fail with a "delete it so it is re-cloned"
-  error. In the dashboard this is the **Use default workspace** option; unticking it lets the admin enter a folder under
-  `EXISTING_SOURCE_ROOTS` instead (an in-place project).
-- `EXISTING_SOURCE_ROOTS` (optional, comma-separated absolute dirs, e.g. `/srv/projects`): enables in-place projects
-  under these folders. Each entry must exist and be a directory. It must not be, contain or sit inside the service
+  error. In the dashboard this is the **Use default workspace** option (ticked); unticking it sets a
+  [custom folder](#custom-folders) (`workspacePath` in the admin API).
+- `EXISTING_SOURCE_ROOTS` (optional, comma-separated absolute dirs, e.g. `/srv/projects`): needed only for legacy
+  **in-place projects** (no git URL; claude works directly on an existing folder). The dashboard no longer creates
+  them; existing ones keep working, and the admin API still accepts `sourcePath` under these folders. Each entry must exist and be a directory. It must not be, contain or sit inside the service
   dir, the working directory (which must not be `/`), the DB dir, the `JOBS_FILE` dir (when set), `WORKSPACE_ROOT`, `SSH_KEYS_DIR` (default included) or `$HOME`. Warning: claude edits these
   folders in place. In Docker the folder must also be mounted into the container.
   An in-place project's `sourcePath` is a path on the server (inside the container in Docker), and the folder must be
@@ -201,6 +208,34 @@ set `CLAUDE_AUTH_PROBE=false` to skip it.
 
 It then runs `claude --help` (10 s timeout) and stops with one `Claude flag check failed at ...` error naming every
 required flag that is not listed. Hidden flags such as `--max-turns` are not checked.
+
+#### Custom folders
+
+A repo can be cloned into a folder you choose instead of `WORKSPACE_ROOT/<id>`: untick **Use default workspace** in the
+**Add repo** form, or send `workspacePath` to the admin API. It works without `EXISTING_SOURCE_ROOTS`. Jobs then sync
+and run there exactly as in a default workspace.
+
+- **Path:** any absolute path on the server, except `/`, `$HOME` and its parents, `$HOME/.claude`, `$HOME/.ssh`,
+  `$HOME/.config`, `CLAUDE_CONFIG_DIR`, the service's own folders (service, working, DB, jobs file, `SSH_KEYS_DIR`,
+  `WORKSPACE_ROOT`) with any folder containing or inside them, and folders of other projects. It must be writable by the service user.
+- **Reset warning:** before every job the folder is reset to the latest pushed commit of the branch. Unpushed local
+  commits on that branch, uncommitted changes and untracked files (including ignored files such as `.env`, except
+  `node_modules`) are lost. Each job also checks out the job's branch, so the folder does not stay on the branch you
+  had checked out.
+- **Delete:** deleting the repo leaves the folder on disk.
+- **Existing clone:** a missing or empty folder is cloned into by the first job. An existing clone is reused only if
+  its `origin` is the repo URL. A clone made over another transport (ssh instead of https, or the reverse) is refused:
+  use the folder's origin URL as the repo URL (with the matching token or ssh key), or run
+  `git remote set-url origin <repo url>` in the folder. An `origin` with embedded credentials
+  (`https://user:token@host/…`) is also refused; remove them with `git remote set-url origin <url without credentials>`.
+- **Docker:** the path is a path inside the container. Bind-mount the folder read-write (see the commented example in
+  `docker-compose.yml`) and make it writable by uid 1000.
+- **"dubious ownership":** if git refuses the folder because another user owns it, run
+  `git config --global --add safe.directory <folder>` as the service user (Docker:
+  `docker compose run --rm cloud-agent git config --global --add safe.directory <folder>`).
+- **Missing folder at startup:** the service still starts and logs
+  `[startup] repo <id>: custom folder <path> does not exist; it will be cloned on the next job (in Docker, check the
+  bind mount)`.
 
 ### Claude CLI version
 
@@ -499,7 +534,7 @@ project folder (the server logs why). The full digest never includes file conten
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/admin/api/repos` | `{id,url,defaultBranch?,sshKeyPath?,token?,projectType?,description?,statusFile?}` → 201 + repo status (https needs `token`) |
+| POST | `/admin/api/repos` | `{id,url,defaultBranch?,sshKeyPath?,workspacePath?,token?,projectType?,description?,statusFile?}` → 201 + repo status (https needs `token`) |
 | PATCH | `/admin/api/repos/<id>` | `{url?,defaultBranch?,sshKeyPath?,workspacePath?,enabled?,token?,projectType?,description?,statusFile?}` → 200 (`workspacePath` only for custom-path repos) |
 | PUT | `/admin/api/repos/<id>/token` | `{token}` → 204, never echoed back |
 | DELETE | `/admin/api/repos/<id>` | 204, or 409 |

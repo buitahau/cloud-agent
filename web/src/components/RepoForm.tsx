@@ -2,15 +2,16 @@ import { Alert, App, Button, Checkbox, Form, Input, Modal, Select, Tooltip } fro
 import { useNavigate } from 'react-router';
 import { useCreateRepo, useSummary, useUpdateRepo } from '../api/queries';
 import { ApiError } from '../api/client';
-import type { RepoCreate, RepoKind, RepoPatch, RepoStatus } from '../api/types';
+import type { RepoKind, RepoPatch, RepoStatus } from '../api/types';
 import {
-  defaultWorkspacePath, descriptionProblem, hasCredentials, httpsOrigin, inPlacePatch, isAbsPath, MAX_DESCRIPTION_LENGTH, MAX_TOKEN_LENGTH, metaChanges, REPO_ID_RE,
-  RESERVED_REPO_IDS, statusFileProblem, TOKEN_BAD, tokenHint, tokenRequirement, tokenWillDrop, urlKind, type MetaValues,
+  createBody, customPathPlaceholder, defaultWorkspacePath, descriptionProblem, hasCredentials, httpsOrigin, inPlacePatch, isAbsPath, MAX_DESCRIPTION_LENGTH,
+  MAX_TOKEN_LENGTH, metaChanges, REPO_ID_RE, RESERVED_REPO_IDS, splitProblems, statusFileProblem, TOKEN_BAD, tokenHint, tokenRequirement, tokenWillDrop,
+  urlKind, type MetaValues,
 } from '../lib/repoRules';
 import { ApiErrorAlert } from './QueryError';
 
 const enc = encodeURIComponent;
-type Values = MetaValues & { id?: string; url: string; defaultBranch: string; sshKeyPath?: string; token?: string; useDefaultWorkspace?: boolean; sourcePath?: string };
+type Values = MetaValues & { id?: string; url: string; defaultBranch: string; sshKeyPath?: string; token?: string; useDefaultWorkspace?: boolean; sourcePath?: string; workspacePath?: string };
 
 const urlRules = [
   { required: true, whitespace: true, message: 'Enter the git URL' },
@@ -50,7 +51,6 @@ function UrlField({ kind }: { kind: RepoKind | null }) {
   );
 }
 
-export const IN_PLACE_TOOLTIP = 'Set EXISTING_SOURCE_ROOTS on the server to use another folder';
 const SOURCE_FIXED_TOOLTIP = "The source location can't be changed after the repo is added. Delete and add the repo again to switch.";
 const DEFAULT_WS_LABEL = 'Use default workspace';
 const PATH_LABEL = 'Source folder on the server';
@@ -72,22 +72,35 @@ const problemsOf = (e: unknown) => (e instanceof ApiError ? (e.problems.length ?
 const isPathError = (e: unknown) => e instanceof ApiError && e.status === 400 && e.problems.length > 0
   && !e.problems.some((p) => /^(projectType|description|statusFile) /.test(p));
 
-function SourcePathField({ roots, serverError, autoFocus }: { roots: string[]; serverError: string[]; autoFocus?: boolean }) {
+/** Server problems shown on a path field, overriding its client rules until the value changes. */
+const serverErrorProps = (problems: string[]) => (problems.length ? { validateStatus: 'error' as const, help: problems.join(' · ') } : {});
+
+/** Folder of a legacy in-place project (edit form only). */
+function SourcePathField({ roots, serverError }: { roots: string[]; serverError: string[] }) {
   return (
-    <Form.Item name="sourcePath" label={PATH_LABEL} rules={pathRules}
-      {...(serverError.length ? { validateStatus: 'error' as const, help: serverError.join(' · ') } : {})}
+    <Form.Item name="sourcePath" label={PATH_LABEL} rules={pathRules} {...serverErrorProps(serverError)}
       extra={`Allowed roots: ${roots.join(', ') || 'none'}`}>
-      <Input className="mono" autoComplete="off" spellCheck={false} autoFocus={autoFocus} placeholder={`${roots[0] ?? '/srv/projects'}/my-project`} />
+      <Input className="mono" autoComplete="off" spellCheck={false} placeholder={`${roots[0] ?? '/srv/projects'}/my-project`} />
+    </Form.Item>
+  );
+}
+
+/** Custom clone folder of a new repo; focused on mount, i.e. when the user unticks the checkbox. */
+function WorkspacePathField({ id, serverError }: { id: string; serverError: string[] }) {
+  return (
+    <Form.Item name="workspacePath" label={PATH_LABEL} rules={pathRules} {...serverErrorProps(serverError)}
+      extra="Absolute path on the server (inside the container in Docker). An existing clone of this repo is reused; a missing or empty folder is cloned into.">
+      <Input className="mono" autoComplete="off" spellCheck={false} autoFocus placeholder={customPathPlaceholder(id)} />
     </Form.Item>
   );
 }
 
 /**
- * "Use default workspace" and the source folder box. Ticked: a disabled preview of the clone folder, never submitted.
- * Unticked: the editable `sourcePath` field, focused when the checkbox can be changed (i.e. the user just unticked it).
+ * "Use default workspace" and the folder box. Ticked: a disabled preview of the clone folder, never submitted.
+ * Unticked: `customField`, the editable folder field.
  */
-function SourceLocation({ useDefault, readOnly, defaultPath, roots, serverError, disabledReason }: {
-  useDefault: boolean; readOnly: boolean; defaultPath: string; roots: string[]; serverError: string[]; disabledReason?: string;
+function SourceLocation({ useDefault, readOnly, defaultPath, customField, disabledReason }: {
+  useDefault: boolean; readOnly?: boolean; defaultPath: string; customField?: React.ReactNode; disabledReason?: string;
 }) {
   return (
     <>
@@ -105,8 +118,15 @@ function SourceLocation({ useDefault, readOnly, defaultPath, roots, serverError,
         <Form.Item label={PATH_LABEL} extra="The repo is cloned here; the folder is reset and cleaned before every job.">
           <Input className="mono" disabled value={defaultPath} aria-label={PATH_LABEL} />
         </Form.Item>
-      ) : <SourcePathField roots={roots} serverError={serverError} autoFocus={!readOnly} />}
+      ) : customField}
     </>
+  );
+}
+
+function CustomPathWarning() {
+  return (
+    <Alert type="warning" showIcon style={{ marginBottom: 16 }}
+      title={<>Before every job this folder is reset to the latest pushed commit of the branch: unpushed local commits on that branch, uncommitted changes and untracked files (including ignored files such as <span className="mono">.env</span>, except <span className="mono">node_modules</span>) are lost. Each job also checks out the job's branch, so the folder does not stay on the branch you had checked out. Deleting the repo leaves the folder on disk.</>} />
   );
 }
 
@@ -202,25 +222,18 @@ function CreateForm({ onDone }: { onDone: () => void }) {
   const { message } = App.useApp();
   const kind = urlKind((Form.useWatch('url', form) ?? '').trim());
   const summary = useSummary();
-  const roots = summary.data?.existing_source_roots ?? [];
   // undefined on the first render, before the field registers: the default is ticked.
-  const inPlace = Form.useWatch('useDefaultWorkspace', form) === false;
+  const custom = Form.useWatch('useDefaultWorkspace', form) === false;
   const id = Form.useWatch('id', form) ?? '';
-  // In-place validation problems (HTTP 400) go on the path field; other errors stay in the general alert.
-  const pathProblems = inPlace && isPathError(create.error);
+  // Folder problems (HTTP 400) go on the folder box; other problems and errors stay in the general alert.
+  const err = create.error;
+  const split = custom && err instanceof ApiError && err.status === 400 ? splitProblems(err.problems) : null;
+  const pathProblems = split?.path ?? [];
+  const otherError = !pathProblems.length ? err
+    : split?.other.length ? new ApiError(400, split.other.join('; '), split.other) : null;
 
   const submit = (v: Values) => {
-    if (v.useDefaultWorkspace === false) {
-      const body: RepoCreate = { id: (v.id ?? '').trim(), sourcePath: (v.sourcePath ?? '').trim(), ...metaChanges(v) };
-      create.mutate(body, { onSuccess: (r) => { form.resetFields(); message.success(`Added ${r.id}`); onDone(); nav(`/repos/${enc(r.id)}`); } });
-      return;
-    }
-    const url = v.url.trim();
-    const k = urlKind(url);
-    const body: RepoCreate = { id: (v.id ?? '').trim(), url, defaultBranch: v.defaultBranch.trim() || 'main', ...metaChanges(v) };
-    if (k === 'ssh') body.sshKeyPath = (v.sshKeyPath ?? '').trim();
-    if (k === 'https') body.token = v.token;
-    create.mutate(body, {
+    create.mutate(createBody(v), {
       onSuccess: (r) => {
         form.resetFields();
         message.success(`Added ${r.id}`);
@@ -234,7 +247,7 @@ function CreateForm({ onDone }: { onDone: () => void }) {
     <Form form={form} layout="vertical" autoComplete="off" preserve={false} requiredMark="optional"
       initialValues={{ useDefaultWorkspace: true, defaultBranch: 'main', projectType: 'dev' }} disabled={create.isPending}
       onValuesChange={() => { if (create.error) create.reset(); }} onFinish={submit}>
-      {!pathProblems && <ApiErrorAlert error={create.error} />}
+      <ApiErrorAlert error={otherError} />
       <Form.Item name="id" label="Repo id" rules={[
         { required: true, message: 'Enter an id' },
         { pattern: REPO_ID_RE, message: '1–40 characters: a–z, 0–9 and “-” (not at the start or end)' },
@@ -242,19 +255,17 @@ function CreateForm({ onDone }: { onDone: () => void }) {
       ]} extra="Used in API paths (POST /<id>/run-agent) and as the workspace folder name. Can’t be changed later.">
         <Input className="mono" autoComplete="off" spellCheck={false} placeholder="web" autoFocus />
       </Form.Item>
-      <SourceLocation useDefault={!inPlace} readOnly={!roots.length} roots={roots}
-        defaultPath={defaultWorkspacePath(summary.data?.workspace_root, id)}
-        serverError={pathProblems ? problemsOf(create.error) : []}
-        disabledReason={summary.data && !summary.isError && !roots.length ? IN_PLACE_TOOLTIP : undefined} />
-      {inPlace && <InPlaceWarning mode={summary.data?.claude_permission_mode} />}
-      {!inPlace && <UrlField kind={kind} />}
-      {!inPlace && <BranchField />}
-      {!inPlace && kind === 'ssh' && <SshKeyField />}
-      {!inPlace && kind === 'https' && (
+      <SourceLocation useDefault={!custom} defaultPath={defaultWorkspacePath(summary.data?.workspace_root, id)}
+        customField={<WorkspacePathField id={id} serverError={pathProblems} />} />
+      {custom && <CustomPathWarning />}
+      <UrlField kind={kind} />
+      <BranchField />
+      {kind === 'ssh' && <SshKeyField />}
+      {kind === 'https' && (
         <TokenField required label="Access token"
           extra="Stored encrypted on the server and never shown again; only the last 4 characters are kept as a hint." />
       )}
-      {!inPlace && kind === 'local' && <Alert type="info" showIcon style={{ marginBottom: 16 }} title="Clone from a local path is only accepted when the server runs with ALLOW_LOCAL_REPOS=true." />}
+      {kind === 'local' && <Alert type="info" showIcon style={{ marginBottom: 16 }} title="Clone from a local path is only accepted when the server runs with ALLOW_LOCAL_REPOS=true." />}
       <MetaFields />
       <FormActions pending={create.isPending} okText="Add repository" onCancel={onDone} />
     </Form>
@@ -282,8 +293,8 @@ function InPlaceEditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => 
       initialValues={{ useDefaultWorkspace: false, sourcePath: r.source_path ?? '', ...metaInitial(r) }}
       disabled={update.isPending} onValuesChange={() => { if (err) update.reset(); }} onFinish={submit}>
       {err && !pathProblems && <ApiErrorAlert error={err} />}
-      <SourceLocation useDefault={false} readOnly defaultPath={r.workspace_dir} roots={roots}
-        serverError={pathProblems ? problemsOf(err) : []} disabledReason={SOURCE_FIXED_TOOLTIP} />
+      <SourceLocation useDefault={false} readOnly defaultPath={r.workspace_dir} disabledReason={SOURCE_FIXED_TOOLTIP}
+        customField={<SourcePathField roots={roots} serverError={pathProblems ? problemsOf(err) : []} />} />
       <InPlaceWarning mode={summary.data?.claude_permission_mode} />
       <MetaFields />
       <FormActions pending={update.isPending} okText="Save changes" onCancel={onDone} />
@@ -333,7 +344,7 @@ function EditForm({ repo: r, onDone }: { repo: RepoStatus; onDone: () => void })
       initialValues={{ useDefaultWorkspace: true, url: r.url_display, defaultBranch: r.default_branch, sshKeyPath: r.auth.ssh_key_path ?? '', ...metaInitial(r) }}
       disabled={update.isPending} onValuesChange={() => { if (update.error) update.reset(); }} onFinish={submit}>
       <ApiErrorAlert error={update.error} />
-      <SourceLocation useDefault readOnly defaultPath={r.workspace_dir} roots={[]} serverError={[]} disabledReason={SOURCE_FIXED_TOOLTIP} />
+      <SourceLocation useDefault readOnly defaultPath={r.workspace_dir} disabledReason={SOURCE_FIXED_TOOLTIP} />
       <UrlField kind={kind} />
       {urlChanged && (
         <Alert type="warning" showIcon style={{ marginBottom: 16 }} title="Changing the URL"

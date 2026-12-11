@@ -23,9 +23,16 @@ services:
       # (dashboard, admin API or repos.json import) to /run/ssh-keys/<key>. Keys must live inside SSH_KEYS_DIR
       # (default /run/ssh-keys); a key path outside it is rejected.
       # - ./ssh:/run/ssh-keys:ro
-      # For in-place projects: bind-mount the folders read-write (owned by / writable for uid 1000), set
-      # EXISTING_SOURCE_ROOTS=/srv/projects in .env, and create the project with its container path as sourcePath.
-      # If git reports "dubious ownership", add the folder as safe.directory for the node user.
+      # For custom folders (untick "Use default workspace", or workspacePath in the admin API): bind-mount them
+      # read-write, writable by uid 1000, and enter the CONTAINER path (e.g. /srv/projects/web). Any absolute path
+      # works; no env var is needed. Every job resets the folder and checks out the job's branch (unpushed commits,
+      # uncommitted and untracked/ignored files except node_modules are lost); deleting the repo keeps it. If the
+      # folder is missing, startup only warns (check this mount) and the next job clones. An existing clone must have
+      # the repo URL as origin (ssh vs https counts as different: use the folder's origin as the repo URL, or run
+      # `git remote set-url origin <repo url>`); an origin with embedded credentials is refused.
+      # If git reports "dubious ownership", add the folder as safe.directory for the node user:
+      #   docker compose run --rm cloud-agent git config --global --add safe.directory /srv/projects/web
+      # Legacy in-place projects also need EXISTING_SOURCE_ROOTS=/srv/projects in .env.
       # - /srv/projects:/srv/projects
     stop_grace_period: 30s        # time for graceful shutdown (running claude jobs are killed and marked failed)
 
