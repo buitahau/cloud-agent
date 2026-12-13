@@ -1,6 +1,6 @@
 # Feature progress
 
-_Last updated: 2026-12-11_
+_Last updated: 2026-12-14_
 
 Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
@@ -9,14 +9,14 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | Feature | Status | Tasks done | Owner | Spec |
 |---|---|---|---|---|
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
-| agent-resume-needs-input | Done | 11 / 11 | | [spec](agent-resume-needs-input.md) |
+| agent-resume-needs-input | Todo | 11 / 11 | Reopened 2026-12-14: AC17–AC18 (repo-page Chat button, reply in project chat) delivered by orchestrator-chat 010 and 012 | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Done | 4 / 4 | | [spec](project-status-digest.md) |
-| orchestrator-chat | Done | 8 / 8 | | [spec](orchestrator-chat.md) |
+| orchestrator-chat | Todo | 8 / 13 | Reopened 2026-12-14: project chat (009–013) | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 | default-workspace-option | Done | 2 / 2 | | [spec](default-workspace-option.md) |
 | custom-workspace-path | Done | 7 / 7 | Signed off 2026-12-11; resume jobs now check the folder's `origin` (AC8) | [spec](custom-workspace-path.md) |
 
-Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). custom-workspace-path (Must; reverses the 2026-12-10 "unticked = in place" decision: unticked clones into or reuses any custom folder): MVP 001–007: 001 → 002 and 007 (parallel) → 003 and 004 (parallel, after 002) → 005 → 006; release to `main` only after 006 and 007. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
+Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). custom-workspace-path (Must; reverses the 2026-12-10 "unticked = in place" decision: unticked clones into or reuses any custom folder): MVP 001–007: 001 → 002 and 007 (parallel) → 003 and 004 (parallel, after 002) → 005 → 006; release to `main` only after 006 and 007. Project chat extension (2026-12-14, orchestrator-chat 009–013, also closes agent-resume-needs-input AC17–AC18): 009 first → 010 and 011 (parallel) → 012 → 013; 009–012 Must (MVP), 013 Should. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
 
 ## existing-source-folder
 
@@ -67,6 +67,11 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 006 | [Proactive chat notifications](../tasks/orchestrator-chat/006-proactive-notifications.md) | Done | `feat/chat-notifier` | Review approved (cycle 1); E2E 2/2 scenarios passed (3/3 tests incl. AC2 timeout gap, `test/e2e-chat-notifier.test.js`); unit 569/569. Depends on 004, agent-resume-needs-input 005/007 |
 | 007 | [LLM orchestrator lane for free-text chat](../tasks/orchestrator-chat/007-llm-orchestrator-lane.md) | Done | `feat/orchestrator-lane` | Developer items done (unit 589/589, ADR-0003); review approved (cycle 2, 0 🔴 / 0 🟡); E2E 2/2 scenarios passed (3/3 tests incl. AC4 FIFO gap, `test/e2e-orchestrator-lane.test.js`; 2 runs). Depends on 003, agent-resume-needs-input 001 |
 | 008 | [LLM action proposals with human confirmation](../tasks/orchestrator-chat/008-llm-action-proposals.md) | Done | `feat/orchestrator-actions` | Unit 600/600, review approve cycle 2 (0 🔴 / 0 🟡); E2E 2/2 scenarios passed (3/3 tests incl. AC6 gap, `test/e2e-orchestrator-actions.test.js`); task 007 carry-over: the E2E-1 subtest passed in all 10 recorded runs (one earlier run had an unexplained suite-wrapper `not ok`, see task 008) (`test/e2e-orchestrator-lane.test.js`, id `orch-lane-running`); final full re-run of this suite 3/3 passed (tester cycle 2). Depends on 005, 007 |
+| 009 | [Project conversations and project-scoped commands](../tasks/orchestrator-chat/009-project-conversations-and-scoped-commands.md) | Todo | | Must (MVP of the extension); depends on 005 |
+| 010 | [Repo page "Chat" button and project chat drawer](../tasks/orchestrator-chat/010-repo-page-chat-drawer.md) | Todo | | Must; depends on 009; frontend only; delivers agent-resume-needs-input AC17 |
+| 011 | [Job results and notifications in the project chat](../tasks/orchestrator-chat/011-job-results-in-project-chat.md) | Todo | | Must; depends on 009 (010 for the browser E2E) |
+| 012 | [Plain text in the project chat: answer the agent or start a new job](../tasks/orchestrator-chat/012-project-chat-reply-or-new-run.md) | Todo | | Must; depends on 009, 011; 010 for the browser E2E; delivers agent-resume-needs-input AC18 |
+| 013 | [`/ask`: the assistant scoped to one project](../tasks/orchestrator-chat/013-project-scoped-assistant.md) | Todo | | Should; depends on 012; 010 for the browser E2E |
 
 ## chat-channel-zalo
 
@@ -76,7 +81,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 002 | [Channel allow-lists, redaction and rate limiting](../tasks/chat-channel-zalo/002-channel-authorization-and-redaction.md) | Todo | | Depends on 001, orchestrator-chat 005/007 |
 | 003 | [Zalo adapter: inbound messages](../tasks/chat-channel-zalo/003-zalo-inbound.md) | Todo | | Depends on 001, 002 |
 | 004 | [Zalo adapter: outbound messages and notifications](../tasks/chat-channel-zalo/004-zalo-outbound.md) | Todo | | Depends on 003 |
-| 005 | [Dashboard: conversation selector for channel conversations](../tasks/chat-channel-zalo/005-dashboard-conversation-selector.md) | Todo | | Depends on 003, orchestrator-chat 002 |
+| 005 | [Dashboard: conversation selector for channel conversations](../tasks/chat-channel-zalo/005-dashboard-conversation-selector.md) | Todo | | Depends on 003, orchestrator-chat 002. Before starting: orchestrator-chat Q17. AC4 must allow `project:<id>` posts (only `zalo:*` is read-only), and the selector leaves out `project:*` conversations |
 
 ## default-workspace-option
 

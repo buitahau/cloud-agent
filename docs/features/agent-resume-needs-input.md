@@ -1,7 +1,7 @@
 # Agent needs-input detection and resume
 
 - **Slug:** `agent-resume-needs-input`
-- **Status:** Done
+- **Status:** Todo
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/agent-resume-needs-input/`)
 - **Tasks:** [docs/tasks/agent-resume-needs-input/](../tasks/agent-resume-needs-input/)
 - **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [needs-input-resume-flow diagram](../diagram/needs-input-resume-flow.md); [claude-cli-contract](../architecture/claude-cli-contract.md) (verified CLI behaviour, task 001); [ARCHITECTURE.md](../architecture/ARCHITECTURE.md); [ADR-0002](../adr/0002-resume-jobs-skip-git-sync.md) "Resume jobs skip git sync and reuse service-created sessions only"
@@ -11,6 +11,8 @@ Today a `claude -p` job can only end `succeeded`, `failed` or `timeout`; it cann
 
 **Priority:** Must (MVP). Task 001 (CLI spike) comes first and can run in parallel with existing-source-folder.
 
+**Extension 2026-12-14 (project chat):** a "Chat" button next to the repo page "Run" button opens that project's chat, where a plain-text reply answers the project's open request through the same resume path (AC8). Both parts are built in [orchestrator-chat](orchestrator-chat.md) tasks [010](../tasks/orchestrator-chat/010-repo-page-chat-drawer.md) and [012](../tasks/orchestrator-chat/012-project-chat-reply-or-new-run.md); this feature adds no task of its own. Priority: Must.
+
 ## User stories
 - As an admin, I want a job that cannot continue without my decision to stop and show me its question (and options), so that the agent does not guess irreversible choices.
 - As an admin, I want to answer that question and have the same agent session continue in the same folder, so that no context or uncommitted work is lost.
@@ -18,6 +20,7 @@ Today a `claude -p` job can only end `succeeded`, `failed` or `timeout`; it cann
 - As an API or CI caller, I want an ordinary job failure (for example a bad token or a crashed run) not to block my next run, so that only real questions stop the project.
 - As an admin, I want a "fresh run with context" fallback when resume is impossible, so that I can still move on.
 - As an admin, I want to start a run from the dashboard, so that I do not need the API key for ad-hoc prompts.
+- As an admin, I want to answer a project's open question by replying in that project's chat, opened from a button next to Run, so that I can answer where I read the agent's result.
 - As an operator of the service, I want the Claude CLI version pinned and its flags checked at startup, so that a silent CLI update cannot break resume or stuck detection.
 
 ## Requirements
@@ -47,6 +50,7 @@ Today a `claude -p` job can only end `succeeded`, `failed` or `timeout`; it cann
 - **Registry guard:** registry `update()` (remote or path change) and `remove()` return 409 while the project has any open request (blocking or advisory), until it is answered or abandoned.
 - **Fresh run with context:** a new, non-resume run whose prompt is the original prompt (clipped) + the question (the reason if there is none) + the answer, at most 16 kB; marks the request answered and sets `fresh_run_of` on the job. It is refused while the project is disabled or deleted, or another request blocks it. It is also accepted for an answered request whose answer job failed before claude reported a session (this includes a run cut off by a service restart after claude had started, whose uncommitted edits in a clone project the new sync discards). Offered when the cwd changed, resume is not possible, or the request reason is `timeout` (resume after kill is "experimental" until spike item 4 passes; it passed, and whether to keep the label is the user's call, see Q2 and [impact on later tasks](../architecture/claude-cli-contract.md#impact-on-later-tasks)).
 - **Admin run:** `POST /admin/api/repos/:id/run {prompt, force?}` → 202 `{job_id}`; actor = admin user. Public API jobs get actor `api`.
+- **Project chat entry** (extension): the repo page shows a "Chat" button right after "Run" that opens the project's chat ([orchestrator-chat](orchestrator-chat.md) task 010). A plain-text reply there to an open request calls `answerRequest` with the admin as actor, exactly like the job-page reply (resume, same session, no git sync; deploy projects get a chat confirmation card per orchestrator-chat Q9) (orchestrator-chat task 012).
 - **Audit actions:** `job.create`, `job.resume`, `request.abandon`, each with actor.
 - **Startup warning** when `JOBS_FILE` is unset: "job history and paused job context are lost on restart; input requests still survive".
 
@@ -75,6 +79,8 @@ Today a `claude -p` job can only end `succeeded`, `failed` or `timeout`; it cann
 - [x] AC14: `POST /admin/api/repos/:id/run` queues a job (202 `{job_id}`), requires Basic auth and `X-Admin-Request: 1`, and is audited `job.create` with the admin actor; API jobs record actor `api`. (Evidence: `server.test.js` "admin run: 202 {job_id}", "admin run: auth, CSRF…", "every job creation is audited job.create")
 - [x] AC15: The job page shows the attention reason, question, option buttons, a reply box, Abandon, "Fresh run with context", and links between a job and its resume chain; timed-out requests show "Resume (experimental)". (Evidence: `AttentionPanel.tsx`, `JobPage.tsx`; `attention.test.js`, `server.test.js` "admin jobs: input_request, resumed_by…", `npm run test:web`; rendering: task 010 browser run 5/5 (not re-run here))
 - [x] AC16: Given job B is queued for a project and job A of the same project then ends with a request #N, when the worker picks up B while #N is still open and blocking, or after #N was answered with a resume or fresh-run job R enqueued after B and not yet terminal, then no git command runs, claude is not started, and B ends `failed` with "project waits for an answer to #N"; R still runs afterwards on the untouched workspace. (Evidence: `worker.refusal`; `worker.test.js` "guard (a)…", "guard (b)…", "fresh run: … a job queued ahead of it is")
+- [ ] AC17: Given the repo page of a project, then a "Chat" button sits directly after "Run" (enabled for disabled projects too, red dot while a request is open) and opens that project's chat drawer. (orchestrator-chat task 010)
+- [ ] AC18: Given an open request #N of a `dev` project, when the admin sends plain text in that project's chat, then #N becomes `answered` with `answered_by` = admin and a resume job of the same `session_id` is queued without git sync (as AC8); a reply that races with another answer (the request is no longer open when it is processed) gives "already answered or abandoned" and starts no new run; on a `deploy` project an `answer` card appears first. (orchestrator-chat task 012)
 
 ## E2E scenarios
 - **E2E-1** (AC3, AC4, AC6, AC8): As an admin, I want to run a prompt that makes the agent end with `NEEDS_INPUT:` and options, then click an option on the job page, so that a resume job runs whose `claude.session_id` equals the original job's `session_id`, whose result matches `E2E_RESUME_EXPECT` (option 2 = "blue"), and the request shows as answered.
@@ -86,6 +92,8 @@ Today a `claude -p` job can only end `succeeded`, `failed` or `timeout`; it cann
 - **E2E-7** (AC7): As an admin, I want to restart the service while a request is open, so that the request is still listed and can be answered.
 - **E2E-8** (AC5, AC10): As an API caller, I want to post a run with a branch that does not exist (it fails at git sync, before claude starts) and then post a normal run, so that the second run is accepted with 202 and no input request was created for the failure.
 - **E2E-9** (AC16): As an API caller, I want to queue a second job right behind a job that ends with `NEEDS_INPUT`, so that the second job ends `failed` with "project waits for an answer to #N" and the workspace is untouched.
+- **E2E-10** (AC17): As an admin, I want to open a project's repo page, so that I see a "Chat" button next to "Run" that opens the project's chat drawer.
+- **E2E-11** (AC18): As an admin, I want to reply in plain text in the project chat to a "#N needs your answer" card, so that a resume job whose `claude.session_id` equals the asking job's `session_id` runs and #N shows as answered.
 
 E2E setup: the needs-input prompt is `E2E_NEEDS_INPUT_PROMPT`; resume results are checked with `E2E_RESUME_EXPECT` and the session id equality, never by wording. Timeout scenarios (E2E-5) use a second service instance with `JOB_TIMEOUT_SECONDS=$E2E_TIMEOUT_SECONDS` and `E2E_TIMEOUT_PROMPT`. AC16 branch (b), answered but the answer job still pending, is verified by unit tests in task 006 only; it cannot be triggered deterministically against the real CLI. Job-page and Run-modal flows are driven by the tester agent's browser tool ([existing-source-folder](existing-source-folder.md) Q7). The repo-page Run modal (E2E-4) is task 011; the run endpoint and guards are task 006. Knobs: [E2E harness and knobs](../architecture/in-place-projects-and-orchestrator.md#e2e-harness-and-knobs).
 
@@ -96,11 +104,11 @@ E2E setup: the needs-input prompt is `E2E_NEEDS_INPUT_PROMPT`; resume results ar
 - Moving jobs into SQLite; one git worktree per paused request.
 - Per-project permission mode and `--permission-prompts none`.
 - Reminders, mute and coalescing of notifications (chat feature backlog).
-- Chat UI (see [orchestrator-chat](orchestrator-chat.md)); this feature exposes the API and the job-page UI only.
+- Chat UI (see [orchestrator-chat](orchestrator-chat.md)); this feature exposes the API, the job-page UI and the repo-page entry points (Run, and the Chat button built in orchestrator-chat task 010).
 - A public `GET /:repo/requests` route for API callers (optional in the design; deferred: API callers see `attention` and `request_id` on the job JSON).
 
 ## UI / UX notes
-- `RepoPage.tsx`: "Run" button opening a modal with a prompt textarea (≤ 8 kB) and, when a request is open, a warning plus a "Force (abandon #12)" checkbox.
+- `RepoPage.tsx`: "Run" button opening a modal with a prompt textarea (≤ 8 kB) and, when a request is open, a warning plus a "Force (abandon #12)" checkbox. Extension: a "Chat" button right after "Run" opens the project chat drawer (orchestrator-chat task 010).
 - `JobPage.tsx`: attention panel (reason tag, question as plain text, option buttons, free-text reply, Abandon, "Fresh run with context"; "Resume (experimental)" label for `timeout`); "Resumed from" / "Resumed by" links.
 - `StatusTag.tsx` / job lists: a "needs input" tag next to the status when `attention` is set and the request is open.
 - Flow and request states: [needs-input-resume-flow](../diagram/needs-input-resume-flow.md).
@@ -141,11 +149,13 @@ E2E setup: the needs-input prompt is `E2E_NEEDS_INPUT_PROMPT`; resume results ar
 - Q9: Should `failed` and `timeout` requests block new runs with a 409? **Recommended default:** no; only `asked` and `max_turns` requests block. `failed`/`timeout` requests are advisory: listed, notified and resumable, auto-abandoned (actor `system`) when the next new run actually starts. Assumption: advisory.
 - Q10: What happens to a non-resume job that was queued before a blocking request opened, or before a request was answered (so it sits ahead of the resume job in the FIFO): fail it or hold it until the resume job finishes? **Recommended default:** fail it at dequeue with "project waits for an answer to #N" (simple, visible, no hidden queue state; the caller can resubmit). Assumption: fail.
 - Q11: Do answers given on the dashboard job page to a `deploy` project's request need an extra confirmation or a deploy approver? **Recommended default:** no extra card on the job page: the admin is authenticated and task 010 already shows the exact project and text before sending. In chat, answers on deploy projects go through a confirm card, and on external channels they need a deploy approver ([orchestrator-chat](orchestrator-chat.md), [chat-channel-zalo](chat-channel-zalo.md)). Assumption: as stated.
+- Q12: Does a plain-text reply in the project chat answer advisory (`failed`/`timeout`) requests too, or only blocking ones? **Recommended default:** any open request (resume is offered for both today); for a fresh start the admin uses `/run <prompt>` or the Run modal, which auto-abandon an advisory request. Assumption: any open request (orchestrator-chat task 012).
 
 ## Completion checklist
 - [x] [developer] All tasks in [docs/tasks/agent-resume-needs-input/](../tasks/agent-resume-needs-input/) are `Done` — 11/11 tasks Done in progress.md · 2026-12-08
-- [x] [developer] Every acceptance criterion (AC1–AC16) is met and ticked — code checked per AC; 448/448 `npm test`, `npm run test:web` passed · 2026-12-08
-- [x] [tester] All E2E scenarios (E2E-1 to E2E-9) pass against the real service and claude CLI — 9/9 scenarios passed (attention panel 6/6, Run modal 1/1, API 7/7) · `E2E=1 node --test test/e2e-attention-reply.test.js` · `E2E=1 node --test test/e2e-repo-run-modal.test.js --test-name-pattern="E2E-1 / AC1, AC2, AC4"` · `E2E=1 node --test test/e2e.test.js --test-name-pattern="..."` (filtered to the mapped tests; not `npm run test:e2e`) · 2026-12-08
-- [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` — Q1–Q11 each record an `Assumption:` · 2026-12-08
+- [ ] [developer] Every acceptance criterion (AC1–AC18) is met and ticked
+- [ ] [tester] All E2E scenarios (E2E-1 to E2E-11) pass against the real service and claude CLI
+- [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` (Q1–Q12)
 - [x] [developer] `docs/architecture/claude-cli-contract.md` and the ADR exist and are linked above — both files exist and are listed under "Related ADRs / architecture" · 2026-12-08
-- [x] [developer] `progress.md`, README, Dockerfile and `docs/architecture/ARCHITECTURE.md` are up to date — README and ARCHITECTURE.md updated; Dockerfile (pin 2.1.336, copies `src/` and `web/dist`) and `progress.md` (11/11) needed no change · 2026-12-08
+- [ ] [developer] `progress.md`, README (including the repo-page Chat button and replying in the project chat), Dockerfile and `docs/architecture/ARCHITECTURE.md` are up to date
+- [ ] [developer] [orchestrator-chat](orchestrator-chat.md) tasks 010 and 012, which deliver AC17–AC18, are `Done`
