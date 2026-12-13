@@ -73,7 +73,7 @@ test('T6: branch that exists only on origin (created after clone) can be synced'
   } finally { fx.cleanup(); }
 });
 
-test('T12: untracked files, ignored files, modified tracked files are removed; node_modules/ is kept', async () => {
+test('T12: untracked files, ignored files, modified tracked files are removed; node_modules/ and env files are kept', async () => {
   const { fx, gs } = setup();
   try {
     fx.commit('main', '.gitignore', 'ignored.log\n');
@@ -87,9 +87,16 @@ test('T12: untracked files, ignored files, modified tracked files are removed; n
     fs.mkdirSync(path.join(ws, 'node_modules'));
     fs.writeFileSync(path.join(ws, 'node_modules', 'keep.txt'), 'keep');
     git(['add', 'junk.txt'], ws); // staged changes are dropped too
+    const envFiles = ['.env', '.env.test', 'junkdir/.env'];
+    for (const f of envFiles) fs.writeFileSync(path.join(ws, f), 'KEY=1');
+    fs.writeFileSync(path.join(ws, '.envrc'), 'x');
     await gs.sync('main');
+    for (const f of envFiles) assert.equal(read(fx, f), 'KEY=1', f);
+    assert.equal(fs.existsSync(path.join(ws, '.envrc')), false);
+    for (const f of envFiles) fs.rmSync(path.join(ws, f));
+    fs.rmdirSync(path.join(ws, 'junkdir'));
     assert.equal(fs.existsSync(path.join(ws, 'junk.txt')), false);
-    assert.equal(fs.existsSync(path.join(ws, 'junkdir')), false);
+    assert.equal(fs.existsSync(path.join(ws, 'junkdir', 'a.txt')), false);
     assert.equal(fs.existsSync(path.join(ws, 'ignored.log')), false);
     assert.equal(read(fx, 'README.md'), 'main\n');
     assert.equal(read(fx, 'node_modules/keep.txt'), 'keep');
@@ -154,7 +161,7 @@ test('log callback receives "[git] $ git ..." lines', async () => {
       '[git] $ git fetch --upload-pack=git-upload-pack --prune origin +refs/heads/main:refs/remotes/origin/main',
       '[git] $ git checkout -f -B main origin/main',
       '[git] $ git reset --hard origin/main',
-      '[git] $ git clean -fdx -e node_modules',
+      '[git] $ git clean -fdx -e node_modules -e .env -e .env.*',
       '[git] $ git rev-parse --short HEAD',
     ]);
     assert.ok(lines.some((l) => l.startsWith('[git] ') && !l.startsWith('[git] $ ')), 'git output lines logged');

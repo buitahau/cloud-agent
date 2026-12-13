@@ -169,7 +169,7 @@ cd "$WORKSPACE_DIR"
 git fetch origin "$BRANCH"
 git checkout -f "$BRANCH"
 git reset --hard "origin/$BRANCH"
-git clean -fdx -e node_modules     # drop leftovers from the previous run
+git clean -fdx -e node_modules -e .env -e '.env.*'  # drop leftovers, keep deps and env files
 git rev-parse --short HEAD         # record commit
 
 # 2. Run Claude headless inside the repo

@@ -26,7 +26,7 @@ flowchart TD
   O -- no --> F2[Job failed: clone of a different repo; use that URL or git remote set-url origin]
   O -- yes --> R{Resume job?}
   R -- yes --> CL[claude --resume in the folder, no sync]
-  R -- no --> SY[fetch, checkout -f -B, reset --hard, clean -fdx -e node_modules, rev-parse]
+  R -- no --> SY[fetch, checkout -f -B, reset --hard, clean -fdx except node_modules and .env files, rev-parse]
   D -- no, non-empty --> F3
   D -- no, missing or empty --> RE{Resume job?}
   RE -- yes --> F7[Job failed: a resume job does not clone]

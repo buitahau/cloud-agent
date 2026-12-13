@@ -136,7 +136,7 @@ function SourceLocation({ useDefault, readOnly, defaultPath, customField, disabl
 function CustomPathWarning() {
   return (
     <Alert type="warning" showIcon style={{ marginBottom: 16 }}
-      title={<>Before every job this folder is reset to the latest pushed commit of the branch: unpushed local commits on that branch, uncommitted changes and untracked files (including ignored files such as <span className="mono">.env</span>, except <span className="mono">node_modules</span>) are lost. Each job also checks out the job's branch, so the folder does not stay on the branch you had checked out. Deleting the repo leaves the folder on disk.</>} />
+      title={<>Before every job this folder is reset to the latest pushed commit of the branch: unpushed local commits on that branch, uncommitted changes and untracked files (including ignored files, except <span className="mono">node_modules</span>, <span className="mono">.env</span> and <span className="mono">.env.*</span>) are lost. Each job also checks out the job's branch, so the folder does not stay on the branch you had checked out. Deleting the repo leaves the folder on disk.</>} />
   );
 }
 
