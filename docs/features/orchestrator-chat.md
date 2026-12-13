@@ -1,7 +1,7 @@
 # Orchestrator chat
 
 - **Slug:** `orchestrator-chat`
-- **Status:** Todo
+- **Status:** In progress
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/orchestrator-chat/`)
 - **Tasks:** [docs/tasks/orchestrator-chat/](../tasks/orchestrator-chat/)
 - **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [needs-input-resume-flow diagram](../diagram/needs-input-resume-flow.md); [agent-resume-needs-input](agent-resume-needs-input.md); [project-status-digest](project-status-digest.md); `docs/architecture/claude-cli-contract.md`; [ADR-0003 Stateless, tool-less orchestrator that only proposes actions](../adr/0003-stateless-tool-less-orchestrator.md)
@@ -92,8 +92,8 @@ A chat page in the admin dashboard where the admin can ask about all projects ("
 - [x] AC10: Given an orchestrator turn times out or fails, then a system message "assistant unavailable" appears and commands still work.
 - [x] AC11: Given a pending action whose request is no longer open, or older than 24 h, then Confirm returns 409 and the card shows "expired".
 - [x] AC12: Every confirm and every answer from chat writes an audit row with actor, action and target; `chat.confirm` also records `proposed_for` (the message id and author that led to the card).
-- [ ] AC13: Given an existing project P, when the admin posts to conversation `project:P`, then the message is stored there and `GET …?conversation=project:P` returns only P's messages; `web` and other projects never show them; a POST to `project:<missing>` → 404, any other non-`web` id → 400; a GET for a missing project returns an empty list. (task 009)
-- [ ] AC14: Given a project conversation, then `/status`, `/running`, `/stuck` are limited to the project, `/run <prompt>` runs on it (deploy → card), and `#N`/`/answer`/`/abandon` for another project's request are refused without changing it. (task 009)
+- [x] AC13: Given an existing project P, when the admin posts to conversation `project:P`, then the message is stored there and `GET …?conversation=project:P` returns only P's messages; `web` and other projects never show them; a POST to `project:<missing>` → 404, any other non-`web` id → 400; a GET for a missing project returns an empty list. (task 009) — task 009 AC1–AC2 done; unit 729/729, E2E 8/8 · 2026-12-14
+- [x] AC14: Given a project conversation, then `/status`, `/running`, `/stuck` are limited to the project, `/run <prompt>` runs on it (deploy → card), and `#N`/`/answer`/`/abandon` for another project's request are refused without changing it. (task 009) — task 009 AC3–AC5 done; unit 729/729, E2E 8/8 · 2026-12-14
 - [ ] AC15: Given the repo page of P, then a "Chat" button next to "Run" opens a drawer with P's conversation, working request and action cards, and a composer (disabled for a disabled project); the global chat page still shows only `web`. (task 010)
 - [ ] AC16: Given a job of P finishes, then within one poll interval P's chat shows "job <id> succeeded" with its result (≤ 8 kB, truncated with a note) and a job link, or the same needs-input / failed / timed-out message the global chat gets, with the job's result text under it in P's chat only; the global chat gets no ordinary "succeeded" messages. (task 011)
 - [ ] AC17: Given P is deleted, then its conversation is deleted, and a new project with the same id starts with an empty chat. (task 011)

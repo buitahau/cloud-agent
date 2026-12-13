@@ -22,6 +22,7 @@ import { createChatCore } from './chat/core.js';
 import { createCommandHandler } from './chat/commands.js';
 import { createChatActions } from './chat/actions.js';
 import { createNotifier } from './notifier.js';
+import { createProjectPlainTextHandler } from './chat/conversations.js';
 import { createOrchestrator } from './orchestrator.js';
 import { buildDigest } from './digest.js';
 import { readStatusFile } from './lib/statusFile.js';
@@ -259,6 +260,8 @@ export async function main() {
     abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: console }),
     getDigest: ({ project = null } = {}) => buildDigest(digestDeps, { view: 'admin', project }),
   }));
+  // Plain text in a project conversation gets an interim hint (orchestrator-chat 012 replaces it).
+  chat.addHandler(createProjectPlainTextHandler());
   // Free text (anything the commands did not take) goes to the LLM lane; it never takes a job slot.
   orchestrator = createOrchestrator({
     chat, chatStore, db, actions: chatActions,

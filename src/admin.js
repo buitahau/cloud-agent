@@ -29,6 +29,7 @@ import { RepoMutationError } from './repoRegistry.js';
 import { abandonRequest } from './requestStore.js';
 import { buildDigest } from './digest.js';
 import { ChatError } from './chat/core.js';
+import { parseConversation } from './chat/conversations.js';
 import { MAX_LIST_LIMIT as CHAT_MAX_LIMIT } from './chatStore.js';
 import { readStatusFile } from './lib/statusFile.js';
 import { submitJob, answerRequest, freshRunFromRequest, freshRunPromptPrefix } from './jobs.js';
@@ -311,7 +312,17 @@ export function createAdminRouter(deps) {
 
       api.post('/chat/messages', async (req, res, next) => {
         try {
-          const { id } = await chat.handleInbound({ conversationId: 'web', channel: 'web', author: config.adminUser, text: req.body?.text });
+          const raw = req.body?.conversation;
+          const conversation = raw === undefined ? { kind: 'web' } : parseConversation(raw);
+          if (!conversation) {
+            res.status(400).json({ error: 'conversation is invalid' });
+            return;
+          }
+          if (conversation.kind === 'project' && !repos.has(conversation.repoId)) {
+            res.status(404).json({ error: 'project not found' });
+            return;
+          }
+          const { id } = await chat.handleInbound({ conversationId: conversation.kind === 'web' ? 'web' : raw, channel: 'web', author: config.adminUser, text: req.body?.text });
           res.status(202).json({ id });
         } catch (err) {
           if (err instanceof ChatError) {

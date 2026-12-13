@@ -3308,3 +3308,166 @@ describe('custom workspace path lifecycle through the admin API (custom-workspac
     assert.equal(after.url_display, before.url_display, 'the URL is unchanged');
   });
 });
+
+// orchestrator-chat 009: project conversations through the admin chat API. Own service on a temp DB and temp roots
+// (three in-place project folders, no claude run for E2E-1/E2E-3 and the gaps). E2E-2 queues a real job on a dev
+// project; the test checks the job's actor and does not wait for claude to finish it.
+const CHAT_ADMIN_USER = 'e2e-admin';
+const PLAIN_TEXT_REPLY = 'plain text is not supported here yet; use /run <prompt> or #N <answer>';
+
+/** Polls fn until it returns a truthy value (every 500 ms, 30 s max). */
+async function until(fn, what) {
+  const end = Date.now() + 30_000;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
+
+describe('orchestrator-chat 009: project conversations through the admin chat API', { skip: SKIP, timeout: 600_000 }, () => {
+  /** @type {{ dir: string, roots: string, adminPassword: string, svc: any }|null} */
+  let cs = null;
+
+  const admin = (method, p, body) => fetch(`${cs.svc.base}${p}`, {
+    method,
+    headers: {
+      authorization: `Basic ${Buffer.from(`${CHAT_ADMIN_USER}:${cs.adminPassword}`).toString('base64')}`,
+      'content-type': 'application/json',
+      'x-admin-request': '1',
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  const postChat = (conversation, text) => admin('POST', '/admin/api/chat/messages', { conversation, text });
+
+  const messagesAfter = async (conversation, after = 0) => {
+    const res = await admin('GET', `/admin/api/chat/messages?conversation=${encodeURIComponent(conversation)}&after=${after}`);
+    const text = await res.text();
+    assert.equal(res.status, 200, text);
+    return JSON.parse(text).messages;
+  };
+
+  /** Waits until the conversation has a message after `after` whose text matches re. */
+  const replyMatching = (conversation, after, re) => until(async () => {
+    const hit = (await messagesAfter(conversation, after)).find((m) => re.test(m.text ?? ''));
+    return hit ?? null;
+  }, `a reply matching ${re} in ${conversation}`);
+
+  before(async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-chat009-'));
+    const roots = path.join(dir, 'projects');
+    const workspaces = path.join(dir, 'workspaces');
+    fs.mkdirSync(roots, { recursive: true });
+    fs.mkdirSync(workspaces, { recursive: true });
+    const adminPassword = crypto.randomBytes(24).toString('base64url');
+    const env = {
+      ...inheritedEnv(process.env),
+      PORT: '0',
+      DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
+      WORKSPACE_ROOT: workspaces,
+      EXISTING_SOURCE_ROOTS: fs.realpathSync(roots),
+      ALLOW_LOCAL_REPOS: 'false',
+      API_KEY: crypto.randomBytes(24).toString('base64url'),
+      MASTER_KEY: crypto.randomBytes(32).toString('base64'),
+      ADMIN_USER: CHAT_ADMIN_USER,
+      ADMIN_PASSWORD: adminPassword,
+    };
+    cs = { dir, roots: fs.realpathSync(roots), adminPassword, svc: null };
+    cs.svc = await spawnIsolatedService(env);
+    for (const [id, projectType] of [['e2e-chat-a', 'dev'], ['e2e-chat-b', 'dev'], ['e2e-chat-deploy', 'deploy']]) {
+      const folder = path.join(cs.roots, id);
+      fs.mkdirSync(folder);
+      const res = await admin('POST', '/admin/api/repos', { id, sourcePath: folder, projectType });
+      assert.equal(res.status, 201, `create ${id}: ${await res.text()}`);
+    }
+  });
+
+  after(async () => {
+    if (!cs) return;
+    await stopIsolatedService(cs.svc);
+    fs.rmSync(cs.dir, { recursive: true, force: true });
+  });
+
+  test('E2E-1 / AC1, AC2, AC3: /status posted to project:e2e-chat-a replies about that project only; the web conversation does not contain it', async () => {
+    const res = await postChat('project:e2e-chat-a', '/status');
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { id } = JSON.parse(text);
+    const reply = await replyMatching('project:e2e-chat-a', id, /e2e-chat-a/);
+    assert.ok(!/e2e-chat-b|e2e-chat-deploy/.test(reply.text), `reply mentions another project:\n${reply.text}`);
+    const project = await messagesAfter('project:e2e-chat-a', 0);
+    assert.ok(project.every((m) => !m.conversation_id || m.conversation_id === 'project:e2e-chat-a'), JSON.stringify(project));
+    const web = await messagesAfter('web', 0);
+    assert.ok(!web.some((m) => m.id === id || m.text === '/status'), 'the project message leaked into web');
+  });
+
+  test('E2E-2 / AC4: /run <prompt> posted to a dev project conversation queues a job for that project with me as actor', async () => {
+    const res = await postChat('project:e2e-chat-a', '/run E2E check for project chat: reply with the word ok');
+    const text = await res.text();
+    assert.equal(res.status, 202, text);
+    const { id } = JSON.parse(text);
+    await replyMatching('project:e2e-chat-a', id, /job|queued|running/i);
+    const jobs = await until(async () => {
+      const r = await admin('GET', '/admin/api/jobs?repo=e2e-chat-a');
+      const list = (await r.json()).jobs;
+      return list.length > 0 ? list : null;
+    }, 'a job for e2e-chat-a');
+    assert.equal(jobs[0].actor, CHAT_ADMIN_USER, JSON.stringify(jobs[0]));
+  });
+
+  test('E2E-3 / AC1: posting to project:does-not-exist gets 404 {"error": "project not found"}', async () => {
+    const res = await postChat('project:does-not-exist', '/status');
+    const text = await res.text();
+    assert.equal(res.status, 404, text);
+    assert.equal(JSON.parse(text).error, 'project not found');
+  });
+
+  test('gap (AC1): a conversation of zalo:x, project:Bad! or foo gets 400 {"error": "conversation is invalid"}', async () => {
+    for (const conversation of ['zalo:x', 'project:Bad!', 'foo']) {
+      const res = await postChat(conversation, '/status');
+      const text = await res.text();
+      assert.equal(res.status, 400, `${conversation} -> ${text}`);
+      assert.equal(JSON.parse(text).error, 'conversation is invalid', text);
+    }
+  });
+
+  test('gap (AC2): GET isolation: project:e2e-chat-b status is not returned for project:e2e-chat-a, and web /status lists both', async () => {
+    const rb = await postChat('project:e2e-chat-b', '/status');
+    const idB = (await rb.json()).id;
+    await replyMatching('project:e2e-chat-b', idB, /e2e-chat-b/);
+    const rw = await postChat('web', '/status');
+    const idW = (await rw.json()).id;
+    const webReply = await replyMatching('web', idW, /e2e-chat-b/);
+    assert.match(webReply.text, /e2e-chat-a/, 'web /status should still list every project');
+    const a = await messagesAfter('project:e2e-chat-a', 0);
+    assert.ok(!a.some((m) => /e2e-chat-b/.test(m.text ?? '')), 'project a returned project b messages');
+    const w = await messagesAfter('web', 0);
+    assert.ok(!w.some((m) => m.conversation_id && m.conversation_id !== 'web'), 'web returned a project message');
+  });
+
+  test('gap (AC3): /status <other> in a project conversation still shows the other project', async () => {
+    const res = await postChat('project:e2e-chat-a', '/status e2e-chat-b');
+    const { id } = JSON.parse(await res.text());
+    const reply = await replyMatching('project:e2e-chat-a', id, /e2e-chat-b/);
+    assert.match(reply.text, /e2e-chat-b/);
+  });
+
+  test('gap (AC4): /run on a deploy project conversation creates no job and replies (pending card, not a run)', async () => {
+    const res = await postChat('project:e2e-chat-deploy', '/run E2E deploy check');
+    const { id } = JSON.parse(await res.text());
+    assert.equal(res.status, 202);
+    await until(async () => (await messagesAfter('project:e2e-chat-deploy', id)).length > 0, 'a reply in the deploy project');
+    const jobs = await (await admin('GET', '/admin/api/jobs?repo=e2e-chat-deploy')).json();
+    assert.equal(jobs.jobs.length, 0, JSON.stringify(jobs.jobs));
+  });
+
+  test('gap (AC6): plain text in a project conversation gets the interim system reply and no orchestrator turn', async () => {
+    const res = await postChat('project:e2e-chat-b', 'hello, what is going on here');
+    const { id } = JSON.parse(await res.text());
+    assert.equal(res.status, 202);
+    const reply = await replyMatching('project:e2e-chat-b', id, new RegExp(PLAIN_TEXT_REPLY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.equal(reply.role ?? reply.author, 'system', JSON.stringify(reply));
+  });
+});
