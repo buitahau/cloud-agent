@@ -71,8 +71,8 @@ and enter:
 above). An existing clone of the repo is reused; a missing or empty folder is cloned into.
 
 > **Warning:** before every job a custom folder is reset to the latest pushed commit of the branch. Unpushed local
-> commits on that branch, uncommitted changes and untracked files (including ignored files such as `.env`, except
-> `node_modules`) are lost. Each job also checks out the job's branch, so the folder does not stay on the branch you
+> commits on that branch, uncommitted changes and untracked files (including ignored files, except
+> `node_modules`, `.env` and `.env.*`) are lost. Each job also checks out the job's branch, so the folder does not stay on the branch you
 > had checked out. Deleting the repo leaves the folder on disk.
 
 See [Custom folders](#custom-folders) for the path rules, Docker and the checks on an existing clone.
@@ -219,8 +219,8 @@ and run there exactly as in a default workspace.
   `$HOME/.config`, `CLAUDE_CONFIG_DIR`, the service's own folders (service, working, DB, jobs file, `SSH_KEYS_DIR`,
   `WORKSPACE_ROOT`) with any folder containing or inside them, and folders of other projects. It must be writable by the service user.
 - **Reset warning:** before every job the folder is reset to the latest pushed commit of the branch. Unpushed local
-  commits on that branch, uncommitted changes and untracked files (including ignored files such as `.env`, except
-  `node_modules`) are lost. Each job also checks out the job's branch, so the folder does not stay on the branch you
+  commits on that branch, uncommitted changes and untracked files (including ignored files, except
+  `node_modules`, `.env` and `.env.*`) are lost. Each job also checks out the job's branch, so the folder does not stay on the branch you
   had checked out.
 - **Delete:** deleting the repo leaves the folder on disk.
 - **Existing clone:** a missing or empty folder is cloned into by the first job. An existing clone is reused only if

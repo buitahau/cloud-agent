@@ -78,7 +78,8 @@ export class GitSyncError extends Error {
  *  3. git checkout -f -B <branch> origin/<branch>
  *       (equivalent to spec's `checkout -f` + works when the local branch doesn't exist yet)
  *  4. git reset --hard origin/<branch>
- *  5. git clean -fdx -e node_modules
+ *  5. git clean -fdx -e node_modules -e .env -e '.env.*'
+ *       (dependencies and env files survive; git cannot restore an env file)
  *  6. git rev-parse --short HEAD   -> stdout.trim() is the commit
  *
  * Every command: env = buildGitEnv(...), timeoutMs = opts.timeoutMs, signal = the sync() signal.
@@ -221,7 +222,7 @@ export function createGitSync(opts) {
       await git('fetch', ['fetch', '--upload-pack=git-upload-pack', '--prune', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], workspaceDir);
       await git('checkout', ['checkout', '-f', '-B', branch, ref], workspaceDir);
       await git('reset', ['reset', '--hard', ref], workspaceDir);
-      await git('clean', ['clean', '-fdx', '-e', 'node_modules'], workspaceDir);
+      await git('clean', ['clean', '-fdx', '-e', 'node_modules', '-e', '.env', '-e', '.env.*'], workspaceDir);
       const r = await git('rev-parse', ['rev-parse', '--short', 'HEAD'], workspaceDir);
       return { commit: r.stdout.trim() };
     },
