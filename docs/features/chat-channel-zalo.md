@@ -82,6 +82,7 @@ E2E setup: needs a real test Zalo group and the knobs `E2E_ZALO_GROUP`, `E2E_ZAL
 - Q4: Should agent questions (which may contain code snippets) be sent to Zalo? **Recommended default:** yes, clipped to 200 chars and redacted; the full question stays on the dashboard. Assumption: as stated.
 - Q5: Webhook or polling? **Recommended default:** polling if Zalo offers it (no public endpoint needed), otherwise a webhook exposed only on its path. Assumption: decided by task 001 findings.
 - Q6: May any confirmer answer a `deploy` project's request? **Recommended default:** no; answers and abandons on deploy projects need `confirm_deploy` (a deploy approver), because the answer becomes the prompt of an agent that can deploy. Assumption: approvers only.
+- Q7: How does task 005 (conversation selector) treat the project conversations (`project:<id>`) added by [orchestrator-chat](orchestrator-chat.md) tasks 009–013? **Recommended default:** per orchestrator-chat Q17: 005 AC4 allows posts to `project:<id>` (only `zalo:*` is read-only), and the selector leaves out `project:*` conversations (they live on the repo page). Assumption: as stated; update task 005 when it is picked up.
 
 ## Completion checklist
 - [ ] [developer] All tasks in [docs/tasks/chat-channel-zalo/](../tasks/chat-channel-zalo/) are `Done`
