@@ -617,6 +617,18 @@ On a `deploy` project, `/run`, answers and abandons make an action card, and not
 chat also posts a message when a job asks for input, fails or times out, or a resume job succeeds. The newest 5000
 messages per conversation are kept.
 
+#### Project conversations
+
+Each project has its own conversation, `project:<repo id>`. Post to it with
+`POST /admin/api/chat/messages {"text": "...", "conversation": "project:<id>"}` (`conversation` defaults to `web`; an
+unknown project gives 404 `project not found`, any other value 400 `conversation is invalid`) and read it with
+`GET /admin/api/chat/messages?conversation=project:<id>&after=<n>`. The `web` and project conversations never mix. In a
+project conversation the commands act on that project: `/status` shows it with its status file (`/status <other>`
+still shows another one), `/running` and `/stuck` list only it, `/run <prompt>` runs on it (same dev, deploy and
+disabled rules as `/run <project> <prompt>`), and `#N`, `/answer N` and `/abandon N` only work for its own requests
+(another project's request is refused with a pointer to the global chat). Plain text is not routed yet: it gets the
+reply "plain text is not supported here yet; use /run <prompt> or #N <answer>".
+
 ### Chat assistant (free text)
 
 Free-text messages in `/admin/chat` (anything that is not a slash command or `#<code>`) are answered by one stateless,

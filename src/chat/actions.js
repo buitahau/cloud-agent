@@ -123,12 +123,20 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
     run(ctx, args) {
       const m = /^(\S+)\s+([\s\S]+)$/.exec(args);
       if (!m) return 'usage: /run <project> <prompt>';
-      const id = m[1].toLowerCase();
+      return this.runOn(ctx, m[1].toLowerCase(), m[2]);
+    },
+
+    /**
+     * Run `prompt` on a known project id (the project chat's `/run <prompt>`): same rules as `run`.
+     * @param {import('./core.js').InboundContext} ctx
+     * @param {string} id @param {string} prompt
+     */
+    runOn(ctx, id, prompt) {
       const project = projectOf(id);
       if (!project) return `unknown project ${id}`;
       if (project.enabled === false) return `${id} is disabled`;
-      if (project.projectType === 'deploy') return card(ctx, { type: 'run', project: id, text: m[2] });
-      const out = submit({ repo: project, body: { prompt: m[2] }, ignoreBranch: true, actor: ctx.author });
+      if (project.projectType === 'deploy') return card(ctx, { type: 'run', project: id, text: prompt });
+      const out = submit({ repo: project, body: { prompt }, ignoreBranch: true, actor: ctx.author });
       if (out.ok) return { body: `started job ${out.job.id} on ${id}`, meta: { job_id: out.job.id } };
       const open = /** @type {any} */ (out.body).request;
       if (open != null) return { body: `${id} waits for an answer to #${open}; answer it (#${open} <text>) or abandon it (/abandon ${open})`, meta: { request_id: open } };

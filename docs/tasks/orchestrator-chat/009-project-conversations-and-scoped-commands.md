@@ -1,7 +1,7 @@
 # 009. Project conversations and project-scoped commands
 
 - **Feature:** [orchestrator-chat](../../features/orchestrator-chat.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 005 (Done); [agent-resume-needs-input](../../features/agent-resume-needs-input.md) 006/007 (Done)
 - **Branch / PR:** `feat/project-chat-api` (PR not opened yet)
@@ -10,12 +10,12 @@
 Backend for one chat conversation per project, with the id `project:<repo id>`. The admin chat API can post to and read from a project conversation. Slash commands sent there act on that project by default. Deleting a project's conversation together with the project is task 011. This task replaces the "single `web` conversation" assumption (feature Q1). The global `web` conversation does not change. Plain text in a project conversation gets an interim hint in this task; task 012 replaces the hint with answer-or-run routing. The repo-page Chat button that uses this API is task 010; it sits beside the Run button of [agent-resume-needs-input](../../features/agent-resume-needs-input.md) task 011.
 
 ## Acceptance criteria
-- [ ] AC1: `POST /admin/api/chat/messages {text, conversation?}` accepts `conversation` = `web` (the default when the field is missing) or `project:<id>`. If `<id>` is a valid repo id with no repo behind it, the response is 404 `{"error": "project not found"}`. Any other value returns 400 `{"error": "conversation is invalid"}`. A valid post returns 202 `{id}`, and the message is stored with `conversation_id = 'project:<id>'`.
-- [ ] AC2: `GET /admin/api/chat/messages?conversation=project:<id>&after=<n>` returns only that project's messages. The `web` conversation never returns project messages, and a project conversation never returns `web` messages or another project's messages.
-- [ ] AC3: In a project conversation, `/status` without an argument shows this project (single-project digest plus its status file). `/status <other>` still shows the other project. `/running` and `/stuck` list only this project. `/help` lists the project-chat forms of the commands.
-- [ ] AC4: In a project conversation, `/run <prompt>` runs on this project, and the whole argument is the prompt. It uses the same rules as `/run <project> <prompt>` in the global chat: a `dev` project queues a job at once and replies with the job link, a `deploy` project gets a pending `run` action card, and a disabled project gets "project is disabled".
-- [ ] AC5: In a project conversation, `#N …`, `/answer N …` and `/abandon N` work only for requests of this project. A request of another project gets the reply "request #N belongs to <other>; answer it in the global chat or in that project's chat", and nothing changes.
-- [ ] AC6: In a project conversation, plain text (anything that is not a command) does not start an orchestrator turn. It gets a system reply "plain text is not supported here yet; use /run <prompt> or #N <answer>" (interim; task 012 replaces it, and also routes unknown `/name` commands to the agent). In the `web` conversation, plain text still goes to the orchestrator as before.
+- [x] AC1: `POST /admin/api/chat/messages {text, conversation?}` accepts `conversation` = `web` (the default when the field is missing) or `project:<id>`. If `<id>` is a valid repo id with no repo behind it, the response is 404 `{"error": "project not found"}`. Any other value returns 400 `{"error": "conversation is invalid"}`. A valid post returns 202 `{id}`, and the message is stored with `conversation_id = 'project:<id>'`.
+- [x] AC2: `GET /admin/api/chat/messages?conversation=project:<id>&after=<n>` returns only that project's messages. The `web` conversation never returns project messages, and a project conversation never returns `web` messages or another project's messages.
+- [x] AC3: In a project conversation, `/status` without an argument shows this project (single-project digest plus its status file). `/status <other>` still shows the other project. `/running` and `/stuck` list only this project. `/help` lists the project-chat forms of the commands.
+- [x] AC4: In a project conversation, `/run <prompt>` runs on this project, and the whole argument is the prompt. It uses the same rules as `/run <project> <prompt>` in the global chat: a `dev` project queues a job at once and replies with the job link, a `deploy` project gets a pending `run` action card, and a disabled project gets "project is disabled".
+- [x] AC5: In a project conversation, `#N …`, `/answer N …` and `/abandon N` work only for requests of this project. A request of another project gets the reply "request #N belongs to <other>; answer it in the global chat or in that project's chat", and nothing changes.
+- [x] AC6: In a project conversation, plain text (anything that is not a command) does not start an orchestrator turn. It gets a system reply "plain text is not supported here yet; use /run <prompt> or #N <answer>" (interim; task 012 replaces it, and also routes unknown `/name` commands to the agent). In the `web` conversation, plain text still goes to the orchestrator as before.
 
 ## Implementation notes
 - `src/admin.js` chat routes: read `req.body.conversation`, validate it with a shared helper (for example `parseConversation(value) → {kind:'web'} | {kind:'project', repoId}` in `src/chat/conversations.js`), and check the repo with `repos.get(id)`. Keep the GET regex. A GET for an unknown project returns `[]`, because history of a deleted project is already gone.
@@ -39,9 +39,9 @@ Backend for one chat conversation per project, with the id `project:<repo id>`. 
 E2E setup: API-level, in `test/e2e.test.js` (a "project chat" block). The dashboard flows come in task 010. Knobs: [E2E harness and knobs](../../architecture/in-place-projects-and-orchestrator.md#e2e-harness-and-knobs).
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion (AC1–AC6) implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [developer] README "Chat" section documents project conversations, the `conversation` field and the project-scoped commands
-- [ ] [tester] Every E2E scenario (E2E-1 to E2E-3) automated and passing against the running service (API-level, `test/e2e.test.js`), with evidence recorded in the task
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion (AC1–AC6) implemented and ticked in `## Acceptance criteria` — done · src/chat/conversations.js, core.js, commands.js, actions.js, admin.js, index.js · 2026-12-14
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — 729/729 pass · `npm test` · 2026-12-14 (test/chatProjectConversations.test.js, test/server.test.js)
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — tsc clean, vite build ok · `npm run test:web`, `npm run build` · 2026-12-14
+- [x] [developer] README "Chat" section documents project conversations, the `conversation` field and the project-scoped commands — README "Project conversations" · 2026-12-14
+- [x] [tester] Every E2E scenario (E2E-1 to E2E-3) automated and passing against the running service (API-level, `test/e2e.test.js`), with evidence recorded in the task — 8/8 passed (E2E-1..3 plus 5 gap tests) · `E2E=1 node --test --test-name-pattern='orchestrator-chat 009' test/e2e.test.js` · 2026-12-14
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

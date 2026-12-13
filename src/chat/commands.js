@@ -16,6 +16,16 @@ export const COMMANDS = Object.freeze([
   ['/run <project> <prompt>', 'start a run on a project'],
   ['/help', 'this list'],
 ]);
+/** `/help` inside a project conversation: the commands act on that project. */
+export const PROJECT_COMMANDS = Object.freeze([
+  ['/status [project]', 'status of this project with its status file (or of another project)'],
+  ['/running', 'running and queued jobs of this project'],
+  ['/stuck', 'whether this project waits for an answer'],
+  ['/answer <code> <text>', 'answer an open request of this project (also: #<code> <text>)'],
+  ['/abandon <code>', 'abandon an open request of this project'],
+  ['/run <prompt>', 'start a run on this project'],
+  ['/help', 'this list'],
+]);
 const NOT_OPEN = 'already answered or abandoned';
 const codeOf = (token) => {
   const m = /^#?(\d{1,16})$/.exec(token ?? '');
@@ -49,8 +59,8 @@ const text = (t, command) => ({ text: t, author: 'commands', meta: { command } }
  */
 export function createCommandHandler({ getDigest, requests, answer, abandon, actions }) {
   const requestsEnabled = Boolean(requests && answer && abandon);
-  const status = (args) => {
-    const id = args.split(/\s+/)[0].toLowerCase();
+  const status = (ctx, args) => {
+    const id = args.split(/\s+/)[0].toLowerCase() || ctx.project || '';
     if (!id) return renderDigestText(getDigest());
     const digest = getDigest({ project: id });
     if (digest.projects.length === 0) return `unknown project ${id}; try /status`;
@@ -60,9 +70,9 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     return `${body}\n\n--- status file${p.status_truncated ? ' (truncated)' : ''} ---\n${p.status_text}`;
   };
 
-  const running = () => {
+  const running = (ctx) => {
     const lines = [];
-    for (const p of getDigest().projects) {
+    for (const p of getDigest(ctx.project ? { project: ctx.project } : undefined).projects) {
       const r = p.run;
       if (r.state === 'running') {
         lines.push(`${p.id} ${r.job_id} running ${duration(r.elapsed_seconds)}, silent ${duration(r.silent_seconds)}${r.queued ? ` (+${r.queued} queued)` : ''}`);
@@ -73,8 +83,8 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     return lines.length ? lines.join('\n') : 'nothing is running';
   };
 
-  const stuck = () => {
-    const open = getDigest().projects.filter((p) => p.open_request);
+  const stuck = (ctx) => {
+    const open = getDigest(ctx.project ? { project: ctx.project } : undefined).projects.filter((p) => p.open_request);
     const lines = open.map((p) => `${p.open_request.code} ${p.id} — ${p.open_request.reason} — ${p.open_request.question}`);
     return {
       body: lines.length ? lines.join('\n') : 'no project needs an answer',
@@ -82,12 +92,15 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     };
   };
 
+  const foreign = (id, request) => `request #${id} belongs to ${request.repo_id}; answer it in the global chat or in that project's chat`;
+
   /** `/answer <code> <text>` and `#<code> <text>`: `text` that is a number picks that option when the request has options. */
   const answerCmd = (ctx, codeToken, rest) => {
     const id = codeOf(codeToken);
     if (id === null || !rest) return 'usage: /answer <code> <text>  or  #<code> <text or option number>';
     const request = requests.get(id);
     if (!request) return `request #${id} not found`;
+    if (ctx.project && request.repo_id !== ctx.project) return foreign(id, request);
     if (actions?.projectType(request.repo_id) === 'deploy') {
       // Deploy projects: the exact text goes on a card; nothing runs until Confirm.
       if (request.state !== 'open') return `#${id}: ${NOT_OPEN}`;
@@ -107,6 +120,7 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     if (id === null) return 'usage: /abandon <code>';
     const request = requests.get(id);
     if (!request) return `request #${id} not found`;
+    if (ctx.project && request.repo_id !== ctx.project) return foreign(id, request);
     if (actions?.projectType(request.repo_id) === 'deploy') {
       if (request.state !== 'open') return `#${id}: ${NOT_OPEN}`;
       return actions.card(ctx, { type: 'abandon', project: request.repo_id, request_id: id, text: `abandon #${id}` });
@@ -114,7 +128,7 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     return abandon(id, { actor: ctx.author }) ? `#${id} abandoned` : `#${id}: ${NOT_OPEN}`;
   };
 
-  const help = () => COMMANDS.map(([usage, desc]) => `${usage} — ${desc}`).join('\n');
+  const help = (ctx) => (ctx.project ? PROJECT_COMMANDS : COMMANDS).map(([usage, desc]) => `${usage} — ${desc}`).join('\n');
 
   /** @type {(ctx: import('./core.js').InboundContext) => boolean} */
   return (ctx) => {
@@ -141,11 +155,12 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     switch (cmd.name) {
       case 'run':
         if (!ctx.authorize?.('run')) return reply('not allowed to run projects', 'run');
+        if (ctx.project) return reply(cmd.args ? actions.runOn(ctx, ctx.project, cmd.args) : 'usage: /run <prompt>', 'run');
         return reply(actions.run(ctx, cmd.args), 'run');
-      case 'status': return reply(status(cmd.args), 'status');
-      case 'running': return reply(running(), 'running');
-      case 'stuck': return reply(stuck(), 'stuck');
-      case 'help': return reply(help(), 'help');
+      case 'status': return reply(status(ctx, cmd.args), 'status');
+      case 'running': return reply(running(ctx), 'running');
+      case 'stuck': return reply(stuck(ctx), 'stuck');
+      case 'help': return reply(help(ctx), 'help');
       default: return reply('unknown command, see /help', 'unknown');
     }
   };

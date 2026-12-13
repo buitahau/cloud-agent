@@ -4,6 +4,8 @@
 // assistant/system message. A user message is stored with meta.pending = true until a reply that `resolves` it is
 // stored (same transaction).
 
+import { projectOfConversation } from './conversations.js';
+
 export const CAPABILITIES = Object.freeze(['chat', 'answer', 'run', 'confirm', 'confirm_deploy']);
 export const MAX_TEXT_BYTES = 8 * 1024;
 export const STUB_REPLY = 'the assistant is not enabled yet; see /help';
@@ -29,6 +31,7 @@ export function defaultAuthorize(channel, _author, capability) {
  * @typedef {Object} InboundContext
  * @property {import('../chatStore.js').ChatMessage} message   the stored user message
  * @property {string} conversationId
+ * @property {string|null} project    repo id when the conversation is `project:<id>`, else null
  * @property {string} channel
  * @property {string} author
  * @property {string} text
@@ -139,7 +142,7 @@ export function createChatCore({ chatStore, authorize = defaultAuthorize, handle
       const message = /** @type {import('../chatStore.js').ChatMessage} */ (chatStore.get(id));
       let replied = false;
       const ctx = {
-        message, conversationId, channel, author, text: clean,
+        message, conversationId, project: projectOfConversation(conversationId), channel, author, text: clean,
         authorize: (capability) => authorize(channel, author, capability),
         reply: (msg) => {
           const rid = post(conversationId, msg, { resolves: id });

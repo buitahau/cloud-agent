@@ -1713,3 +1713,49 @@ test('chat routes do not exist without a chat core (AC4)', async () => {
     assert.equal((await get(base, '/admin/api/chat/messages', AUTH)).status, 404);
   });
 });
+
+// ---- orchestrator-chat 009 AC1, AC2: project conversations over the admin chat API ----
+test('chat POST conversation: web by default, project:<existing> stored under that id, 202 {id} (009 AC1)', async () => {
+  await withChat(async ({ base, chatStore }) => {
+    const a = await send(base, 'POST', '/admin/api/chat/messages', { text: 'x', conversation: 'project:web' });
+    assert.equal(a.status, 202);
+    const { id } = await a.json();
+    assert.equal(chatStore.get(id).conversation_id, 'project:web');
+    const b = await send(base, 'POST', '/admin/api/chat/messages', { text: 'x', conversation: 'web' });
+    assert.equal(b.status, 202);
+    assert.equal(chatStore.get((await b.json()).id).conversation_id, 'web');
+    const c = await send(base, 'POST', '/admin/api/chat/messages', { text: 'x' });
+    assert.equal(chatStore.get((await c.json()).id).conversation_id, 'web');
+  });
+});
+
+test('chat POST conversation: unknown project 404, malformed value 400, nothing stored (009 AC1)', async () => {
+  await withChat(async ({ base, chatStore }) => {
+    const missing = await send(base, 'POST', '/admin/api/chat/messages', { text: 'x', conversation: 'project:does-not-exist' });
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), { error: 'project not found' });
+    for (const conversation of ['zalo:x', 'project:Bad!', 'foo', 'project:', 5, null, `project:${'a'.repeat(41)}`]) {
+      const res = await send(base, 'POST', '/admin/api/chat/messages', { text: 'x', conversation });
+      assert.equal(res.status, 400, String(conversation));
+      assert.deepEqual(await res.json(), { error: 'conversation is invalid' });
+    }
+    for (const c of ['web', 'project:web', 'project:does-not-exist']) assert.deepEqual(chatStore.listAfter(c), []);
+  });
+});
+
+test('chat GET isolates web, project:web and project:api (009 AC2)', async () => {
+  await withChat(async ({ base }) => {
+    const post = (conversation, text) => send(base, 'POST', '/admin/api/chat/messages', { text, conversation });
+    await post('web', '/help');
+    await post('project:web', '/help');
+    await post('project:api', '/help');
+    await post('project:api', '/help');
+    const texts = async (c) => (await (await get(base, `/admin/api/chat/messages?conversation=${c}&after=0`, AUTH)).json()).messages;
+    for (const [c, n] of [['web', 2], ['project:web', 2], ['project:api', 4]]) {
+      const msgs = await texts(c);
+      assert.equal(msgs.length, n, c);
+      assert.ok(msgs.every((m) => m.conversation_id === c), c);
+    }
+    assert.deepEqual(await texts('project:other'), []);
+  });
+});
