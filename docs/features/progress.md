@@ -11,7 +11,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
 | agent-resume-needs-input | Todo | 11 / 11 | Reopened 2026-12-14: AC17–AC18 (repo-page Chat button, reply in project chat) delivered by orchestrator-chat 010 and 012 | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Done | 4 / 4 | | [spec](project-status-digest.md) |
-| orchestrator-chat | In progress | 13 / 13 | Reopened 2026-12-14: project chat (009–013) | [spec](orchestrator-chat.md) |
+| orchestrator-chat | Done | 13 / 13 | Project chat (009–013) signed off 2026-12-14; E2E-1..17 passed | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 | default-workspace-option | Done | 2 / 2 | | [spec](default-workspace-option.md) |
 | custom-workspace-path | Done | 7 / 7 | Signed off 2026-12-11; resume jobs now check the folder's `origin` (AC8) | [spec](custom-workspace-path.md) |
