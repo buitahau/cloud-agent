@@ -46,7 +46,7 @@ async function withLane(opts, fn) {
     let lane;
     const deps = digestDeps(() => lane.turnsLeft());
     const getDigest = (o = {}) => buildDigest(deps, { view: 'admin', project: o.project ?? null });
-    chat.addHandler(createCommandHandler({ getDigest }));
+    chat.addHandler(createCommandHandler({ getDigest, ask: (ctx) => lane.ask(ctx) }));
     const baseEnv = { ...process.env, FAKE_CLAUDE_RECORD: record, API_KEY: 'secret-key', ADMIN_PASSWORD: 'pw', MASTER_KEY: 'mk', ...(opts.env ?? {}) };
     const projects = {
       alpha: { id: 'alpha', enabled: true, projectType: 'dev' },
@@ -76,14 +76,15 @@ async function withLane(opts, fn) {
       baseEnv, now: () => clock, logger: { error() {}, info: (m) => infos.push(m) }, ...opts.lane,
     });
     chat.addHandler((ctx) => lane.handler(ctx));
-    const send = async (text) => {
-      const r = await chat.handleInbound({ conversationId: 'web', channel: 'web', author: 'ops', text });
+    const sendTo = (conversationId) => async (text) => {
+      const r = await chat.handleInbound({ conversationId, channel: 'web', author: 'ops', text });
       await r.done;
       return r;
     };
+    const send = sendTo('web');
     const calls = () => (fs.existsSync(record) ? fs.readFileSync(record, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
     await fn({
-      lane, chat, chatStore, send, calls, tmp, db, actions, submitted, infos, repoStore, setClock: (ms) => { clock = ms; },
+      lane, chat, chatStore, send, sendTo, calls, tmp, db, actions, submitted, infos, repoStore, setClock: (ms) => { clock = ms; },
     });
   } finally {
     closeDb(db);
@@ -477,5 +478,147 @@ test('no actions dependency: a proposal is ignored and the reply stays plain', a
     await until(() => replied(chatStore).length === 1);
     assert.equal(lastReply(chatStore).text, 'plain');
     assert.equal(lastReply(chatStore).action_state, null);
+  });
+});
+
+// ---- task 013: /ask in a project chat -------------------------------------------------------------------------------
+
+const inProject = (chatStore, id = 'alpha') => chatStore.listAfter(`project:${id}`).filter((m) => m.role !== 'user');
+
+test('013 AC1: /ask runs one contract turn scoped to the project: only its digest and its own history; reply author orchestrator', async () => {
+  await withLane({}, async ({ sendTo, send, calls, chatStore }) => {
+    await send('GLOBAL-CHATTER about beta-two');
+    await until(() => replied(chatStore).length === 1);
+    chatStore.append({ conversationId: 'project:alpha', role: 'user', author: 'ops', text: 'earlier alpha note', meta: {} });
+    const { id } = await sendTo('project:alpha')('/ask why did the last job fail?');
+    await until(() => inProject(chatStore).length === 1);
+    const [, call] = calls();
+    assert.deepEqual(call.argv, buildOrchestratorArgs('sonnet'));
+    assert.ok(call.argv.includes('--no-session-persistence') && call.argv.includes('--safe-mode'));
+    assert.match(call.stdin, /This conversation is about project alpha only\./);
+    assert.match(call.stdin, /alpha/);
+    assert.doesNotMatch(call.stdin, /beta-two/); // single-project digest
+    assert.match(call.stdin, /--- status file ---\nSTATUS/);
+    assert.match(call.stdin, /earlier alpha note/);
+    assert.doesNotMatch(call.stdin, /GLOBAL-CHATTER/);
+    const [m] = inProject(chatStore);
+    assert.equal(m.role, 'assistant');
+    assert.equal(m.author, 'orchestrator');
+    assert.equal(chatStore.get(id).meta.pending, false);
+    assert.equal(replied(chatStore).length, 1); // nothing posted to web
+  });
+});
+
+test('013: only the last 12 messages of the project conversation reach the prompt', async () => {
+  await withLane({}, async ({ sendTo, calls, chatStore }) => {
+    for (let i = 0; i < 15; i++) chatStore.append({ conversationId: 'project:alpha', role: 'user', author: 'ops', text: `old-${i}`, meta: {} });
+    await sendTo('project:alpha')('/ask hi');
+    await until(() => inProject(chatStore).length === 1);
+    const { stdin } = calls()[0];
+    assert.ok(!stdin.includes('old-0]') && !/\bold-0\b/.test(stdin));
+    assert.match(stdin, /old-14/);
+    assert.equal(stdin.split('\n').filter((l) => l.startsWith('[user')).length, 12);
+  });
+});
+
+test('013 AC2: a valid proposal on the project becomes a pending card, nothing runs; another project is rejected without a card', async () => {
+  const run = { type: 'run', project: 'alpha', text: 'do it' };
+  await withLane(propose(run, 'I propose a run'), async ({ sendTo, chatStore, submitted }) => {
+    await sendTo('project:alpha')('/ask run it');
+    await until(() => inProject(chatStore).length === 1);
+    const [m] = inProject(chatStore);
+    assert.equal(m.action_state, 'pending');
+    assert.deepEqual(m.meta.action, run);
+    assert.deepEqual(submitted, []);
+  });
+  await withLane(propose({ type: 'run', project: 'beta-two', text: 'x' }, 'I propose a run'), async ({ sendTo, chatStore, submitted }) => {
+    await sendTo('project:alpha')('/ask run it on beta');
+    await until(() => inProject(chatStore).length === 1);
+    const [m] = inProject(chatStore);
+    assert.equal(m.action_state, null);
+    assert.equal(m.meta.action, undefined);
+    assert.match(m.text, /rejected: this chat is for alpha/);
+    assert.deepEqual(submitted, []);
+  });
+});
+
+test('013 AC2: a proposal for a disabled or unknown other project is rejected as out of scope', async () => {
+  for (const project of ['beta-two', 'nope-q', ' ALPHA2 ']) {
+    await withLane(propose({ type: 'run', project, text: 'x' }, 'I propose a run'), async ({ sendTo, chatStore, submitted }) => {
+      await sendTo('project:alpha')('/ask run it elsewhere');
+      await until(() => inProject(chatStore).length === 1);
+      const [m] = inProject(chatStore);
+      assert.match(m.text, /rejected: this chat is for alpha/);
+      assert.equal(m.meta.action, undefined);
+      assert.deepEqual(submitted, []);
+    });
+  }
+});
+
+test('013 AC3: /ask shares the daily cap and FIFO lane with web turns', async () => {
+  await withLane({ lane: { dailyTurns: 2 } }, async ({ send, sendTo, calls, chatStore }) => {
+    await send('one');
+    await sendTo('project:alpha')('/ask two');
+    await until(() => inProject(chatStore).length === 1 && replied(chatStore).length === 1);
+    assert.equal(calls().length, 2);
+    const { id } = await sendTo('project:alpha')('/ask three');
+    await until(() => chatStore.get(id).meta.pending === false);
+    assert.equal(calls().length, 2);
+    const [, m] = inProject(chatStore);
+    assert.equal(m.text, LIMIT_REPLY);
+  });
+});
+
+test('013 AC3: turns of web and project conversations are serialized (FIFO)', async () => {
+  await withLane({ env: { FAKE_CLAUDE_MODE: 'success' } }, async ({ send, sendTo, calls, chatStore }) => {
+    const a = await send('first');
+    const b = await sendTo('project:alpha')('/ask second');
+    await until(() => chatStore.get(a.id).meta.pending === false && chatStore.get(b.id).meta.pending === false);
+    const stdins = calls().map((c) => c.stdin);
+    assert.match(stdins[0], /first\n$/);
+    assert.match(stdins[1], /\/ask second\n$/);
+  });
+});
+
+test('013 AC4: /ask without a question gives usage, in web it points to plain text; no turn runs', async () => {
+  await withLane({}, async ({ sendTo, send, calls, chatStore }) => {
+    await sendTo('project:alpha')('/ask');
+    await sendTo('project:alpha')('/ask   ');
+    assert.deepEqual(inProject(chatStore).map((m) => m.text), ['usage: /ask <question>', 'usage: /ask <question>']);
+    await send('/ask what is up?');
+    assert.equal(replied(chatStore)[0].text, 'use plain text in the global chat');
+    assert.equal(calls().length, 0);
+  });
+});
+
+test('013 AC5: timeout and failure post "assistant unavailable" to the project conversation', async () => {
+  await withLane({ env: { FAKE_CLAUDE_MODE: 'sleep=30' }, lane: { timeoutMs: 300 } }, async ({ sendTo, chatStore }) => {
+    const { id } = await sendTo('project:alpha')('/ask slow');
+    await until(() => chatStore.get(id).meta.pending === false);
+    assert.match(inProject(chatStore)[0].text, /^assistant unavailable \(timed out/);
+    assert.equal(replied(chatStore).length, 0);
+  });
+  await withLane({ env: { FAKE_CLAUDE_MODE: 'error' } }, async ({ sendTo, chatStore }) => {
+    const { id } = await sendTo('project:alpha')('/ask x');
+    await until(() => chatStore.get(id).meta.pending === false);
+    assert.match(inProject(chatStore)[0].text, /^assistant unavailable/);
+  });
+});
+
+test('013 AC5: a pending /ask is failed at startup in its own conversation', async () => {
+  await withLane({}, async ({ lane, chatStore, calls }) => {
+    const id = chatStore.append({ conversationId: 'project:alpha', role: 'user', author: 'ops', text: '/ask lost', meta: { pending: true } });
+    assert.equal(lane.recoverPending(), 1);
+    assert.equal(chatStore.get(id).meta.pending, false);
+    assert.match(inProject(chatStore)[0].text, /restarted before replying/);
+    assert.equal(replied(chatStore).length, 0);
+    assert.equal(calls().length, 0);
+  });
+});
+
+test('013: /help in a project chat lists /ask', async () => {
+  await withLane({}, async ({ sendTo, chatStore }) => {
+    await sendTo('project:alpha')('/help');
+    assert.match(inProject(chatStore)[0].text, /\/ask <question>/);
   });
 });

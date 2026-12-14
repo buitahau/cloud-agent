@@ -301,3 +301,32 @@ test('wired to the real answerRequest, request store and abandonRequest, as in s
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('/ask: usage, global-chat hint and missing-dep fallback (013 AC4)', async () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const chatStore = createChatStore({ db });
+    const core = createChatCore({ chatStore, logger: quiet });
+    const asked = [];
+    const getDigest = () => ({});
+    core.addHandler(createCommandHandler({ getDigest, ask: (ctx) => { asked.push(ctx.message.text); return true; } }));
+    const say = async (conversationId, text) => {
+      const { id, done } = await core.handleInbound({ conversationId, channel: 'web', author: 'ops', text });
+      await done;
+      return chatStore.listAfter(conversationId, id).filter((m) => m.role !== 'user').map((m) => m.text);
+    };
+    assert.deepEqual(await say('project:alpha', '/ask'), ['usage: /ask <question>']);
+    assert.deepEqual(await say('project:alpha', '/ask    '), ['usage: /ask <question>']);
+    assert.deepEqual(await say('web', '/ask hi'), ['use plain text in the global chat']);
+    assert.deepEqual(asked, []);
+    await say('project:alpha', '/ask what now?');
+    assert.deepEqual(asked, ['/ask what now?']);
+
+    const core2 = createChatCore({ chatStore, logger: quiet });
+    core2.addHandler(createCommandHandler({ getDigest }));
+    const { id, done } = await core2.handleInbound({ conversationId: 'project:alpha', channel: 'web', author: 'ops', text: '/ask hi' });
+    await done;
+    assert.deepEqual(chatStore.listAfter('project:alpha', id).map((m) => m.text), ['/ask is not available yet']);
+  } finally { closeDb(db); }
+});

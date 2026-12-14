@@ -259,6 +259,7 @@ export async function main() {
     answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
     abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: console }),
     getDigest: ({ project = null } = {}) => buildDigest(digestDeps, { view: 'admin', project }),
+    ask: (ctx) => orchestrator.ask(ctx),
   }));
   // Plain text in a project conversation goes to that project's agent: answers its open request or starts a new run.
   chat.addHandler(createProjectAgentHandler({

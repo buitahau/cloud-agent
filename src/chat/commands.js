@@ -24,6 +24,7 @@ export const PROJECT_COMMANDS = Object.freeze([
   ['/answer <code> <text>', 'answer an open request of this project (also: #<code> <text>)'],
   ['/abandon <code>', 'abandon an open request of this project'],
   ['/run <prompt>', 'start a run on this project'],
+  ['/ask <question>', 'ask the assistant about this project (one turn, no tools)'],
   ['/help', 'this list'],
 ]);
 const codeOf = (token) => {
@@ -61,8 +62,10 @@ const text = (t, command) => ({ text: t, author: 'commands', meta: { command } }
  * @param {(id: number, ctx: { actor: string }) => boolean} [deps.abandon]   false when the request was not open
  * @param {import('./actions.js').ChatActions} [deps.actions]   enables /run; answers and abandons of deploy projects
  *        become pending action cards instead of executing
+ * @param {(ctx: import('./core.js').InboundContext) => boolean} [deps.ask]   `/ask <question>` in a project chat: queues
+ *        one scoped assistant turn (orchestrator.ask); without it /ask is "not available yet"
  */
-export function createCommandHandler({ getDigest, requests, answer, abandon, actions }) {
+export function createCommandHandler({ getDigest, requests, answer, abandon, actions, ask }) {
   const requestsEnabled = Boolean(requests && answer && abandon);
   const answerReply = createAnswerReply({ answer, actions });
   const status = (ctx, args) => {
@@ -161,8 +164,11 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
       case 'running': return reply(running(ctx), 'running');
       case 'stuck': return reply(stuck(ctx), 'stuck');
       case 'help': return reply(help(ctx), 'help');
-      case 'ask': // known in the web chat only from task 013 on; in a project chat it is reserved already
-        return ctx.project ? reply('/ask is not available yet', 'ask') : reply('unknown command, see /help', 'unknown');
+      case 'ask':
+        if (!ctx.project) return reply('use plain text in the global chat', 'ask');
+        if (!cmd.args) return reply('usage: /ask <question>', 'ask');
+        if (!ask) return reply('/ask is not available yet', 'ask');
+        return ask(ctx); // the assistant replies later; the message stays pending until then
       default: return reply('unknown command, see /help', 'unknown');
     }
   };

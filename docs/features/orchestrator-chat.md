@@ -99,7 +99,7 @@ A chat page in the admin dashboard where the admin can ask about all projects ("
 - [x] AC17: Given P is deleted, then its conversation is deleted, and a new project with the same id starts with an empty chat. (task 011) — task 011 Done; unit 751/751 · 2026-12-14
 - [x] AC18: Given P has an open request, when the admin sends plain text in P's chat, then the request is answered with it and a resume job of the same session is queued (deploy → `answer` card; a request closed by a racing answer → "already answered or abandoned", no new run). (task 012) — task 012 Done; unit 762/762, E2E 10/10 · 2026-12-14
 - [x] AC19: Given P has no open request, when the admin sends plain text in P's chat, then a new run with that prompt is queued on P (deploy → `run` card; disabled → refused). A `/name` that is not a chat command is handled as plain text in P's chat (answer or new run with the exact text); in `web` it still gets "unknown command, see /help". (task 012) — task 012 Done; unit 762/762, E2E 10/10 · 2026-12-14
-- [ ] AC20: Given `/ask <question>` in P's chat, then one orchestrator turn runs with only P's digest and P's conversation history, its reply appears in P's chat, proposals for other projects are rejected, and the daily cap applies. (task 013)
+- [x] AC20: Given `/ask <question>` in P's chat, then one orchestrator turn runs with only P's digest and P's conversation history, its reply appears in P's chat, proposals for other projects are rejected, and the daily cap applies. (task 013) — task 013 Done; unit 773/773, E2E 3/3 scenarios · 2026-12-14
 
 ## E2E scenarios
 - **E2E-1** (AC1, AC2): As an admin, I want to open the chat and type `/status`, so that I see every project's state instantly.
@@ -172,8 +172,8 @@ E2E setup: chat flows are driven by the tester agent's browser tool ([existing-s
 - Q20: After a job failed or timed out (advisory open request), does the next plain-text message resume that session or start a fresh run? **Recommended default:** resume (answer the advisory request), with the reply saying so and pointing to `/run <prompt>` for a fresh job. Assumption: resume (task 012 AC1).
 
 ## Completion checklist
-- [ ] [developer] All tasks in [docs/tasks/orchestrator-chat/](../tasks/orchestrator-chat/) are `Done` (001–013)
-- [ ] [developer] Every acceptance criterion (AC1–AC20) is met and ticked
+- [x] [developer] All tasks in [docs/tasks/orchestrator-chat/](../tasks/orchestrator-chat/) are `Done` (001–013) — progress.md rows 001–013 Done · 2026-12-14
+- [x] [developer] Every acceptance criterion (AC1–AC20) is met and ticked — all ticked in this spec · 2026-12-14
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-17) pass against the real service and claude CLI (chat page and project chat drawer in a real browser)
 - [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` (Q1–Q20)
 - [x] [developer] ADR for the orchestrator design exists and is linked above — ADR-0003 `docs/adr/0003-stateless-tool-less-orchestrator.md`, linked in Related ADRs · 2026-12-09

@@ -23,7 +23,7 @@ async function setup(fn, { reqs = {}, answerOut, ahead = 0 } = {}) {
     migrate(db);
     const chatStore = createChatStore({ db });
     const core = createChatCore({ chatStore, logger: quiet });
-    const calls = { submit: [], answer: [], orchestrator: 0, queue: [] };
+    const calls = { submit: [], answer: [], orchestrator: 0, queue: [], asked: [] };
     const requests = { get: (id) => Object.values(reqs).find((r) => r.id === id) ?? null, openAny: (repo) => reqs[repo] ?? null };
     const repos = { get: (id) => (cfg[id] ? { config: cfg[id] } : null) };
     const answer = (input) => {
@@ -35,7 +35,7 @@ async function setup(fn, { reqs = {}, answerOut, ahead = 0 } = {}) {
       submit: (input) => { calls.submit.push(input); return { ok: true, job: { id: 'job_new' } }; },
     });
     const digest = () => ({ projects: [] });
-    core.addHandler(createCommandHandler({ getDigest: digest, requests, answer, abandon: () => true, actions }));
+    core.addHandler(createCommandHandler({ getDigest: digest, requests, answer, abandon: () => true, actions, ask: (ctx) => { calls.asked.push(ctx.text); return true; } }));
     core.addHandler(createProjectAgentHandler({ requests, answer, actions, repos, getQueueInfo: (id) => { calls.queue.push(id); return ahead; } }));
     core.addHandler((ctx) => { calls.orchestrator++; ctx.reply({ text: 'orchestrator' }); return true; });
     const sendTo = (conversationId) => async (text) => {
@@ -161,11 +161,13 @@ test('AC6: a /name that is not a chat command is plain text in a project chat; i
   });
 });
 
-test('AC6: /ask in a project chat replies "not available yet" and starts nothing; in web it stays unknown', async () => {
+test('AC6 (013): /ask in a project chat goes to the assistant, never to the agent; in web it points to plain text', async () => {
   await setup(async ({ send, sendTo, calls }) => {
-    assert.equal((await send('/ask what changed?'))[0].text, '/ask is not available yet');
+    await send('/ask what changed?');
+    assert.deepEqual(calls.asked, ['/ask what changed?']);
     assert.equal(calls.submit.length + calls.answer.length + calls.orchestrator, 0);
-    assert.equal((await sendTo('web')('/ask what changed?'))[0].text, 'unknown command, see /help');
+    assert.equal((await sendTo('web')('/ask what changed?'))[0].text, 'use plain text in the global chat');
+    assert.equal(calls.asked.length, 1);
   }, { reqs: { alpha: mkReq() } });
 });
 
