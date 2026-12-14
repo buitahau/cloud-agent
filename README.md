@@ -631,8 +631,18 @@ unknown project gives 404 `project not found`, any other value 400 `conversation
 project conversation the commands act on that project: `/status` shows it with its status file (`/status <other>`
 still shows another one), `/running` and `/stuck` list only it, `/run <prompt>` runs on it (same dev, deploy and
 disabled rules as `/run <project> <prompt>`), and `#N`, `/answer N` and `/abandon N` only work for its own requests
-(another project's request is refused with a pointer to the global chat). Plain text is not routed yet: it gets the
-reply "plain text is not supported here yet; use /run <prompt> or #N <answer>".
+(another project's request is refused with a pointer to the global chat). **Plain text goes to the project's agent.** If
+the project has an open input request, the text answers it (the same session resumes, reply "#N answered; resume job
+<id> queued"; a bare number picks an option when the request has options, and a number outside the range is refused;
+for a `failed` or `timeout` request the reply says the job was resumed and points to `/run <prompt>` for a fresh job).
+If there is no open request, the text becomes the prompt of a new run ("started job <id> on <project>", with "(queued
+behind <n> job(s))" when other jobs of the project are active). A `/name` that is not a chat command (`/status`,
+`/running`, `/stuck`, `/run`, `/answer`, `/abandon`, `/ask`, `/help`), for example the repo's own `/implement-ticket …`,
+is plain text too, so the repo's `.claude/` commands work from the project chat (in the global chat it still gets
+"unknown command, see /help"). Deploy projects always get a confirmation card (`answer` or `run`) with the exact text;
+nothing runs until Confirm. A disabled project replies "project is disabled". Known limitation: if plain text queues
+run B while job A of the project is running and A then ends with an input request, B fails with "project waits for an
+answer to #N"; answer #N and send the instruction again.
 
 ### Chat assistant (free text)
 

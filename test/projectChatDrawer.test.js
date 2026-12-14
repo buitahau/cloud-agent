@@ -132,7 +132,7 @@ test('010 AC4: the drawer unmounts its body on close and polls only while open',
 });
 
 test('010 AC5: project empty hint; the global page keeps the web conversation', () => {
-  assert.equal(C.projectEmptyHint('alpha'), 'Messages about alpha appear here. Type /help for commands.');
+  assert.match(C.projectEmptyHint('alpha'), /^Messages about alpha appear here\. Plain text goes to the agent: it answers its open question or starts a new job\. Repo slash commands \(e\.g\. \/implement-ticket …\) work too\. Type \/help for commands\.$/);
   assert.equal(C.EMPTY_HINT, 'Type /help for commands');
   assert.match(read('components/chat/MessageList.tsx'), /emptyHint = EMPTY_HINT/);
   assert.match(read('components/chat/ProjectChatDrawer.tsx'), /emptyHint=\{projectEmptyHint\(repoId\)\}/);

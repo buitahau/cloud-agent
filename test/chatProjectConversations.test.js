@@ -7,7 +7,7 @@ import { createChatStore } from '../src/chatStore.js';
 import { createChatCore } from '../src/chat/core.js';
 import { createCommandHandler } from '../src/chat/commands.js';
 import { createChatActions } from '../src/chat/actions.js';
-import { parseConversation, projectOfConversation, createProjectPlainTextHandler, PROJECT_PLAIN_TEXT_REPLY } from '../src/chat/conversations.js';
+import { parseConversation, projectOfConversation } from '../src/chat/conversations.js';
 import { buildDigest } from '../src/digest.js';
 
 const NOW = Date.parse('2026-12-09T12:00:00.000Z');
@@ -48,7 +48,6 @@ async function withProject(fn, { orchestrator } = {}) {
     });
     const deps = digestDeps();
     core.addHandler(createCommandHandler({ getDigest: (o = {}) => buildDigest(deps, { view: 'admin', project: o.project ?? null }), requests, answer, abandon, actions }));
-    core.addHandler(createProjectPlainTextHandler());
     core.addHandler((ctx) => { orchestrator?.(ctx); ctx.reply({ text: 'orchestrator' }); return true; });
     const sendTo = (conversationId) => async (text) => {
       const { id, done } = await core.handleInbound({ conversationId, channel: 'web', author: 'ops', text });
@@ -157,18 +156,6 @@ test('the global chat still answers any project request (AC5)', async () => {
     assert.match((await global('#2 yes'))[0].text, /^#2 answered/);
     assert.equal(calls.answer.length, 1);
   });
-});
-
-test('plain text in a project conversation gets the interim reply and no orchestrator turn; web still reaches it (AC6)', async () => {
-  let turns = 0;
-  await withProject(async ({ send, global }) => {
-    const [r] = await send('what is going on?');
-    assert.equal(r.text, PROJECT_PLAIN_TEXT_REPLY);
-    assert.equal(r.role, 'system');
-    assert.equal(turns, 0);
-    assert.equal((await global('what is going on?'))[0].text, 'orchestrator');
-    assert.equal(turns, 1);
-  }, { orchestrator: () => { turns++; } });
 });
 
 test('a card confirmed from a project conversation posts its result there (AC4)', async () => {
