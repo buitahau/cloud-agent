@@ -9,7 +9,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | Feature | Status | Tasks done | Owner | Spec |
 |---|---|---|---|---|
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
-| agent-resume-needs-input | Todo | 11 / 11 | Reopened 2026-12-14: AC17–AC18 (repo-page Chat button, reply in project chat) delivered by orchestrator-chat 010 and 012 | [spec](agent-resume-needs-input.md) |
+| agent-resume-needs-input | Done | 11 / 11 | Signed off 2026-12-14 (reopened for AC17–AC18, delivered by orchestrator-chat 010 and 012); E2E-1..11 passed | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Done | 4 / 4 | | [spec](project-status-digest.md) |
 | orchestrator-chat | Done | 13 / 13 | Project chat (009–013) signed off 2026-12-14; E2E-1..17 passed | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
