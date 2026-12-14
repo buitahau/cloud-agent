@@ -11,7 +11,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | existing-source-folder | Done | 7 / 7 | | [spec](existing-source-folder.md) |
 | agent-resume-needs-input | Todo | 11 / 11 | Reopened 2026-12-14: AC17–AC18 (repo-page Chat button, reply in project chat) delivered by orchestrator-chat 010 and 012 | [spec](agent-resume-needs-input.md) |
 | project-status-digest | Done | 4 / 4 | | [spec](project-status-digest.md) |
-| orchestrator-chat | In progress | 10 / 13 | Reopened 2026-12-14: project chat (009–013) | [spec](orchestrator-chat.md) |
+| orchestrator-chat | In progress | 11 / 13 | Reopened 2026-12-14: project chat (009–013) | [spec](orchestrator-chat.md) |
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 | default-workspace-option | Done | 2 / 2 | | [spec](default-workspace-option.md) |
 | custom-workspace-path | Done | 7 / 7 | Signed off 2026-12-11; resume jobs now check the folder's `origin` (AC8) | [spec](custom-workspace-path.md) |
@@ -69,7 +69,7 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 008 | [LLM action proposals with human confirmation](../tasks/orchestrator-chat/008-llm-action-proposals.md) | Done | `feat/orchestrator-actions` | Unit 600/600, review approve cycle 2 (0 🔴 / 0 🟡); E2E 2/2 scenarios passed (3/3 tests incl. AC6 gap, `test/e2e-orchestrator-actions.test.js`); task 007 carry-over: the E2E-1 subtest passed in all 10 recorded runs (one earlier run had an unexplained suite-wrapper `not ok`, see task 008) (`test/e2e-orchestrator-lane.test.js`, id `orch-lane-running`); final full re-run of this suite 3/3 passed (tester cycle 2). Depends on 005, 007 |
 | 009 | [Project conversations and project-scoped commands](../tasks/orchestrator-chat/009-project-conversations-and-scoped-commands.md) | Done | `feat/project-chat-api` | Must (MVP of the extension); depends on 005; review 0 🔴 / 0 🟡; E2E 8/8 passed (`test/e2e.test.js`, block "orchestrator-chat 009", 2 runs) |
 | 010 | [Repo page "Chat" button and project chat drawer](../tasks/orchestrator-chat/010-repo-page-chat-drawer.md) | Done | `feat/project-chat-drawer` | Must; depends on 009; frontend only; delivers agent-resume-needs-input AC17; review 0 🔴 / 0 🟡; E2E 6/6 passed (E2E-1..4 plus AC4/AC6 gaps, `test/e2e-project-chat-drawer.test.js`); unit 740/740. E2E-3 asks for the request card with `/stuck` because the notifier posts request events to `web` only until task 011 |
-| 011 | [Job results and notifications in the project chat](../tasks/orchestrator-chat/011-job-results-in-project-chat.md) | Todo | | Must; depends on 009 (010 for the browser E2E) |
+| 011 | [Job results and notifications in the project chat](../tasks/orchestrator-chat/011-job-results-in-project-chat.md) | Done | `feat/job-results-in-project-chat` | Must; depends on 009 (010 for the browser E2E); review 0 🔴 / 0 🟡; E2E 2/2 passed (E2E-1..2, `test/e2e-job-results-project-chat.test.js`; one early run failed on a test race (card still loading), fixed and passed on re-run) |
 | 012 | [Plain text in the project chat: answer the agent or start a new job](../tasks/orchestrator-chat/012-project-chat-reply-or-new-run.md) | Todo | | Must; depends on 009, 011; 010 for the browser E2E; delivers agent-resume-needs-input AC18 |
 | 013 | [`/ask`: the assistant scoped to one project](../tasks/orchestrator-chat/013-project-scoped-assistant.md) | Todo | | Should; depends on 012; 010 for the browser E2E |
 

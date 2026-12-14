@@ -11,7 +11,7 @@ import { createNotifier } from '../src/notifier.js';
 
 const quiet = { error() {}, info() {} };
 
-function setup(fn, { conversations, post } = {}) {
+function setup(fn, { conversations, post, repos } = {}) {
   const db = openDb(':memory:');
   try {
     migrate(db);
@@ -19,7 +19,7 @@ function setup(fn, { conversations, post } = {}) {
     const chat = createChatCore({ chatStore, logger: quiet });
     if (post) chat.post = post;
     const requests = createRequestStore({ db });
-    const notifier = createNotifier({ chat, requests, conversations, logger: quiet });
+    const notifier = createNotifier({ chat, requests, conversations, repos, logger: quiet });
     const store = createJobStore({ onTransition: (j, f, t) => notifier.onTransition(j, f, t), logger: quiet });
     const messages = (conv = 'web') => chatStore.listAfter(conv);
     return fn({ store, requests, messages, chatStore, notifier });
@@ -155,3 +155,136 @@ test('requestStore.getByJob returns the request a job created, or null', () => s
   const rid = mkRequest(requests, job, 'asked', { question: 'q' });
   assert.equal(requests.getByJob(job.id).id, rid);
 }));
+
+// ---- task 011: results in the project chat ----
+const has = { get: (id) => ({ id }) };
+const P = 'project:project-a';
+const proj = (fn, opts = {}) => setup(fn, { repos: has, ...opts });
+
+test('011 AC1/AC4: a succeeded new run posts its result only to project:P', () => proj(({ store, messages }) => {
+  const job = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  finish(store, job, 'succeeded', { result: 'All done.' });
+  assert.equal(messages('web').length, 0);
+  const [m, ...rest] = messages(P);
+  assert.equal(rest.length, 0);
+  assert.equal(m.text, `job ${job.id} succeeded\n\nAll done.`);
+  assert.equal(m.author, 'notifier');
+  assert.equal(m.role, 'system');
+  assert.equal(m.meta.job_id, job.id);
+}));
+
+test('011 AC1/AC4: a succeeded resume job posts "#N resolved" with the result to the project, the old text to web', () => proj(({ store, requests, messages }) => {
+  const orig = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const rid = mkRequest(requests, orig, 'asked', { question: 'q' });
+  const resume = store.create({ prompt: 'yes', branch: 'main', repoId: 'project-a', resumeOf: orig.id, requestId: rid });
+  finish(store, resume, 'succeeded', { result: 'Deployed.' });
+  assert.deepEqual(messages('web').map((m) => m.text), [`#${rid} resolved (job ${resume.id})`]);
+  assert.deepEqual(messages(P).map((m) => m.text), [`#${rid} resolved (job ${resume.id})\n\nDeployed.`]);
+}));
+
+test('011 AC1: a succeeded job that asks for input posts no "succeeded" message', () => proj(({ store, requests, messages }) => {
+  const job = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const rid = mkRequest(requests, job, 'asked', { question: 'Which?' });
+  finish(store, job, 'succeeded', { attention: { reason: 'asked' }, request_id: rid, result: 'thinking' });
+  assert.equal(messages(P).length, 1);
+  assert.match(messages(P)[0].text, /needs your answer/);
+}));
+
+test('011 AC2: results over 8 kB are cut on a character boundary; null or empty shows (no result text)', () => proj(({ store, messages }) => {
+  const long = '€'.repeat(4000); // 12000 bytes, 3 bytes per char
+  const a = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  finish(store, a, 'succeeded', { result: long });
+  const body = messages(P)[0].text.split('\n\n').slice(1).join('\n\n');
+  const suffix = '… (truncated; open the job for the full result)';
+  assert.ok(body.endsWith(suffix));
+  const kept = body.slice(0, -suffix.length);
+  assert.ok(Buffer.byteLength(kept) <= 8192);
+  assert.ok(!kept.includes('\uFFFD'));
+  assert.equal(kept, '€'.repeat(kept.length));
+  assert.equal(kept.length, Math.floor(8192 / 3));
+  const b = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  finish(store, b, 'succeeded', { result: null });
+  const c = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  finish(store, c, 'succeeded', { result: '' });
+  assert.equal(messages(P)[1].text, `job ${b.id} succeeded\n\n(no result text)`);
+  assert.equal(messages(P)[2].text, `job ${c.id} succeeded\n\n(no result text)`);
+}));
+
+test('011 AC3: request, failed and timeout go to both with identical meta; only the project text has the result', () => proj(({ store, requests, messages }) => {
+  const a = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const ra = mkRequest(requests, a, 'asked', { question: 'Which env?', options: ['dev', 'prod'] });
+  finish(store, a, 'succeeded', { attention: { reason: 'asked' }, request_id: ra, result: 'I looked around.\nNEEDS_INPUT: Which env?\nOPTIONS: dev | prod' });
+  const f = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  finish(store, f, 'failed', { error: 'boom', result: 'partial output' });
+  const t = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  finish(store, t, 'timeout', { error: 'slow', result: '' });
+  const w = messages('web'); const p = messages(P);
+  assert.equal(w.length, 3);
+  assert.equal(p.length, 3);
+  for (let i = 0; i < 3; i++) assert.deepEqual(p[i].meta, w[i].meta);
+  assert.deepEqual(p[0].meta.options, ['dev', 'prod']);
+  assert.equal(p[0].meta.request_id, ra);
+  assert.equal(p[0].text, `${w[0].text}\n\nI looked around.`); // NEEDS_INPUT block and OPTIONS line stripped
+  assert.equal(p[1].text, `${w[1].text}\n\npartial output`);
+  assert.equal(p[2].text, w[2].text); // empty result: no suffix
+}));
+
+test('011 AC3: a result that is only the NEEDS_INPUT block adds no suffix; a different question keeps the result', () => proj(({ store, requests, messages }) => {
+  const a = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const ra = mkRequest(requests, a, 'asked', { question: 'Which env?' });
+  finish(store, a, 'succeeded', { attention: { reason: 'asked' }, request_id: ra, result: 'NEEDS_INPUT: Which env?' });
+  const b = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const rb = mkRequest(requests, b, 'asked', { question: 'Short?' });
+  const raw = 'NEEDS_INPUT: Something else?';
+  finish(store, b, 'succeeded', { attention: { reason: 'asked' }, request_id: rb, result: raw });
+  const p = messages(P);
+  assert.equal(p[0].text, messages('web')[0].text);
+  assert.equal(p[1].text, `${messages('web')[1].text}\n\n${raw}`);
+}));
+
+test('011 AC4: no posts during hydrate, and web never gets a succeeded result', () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const chatStore = createChatStore({ db });
+    const chat = createChatCore({ chatStore, logger: quiet });
+    const requests = createRequestStore({ db });
+    let notifier = null;
+    const store = createJobStore({ onTransition: (j, f, t) => notifier?.onTransition(j, f, t), logger: quiet });
+    store.hydrate([{ id: 'job_old', repo_id: 'project-a', status: 'running', prompt: 'p', branch: 'main', created_at: '2026-12-09T00:00:00.000Z' }]);
+    notifier = createNotifier({ chat, requests, repos: has, logger: quiet });
+    assert.equal(chatStore.listAfter(P).length, 0);
+    assert.equal(chatStore.listAfter('web').length, 0);
+  } finally {
+    closeDb(db);
+  }
+});
+
+test('011 AC5: repos.get returning nothing skips the project post but still posts to web', () => setup(({ store, messages }) => {
+  const job = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  finish(store, job, 'failed', { error: 'e', result: 'r' });
+  assert.equal(messages('web').length, 1);
+  assert.equal(messages(P).length, 0);
+  const ok = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  finish(store, ok, 'succeeded', { result: 'r' });
+  assert.equal(messages(P).length, 0);
+}, { repos: { get: () => undefined } }));
+
+test('011 AC5: a post that throws for one conversation does not stop the other', () => {
+  const logged = []; const calls = [];
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const chat = { post: (conv) => { calls.push(conv); if (conv === 'web') throw new Error('db gone'); return 1; } };
+    const notifier = createNotifier({ chat, requests: createRequestStore({ db }), repos: has, logger: { error: (m) => logged.push(m) } });
+    const store = createJobStore({ onTransition: (j, f, t) => notifier.onTransition(j, f, t), logger: quiet });
+    const job = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+    store.transition(job.id, 'pulling');
+    assert.doesNotThrow(() => store.transition(job.id, 'failed', { error: 'e' }));
+    assert.equal(store.get(job.id).status, 'failed');
+    assert.deepEqual(calls, ['web', P]);
+    assert.match(logged[0], /could not post to web/);
+  } finally {
+    closeDb(db);
+  }
+});

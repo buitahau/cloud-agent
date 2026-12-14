@@ -3,11 +3,39 @@
 // transitions only (index.js attaches the notifier after hydrate(), so a restart never replays old events), so each
 // event is posted once. Posts through the chat core, so future channels get them via subscribeOutbound().
 
+import { clipBytes } from './lib/clip.js';
+
 const MAX_ERROR_CHARS = 200;
+const MAX_RESULT_BYTES = 8 * 1024;
+const TRUNCATED = '… (truncated; open the job for the full result)';
+const NO_RESULT = '(no result text)';
 const AUTHOR = 'notifier';
 
 /** First `max` characters, with an ellipsis when cut. */
 const clip = (text, max) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+/** The result cut at 8 kB (UTF-8, on a character boundary); null or empty gives "(no result text)". */
+export function formatResult(result) {
+  if (typeof result !== 'string' || result.trim() === '') return NO_RESULT;
+  return Buffer.byteLength(result) > MAX_RESULT_BYTES ? `${clipBytes(result, MAX_RESULT_BYTES)}${TRUNCATED}` : result;
+}
+
+/**
+ * The result without its NEEDS_INPUT block (and the OPTIONS line after it) when that block repeats `question`.
+ * Anything else is kept as is.
+ */
+function stripQuestion(result, question) {
+  const lines = result.split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i].trimEnd();
+    if (line.startsWith('NEEDS_INPUT:') && line.slice('NEEDS_INPUT:'.length).trim() === (question ?? '').trim()) {
+      const drop = lines[i + 1]?.trimStart().startsWith('OPTIONS:') ? 2 : 1;
+      lines.splice(i, drop);
+      return lines.join('\n');
+    }
+  }
+  return result;
+}
 
 const VERB = Object.freeze({ failed: 'failed', timeout: 'timed out' });
 
@@ -15,51 +43,66 @@ const VERB = Object.freeze({ failed: 'failed', timeout: 'timed out' });
  * @param {Object} deps
  * @param {Pick<import('./chat/core.js').ChatCore, 'post'>} deps.chat
  * @param {Pick<import('./requestStore.js').RequestStore, 'getByJob'>} deps.requests
- * @param {string[]} [deps.conversations=['web']]   every conversation that gets the messages
+ * @param {string[]} [deps.conversations=['web']]   the global conversations that get the existing events
+ * @param {{ get: (id: string) => unknown }} [deps.repos]   when given, `project:<id>` conversations get the messages too (skipped when the repo is gone)
  * @param {{ error: Function }} [deps.logger=console]
  */
-export function createNotifier({ chat, requests, conversations = ['web'], logger = console }) {
-  const send = (msg) => {
-    for (const conversationId of conversations) {
-      try {
-        chat.post(conversationId, { role: 'system', author: AUTHOR, ...msg });
-      } catch (err) {
-        logger.error(`[notifier] could not post to ${conversationId}: ${err?.message ?? err}`);
-      }
+export function createNotifier({ chat, requests, conversations = ['web'], repos, logger = console }) {
+  const post = (conversationId, msg) => {
+    try {
+      chat.post(conversationId, { role: 'system', author: AUTHOR, ...msg });
+    } catch (err) {
+      logger.error(`[notifier] could not post to ${conversationId}: ${err?.message ?? err}`);
     }
   };
 
-  /** The message for a finished job, or null when nobody needs to hear about it. */
+  /**
+   * The messages for a finished job: `global` goes to `conversations`, `project` to `project:<repo>`. Either may be null.
+   * @returns {{ global: object|null, project: object|null }}
+   */
   function describe(job, to) {
     const request = requests.getByJob(job.id);
+    let global = null;
     if (request) {
       let detail;
       if (request.reason === 'asked') detail = ` needs your answer: ${request.question}`;
       else if (request.reason === 'max_turns') detail = ' needs your answer: it hit the turn limit, tell it how to continue';
       else detail = ` ${VERB[request.reason] ?? request.reason}: ${clip(job.error ?? '', MAX_ERROR_CHARS)} (resume possible)`;
-      return { text: `${request.code} ${job.repo_id}${detail}`, request_id: request.id, options: request.options, meta: { job_id: job.id } };
+      global = { text: `${request.code} ${job.repo_id}${detail}`, request_id: request.id, options: request.options, meta: { job_id: job.id } };
+    } else if (to === 'failed' || to === 'timeout') {
+      global = { text: `${job.repo_id}: job ${job.id} ${VERB[to]}: ${clip(job.error ?? '', MAX_ERROR_CHARS)}`, meta: { job_id: job.id } };
     }
-    if (to === 'failed' || to === 'timeout') {
-      return { text: `${job.repo_id}: job ${job.id} ${VERB[to]}: ${clip(job.error ?? '', MAX_ERROR_CHARS)}`, meta: { job_id: job.id } };
+    if (global) {
+      let rest = typeof job.result === 'string' ? job.result : '';
+      if (request?.reason === 'asked') rest = stripQuestion(rest, request.question);
+      const project = rest.trim() === '' ? global : { ...global, text: `${global.text}\n\n${formatResult(rest)}` };
+      return { global, project };
     }
-    if (to === 'succeeded' && job.resume_of && job.request_id != null && !job.attention) {
-      return { text: `#${job.request_id} resolved (job ${job.id})`, meta: { job_id: job.id } };
+    if (to === 'succeeded' && !job.attention) {
+      const resolved = job.resume_of && job.request_id != null;
+      const head = resolved ? `#${job.request_id} resolved (job ${job.id})` : `job ${job.id} succeeded`;
+      return {
+        global: resolved ? { text: head, meta: { job_id: job.id } } : null,
+        project: { text: `${head}\n\n${formatResult(job.result)}`, meta: { job_id: job.id } },
+      };
     }
-    return null;
+    return { global: null, project: null };
   }
 
   return {
     /** Pass as the job store's onTransition. Never throws. */
     onTransition(job, _from, to) {
       if (to !== 'succeeded' && to !== 'failed' && to !== 'timeout') return;
-      let msg;
+      let msgs;
       try {
-        msg = describe(job, to);
+        msgs = describe(job, to);
+        if (msgs.project && !(repos && repos.get(job.repo_id))) msgs.project = null;
       } catch (err) {
         logger.error(`[notifier] could not describe job ${job.id}: ${err?.message ?? err}`);
         return;
       }
-      if (msg) send(msg);
+      if (msgs.global) for (const c of conversations) post(c, msgs.global);
+      if (msgs.project) post(`project:${job.repo_id}`, msgs.project);
     },
   };
 }

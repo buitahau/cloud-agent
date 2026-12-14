@@ -196,7 +196,6 @@ export async function main() {
   const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
   const chatStore = createChatStore({ db });
   const chat = createChatCore({ chatStore, logger: console });
-  notifier = createNotifier({ chat, requests, logger: console });
   const stopChatPruning = startChatPruning({ chatStore, logger: console }); // now and every 24 h
   const repos = createRepoRegistry({
     repoStore,
@@ -212,6 +211,7 @@ export async function main() {
     homeDir: config.homeDir,
     homeDenied: config.homeDenied,
   });
+  notifier = createNotifier({ chat, requests, repos, logger: console }); // after hydrate(): live transitions only
   const runner = createClaudeRunner({
     claudeBin: config.claudeBin,
     permissionMode: config.claudePermissionMode,

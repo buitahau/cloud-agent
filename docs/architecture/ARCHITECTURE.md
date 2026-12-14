@@ -79,7 +79,7 @@ flowchart LR
 | `src/chat/core.js` | Channel-agnostic chat core: authorize, store, run the handler chain, pass replies to outbound listeners. |
 | `src/chat/commands.js` | Slash commands and `#<code>` answers, no claude process. |
 | `src/chat/actions.js` | Pending action cards (`run`, `answer`, `abandon`): proposal validation, confirm/cancel, 24 h expiry, `chat.confirm` / `chat.cancel` audit. |
-| `src/notifier.js` | Templated chat messages from live job transitions (needs input, failed, timed out, resolved). |
+| `src/notifier.js` | Templated chat messages from live job transitions. `web` gets needs input, failed, timed out and resolved; `project:<id>` gets the same plus the result text (8 kB cap) and a "job succeeded" result message for ordinary succeeded jobs. |
 | `src/orchestrator.js` | Free-text lane: one tool-less `claude -p` turn at a time over the digest, with a daily cap ([ADR-0003](../adr/0003-stateless-tool-less-orchestrator.md)). |
 
 ## Sync modes
@@ -223,7 +223,8 @@ command handler first; anything it does not take goes to the orchestrator lane, 
 notifications and action cards are all rows of `chat_messages`. The LLM has no tools: it can only reply and propose one
 action, which is validated and stored as a pending card. A human Confirm re-validates it and runs it through the same
 `submitJob()` / `answerRequest()` / abandon paths as the REST routes. On `deploy` projects, typed commands also need a
-card. Channels other than `web` are refused by the default `authorize` hook.
+card. Channels other than `web` are refused by the default `authorize` hook. The notifier posts job outcomes to `web` and to
+the job's `project:<id>` conversation (skipped when the repo is gone); deleting a project deletes its conversation.
 
 ## Key design decisions
 
