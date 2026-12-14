@@ -18,6 +18,8 @@ import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
 import { createRepoStore } from '../src/repoStore.js';
 import { createRequestStore } from '../src/requestStore.js';
+import { createChatStore } from '../src/chatStore.js';
+import { createChatCore } from '../src/chat/core.js';
 import { inspectFolder } from '../src/gitSync.js';
 import { createGitFixture, git as gitCmd } from '../test-support/gitFixture.js';
 
@@ -813,7 +815,7 @@ const HTTPS_TOKEN = 'ghp_server_secret_1234';
 const wtmp = fs.mkdtempSync(path.join(os.tmpdir(), 'admin-w-'));
 after(() => fs.rmSync(wtmp, { recursive: true, force: true }));
 
-async function withAdminDb(fn, { trustProxy = false, existingSourceRoots = [] } = {}) {
+async function withAdminDb(fn, { trustProxy = false, existingSourceRoots = [], withChat = false } = {}) {
   const db = openDb(':memory:');
   migrate(db);
   const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
@@ -826,11 +828,13 @@ async function withAdminDb(fn, { trustProxy = false, existingSourceRoots = [] } 
   const worker = {
     enqueue() {}, stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0, poke: () => { pokes++; },
   };
-  const adminRouter = createAdminRouter({ config: { ...ADMIN, trustProxy }, store, worker, repos: registry, publicDir: ADMIN_FIXTURE });
+  const chatStore = withChat ? createChatStore({ db }) : undefined;
+  const chat = chatStore ? createChatCore({ chatStore, logger: silent }) : undefined;
+  const adminRouter = createAdminRouter({ config: { ...ADMIN, trustProxy }, store, worker, repos: registry, publicDir: ADMIN_FIXTURE, chat, chatStore });
   const app = createApp({ config: { apiKey: KEY, trustProxy }, store, worker, repos: registry, logger: silent, adminRouter });
   const server = await startServer(app, 0, '127.0.0.1');
   try {
-    await fn({ base: `http://127.0.0.1:${server.address().port}`, store, registry, db, workspaceRoot, pokes: () => pokes });
+    await fn({ base: `http://127.0.0.1:${server.address().port}`, store, registry, chatStore, db, workspaceRoot, pokes: () => pokes });
   } finally {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
@@ -1008,6 +1012,24 @@ test('admin write: DELETE needs no active jobs; history stays filterable', async
     assert.equal(hist.status, 200);
     assert.deepEqual((await hist.json()).jobs.map((x) => x.id), [j.id]);
   });
+});
+
+test('011 AC6: a successful repo delete removes project:<id> messages; a refused one (409) keeps them', async () => {
+  await withAdminDb(async ({ base, store, chatStore }) => {
+    await send(base, 'POST', '/admin/api/repos', LOCAL);
+    const put = (c) => chatStore.append({ conversationId: c, role: 'system', author: 'notifier', text: 'x' });
+    put('project:loc'); put('web'); put('project:other');
+    const j = store.create({ prompt: 'p', branch: 'main', repoId: 'loc' });
+    assert.equal((await send(base, 'DELETE', '/admin/api/repos/loc')).status, 409);
+    assert.equal(chatStore.listAfter('project:loc').length, 1);
+    store.transition(j.id, 'failed', { error: 'x' });
+    assert.equal((await send(base, 'DELETE', '/admin/api/repos/loc')).status, 204);
+    assert.equal(chatStore.listAfter('project:loc').length, 0);
+    assert.equal(chatStore.listAfter('web').length, 1);
+    assert.equal(chatStore.listAfter('project:other').length, 1);
+    assert.equal((await send(base, 'POST', '/admin/api/repos', LOCAL)).status, 201);
+    assert.equal(chatStore.listAfter('project:loc').length, 0);
+  }, { withChat: true });
 });
 
 test('admin write: GET /admin/api/audit lists changes newest first with a cursor, never the token', async () => {

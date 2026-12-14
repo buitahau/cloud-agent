@@ -243,6 +243,11 @@ export function createAdminRouter(deps) {
     api.delete('/repos/:id', (req, res, next) => {
       try {
         repos.remove(req.params.id, ctx(req));
+        try {
+          deps.chatStore?.deleteConversation(`project:${req.params.id}`);
+        } catch (err) {
+          logger.error(`[chat] could not delete the conversation of ${req.params.id}: ${err?.message ?? err}`);
+        }
         res.status(204).end();
       } catch (err) { fail(err, res, next); }
     });

@@ -103,7 +103,10 @@ says why a job failed. More options (branch, live progress) are under [API](#api
 - **Chat** (`/admin/chat`): type `/status`, `/running`, `/stuck` or `/run <project> <prompt>`, or ask a question in
   your own words. `/help` lists the [commands](#chat-commands).
 - **Project chat:** the "Chat" button next to "Run" on a repo page (`/admin/repos/<id>?chat=1`) opens a drawer with that
-  project's own conversation (a red dot shows an open input request). It is read-only history for disabled projects.
+  project's own conversation (a red dot shows an open input request). It is read-only history for disabled projects. When a job of the project finishes, the drawer
+  shows its result text with an "Open job" link (results over 8 kB are cut); a job that needs input, fails or times out
+  also shows the agent's result under the message. The global chat still gets only the short "needs input / failed /
+  resolved" notices. Deleting a project deletes its conversation.
 - **Server deployment:** see [Deploy (Docker + VPS)](#deploy-docker--vps).
 
 ### If it does not start

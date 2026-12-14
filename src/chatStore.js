@@ -49,6 +49,7 @@ export function createChatStore({ db, now = () => new Date().toISOString() }) {
       `DELETE FROM chat_messages WHERE conversation_id = ? AND id <= COALESCE(
          (SELECT id FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?), 0)`,
     ),
+    deleteConv: db.prepare('DELETE FROM chat_messages WHERE conversation_id = ?'),
     conversations: db.prepare('SELECT DISTINCT conversation_id FROM chat_messages'),
     recent: db.prepare('SELECT * FROM (SELECT * FROM chat_messages WHERE conversation_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC'),
     recentUpTo: db.prepare('SELECT * FROM (SELECT * FROM chat_messages WHERE conversation_id = ? AND id <= ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC'),
@@ -142,6 +143,11 @@ export function createChatStore({ db, now = () => new Date().toISOString() }) {
      * @returns {number} rows deleted
      */
     prune,
+
+    /** Delete every message of a conversation. @returns {number} rows deleted */
+    deleteConversation(conversationId) {
+      return Number(q.deleteConv.run(conversationId).changes);
+    },
 
     /** prune() for every conversation. @returns {number} rows deleted */
     pruneAll(keep = DEFAULT_KEEP) {

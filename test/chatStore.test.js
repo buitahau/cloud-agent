@@ -70,6 +70,18 @@ test('pruneAll prunes every conversation; default keep is 5000 (AC5)', () => wit
   assert.equal(s.listAfter('other').length, 1);
 }));
 
+test('011 AC6: deleteConversation removes only that conversation; pruneAll covers project conversations', () => withStore((s) => {
+  s.append(user('a', 'project:p')); s.append(user('b', 'project:p')); s.append(user('c', 'web')); s.append(user('d', 'project:q'));
+  assert.equal(s.deleteConversation('project:p'), 2);
+  assert.equal(s.listAfter('project:p').length, 0);
+  assert.equal(s.listAfter('web').length, 1);
+  assert.equal(s.listAfter('project:q').length, 1);
+  assert.equal(s.deleteConversation('project:p'), 0);
+  for (let i = 1; i <= 6; i++) s.append(user(`q${i}`, 'project:q'));
+  assert.equal(s.pruneAll(3), 4);
+  assert.deepEqual(s.listAfter('project:q').map((m) => m.text), ['q4', 'q5', 'q6']);
+}));
+
 test('startChatPruning prunes at start and every 24 h; stop clears the timer (AC5)', () => withStore((s) => {
   for (let i = 0; i < 5; i++) s.append(user(`m${i}`));
   let timer; let cleared = false;
