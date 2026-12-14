@@ -101,7 +101,7 @@ says why a job failed. More options (branch, live progress) are under [API](#api
 - **When the agent needs a decision:** a warning appears on Overview. Answer it on the job page or in the chat, and
   the same session resumes (see [Answering a request](#answering-a-request)).
 - **Chat** (`/admin/chat`): type `/status`, `/running`, `/stuck` or `/run <project> <prompt>`, or ask a question in
-  your own words. `/help` lists the [commands](#chat-commands).
+  your own words (in a project chat, `/ask <question>` does this for that project). `/help` lists the [commands](#chat-commands).
 - **Project chat:** the "Chat" button next to "Run" on a repo page (`/admin/repos/<id>?chat=1`) opens a drawer with that
   project's own conversation (a red dot shows an open input request). It is read-only history for disabled projects. When a job of the project finishes, the drawer
   shows its result text with an "Open job" link (results over 8 kB are cut); a job that needs input, fails or times out
@@ -640,7 +640,12 @@ behind <n> job(s))" when other jobs of the project are active). A `/name` that i
 `/running`, `/stuck`, `/run`, `/answer`, `/abandon`, `/ask`, `/help`), for example the repo's own `/implement-ticket …`,
 is plain text too, so the repo's `.claude/` commands work from the project chat (in the global chat it still gets
 "unknown command, see /help"). Deploy projects always get a confirmation card (`answer` or `run`) with the exact text;
-nothing runs until Confirm. A disabled project replies "project is disabled". Known limitation: if plain text queues
+nothing runs until Confirm. `/ask <question>` runs one turn of the assistant (the same tool-less lane, timeout and daily
+cap as the global chat) with only this project's digest (with its status file) and this conversation's last 12
+messages; a proposed action for another project is rejected ("this chat is for <id>"), one for this project becomes a
+card to Confirm. At the daily cap `/ask` replies "daily assistant limit reached; slash commands still work" while plain
+text still goes to the agent; `/ask` alone replies "usage: /ask <question>", and in the global chat "use plain text in
+the global chat". In a disabled project plain text replies "project is disabled"; `/ask` still works there. Known limitation: if plain text queues
 run B while job A of the project is running and A then ends with an input request, B fails with "project waits for an
 answer to #N"; answer #N and send the instruction again.
 

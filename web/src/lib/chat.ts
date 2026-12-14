@@ -10,7 +10,7 @@ export const CHAT_PAGE_SIZE = 100;
 export const EMPTY_HINT = 'Type /help for commands';
 export const WEB_CONVERSATION = 'web';
 export const projectConversation = (repoId: string) => `project:${repoId}`;
-export const projectEmptyHint = (repoId: string) => `Messages about ${repoId} appear here. Plain text goes to the agent: it answers its open question or starts a new job. Repo slash commands (e.g. /implement-ticket …) work too. Type /help for commands.`;
+export const projectEmptyHint = (repoId: string) => `Messages about ${repoId} appear here. Plain text goes to the agent: it answers its open question or starts a new job. Repo slash commands (e.g. /implement-ticket …) work too. Use /ask <question> to ask the assistant about this project. Type /help for commands.`;
 export const DISABLED_PROJECT_NOTE = 'Project is disabled; enable it to send messages';
 
 export const byteLength = (s: string) => new TextEncoder().encode(s).length;

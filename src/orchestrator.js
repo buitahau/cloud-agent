@@ -74,17 +74,19 @@ export function namedProjects(text, ids) {
 }
 
 /**
- * @param {{ digestText: string, history: Array<{ role: string, author: string|null, text: string }> }} input
+ * @param {{ digestText: string, history: Array<{ role: string, author: string|null, text: string }>, project?: string|null }} input
+ *        `project`: the conversation is about that project only (`/ask` in a project chat)
  * @returns {string}
  */
-export function buildPrompt({ digestText, history }) {
+export function buildPrompt({ digestText, history, project = null }) {
   const lines = history.map((m) => {
     const who = m.role === 'user' ? `user${m.author ? ` (${m.author})` : ''}` : (m.author ?? m.role);
     const clipped = m.text.length > MAX_HISTORY_CHARS ? `${m.text.slice(0, MAX_HISTORY_CHARS)}...` : m.text;
     return `[${who}] ${clipped.replace(/\r?\n/g, ' \u23ce ')}`; // one line per message: no forged "[user]" lines
   });
   const safeDigest = digestText.replace(/<(\/?)digest>/gi, '&lt;$1digest>'); // the untrusted block cannot be closed from inside
-  return `${INSTRUCTIONS}\n\n<digest>\n${safeDigest}\n</digest>\n\nConversation (oldest first, the last line is the message to answer):\n${lines.join('\n')}\n`;
+  const scope = project ? `\nThis conversation is about project ${project} only.` : '';
+  return `${INSTRUCTIONS}${scope}\n\n<digest>\n${safeDigest}\n</digest>\n\nConversation (oldest first, the last line is the message to answer):\n${lines.join('\n')}\n`;
 }
 
 /**
@@ -158,21 +160,35 @@ export function createOrchestrator(opts) {
 
   const fail = (ctx, reason) => ctx.reply({ role: 'system', author: AUTHOR, text: `assistant unavailable (${reason})` });
 
-  function digestFor(ctx) {
-    const full = getDigest();
-    const named = namedProjects(ctx.text, full.projects.map((p) => p.id));
-    if (named.length !== 1) return renderDigestText(full);
-    const one = getDigest({ project: named[0] });
+  /** One project's digest with its status file. */
+  function projectDigest(id) {
+    const one = getDigest({ project: id });
     const body = renderDigestText(one);
     const [p] = one.projects;
     return p?.status_text == null ? body : `${body}\n\n--- status file${p.status_truncated ? ' (truncated)' : ''} ---\n${p.status_text}`;
+  }
+
+  function digestFor(ctx) {
+    if (ctx.project) return projectDigest(ctx.project); // `/ask` in a project chat: only this project
+    const full = getDigest();
+    const named = namedProjects(ctx.text, full.projects.map((p) => p.id));
+    if (named.length !== 1) return renderDigestText(full);
+    return projectDigest(named[0]);
   }
 
   /** The reply message of a parsed turn: a valid proposal becomes a pending card, an invalid one a suffix. */
   function withProposal(ctx, parsed) {
     const base = { role: 'assistant', author: AUTHOR, text: parsed.reply };
     if (parsed.action === undefined || !actions) return base;
-    const v = actions.validateProposal(parsed.action);
+    // project chat: scope first, so another project's state (disabled, unknown, request ids) is never revealed
+    const raw = /** @type {any} */ (parsed.action);
+    const target = typeof raw?.project === 'string' ? raw.project.trim().toLowerCase() : null;
+    if (ctx.project && target !== null && target !== ctx.project) {
+      const why = `this chat is for ${ctx.project}`;
+      logger.info?.(`[orchestrator] proposed action rejected: ${why}`);
+      return { ...base, text: `${parsed.reply} (proposed action rejected: ${why})` };
+    }
+    const v = actions.validateProposal(raw);
     if (!v.ok) {
       logger.info?.(`[orchestrator] proposed action rejected: ${v.reason}`);
       return { ...base, text: `${parsed.reply} (proposed action rejected: ${v.reason})` };
@@ -188,7 +204,7 @@ export function createOrchestrator(opts) {
     }
     let prompt;
     try {
-      prompt = buildPrompt({ digestText: digestFor(ctx), history: chatStore.recentUpTo(ctx.conversationId, ctx.message.id, HISTORY_MESSAGES) });
+      prompt = buildPrompt({ digestText: digestFor(ctx), history: chatStore.recentUpTo(ctx.conversationId, ctx.message.id, HISTORY_MESSAGES), project: ctx.project });
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     } catch (err) {
       logger.error(`[orchestrator] cannot prepare turn: ${err.message}`);
@@ -238,13 +254,18 @@ export function createOrchestrator(opts) {
     }
   }
 
+  const enqueue = (ctx) => {
+    queue.push(ctx);
+    void pump();
+    return true;
+  };
+
   return {
     /** Chat core handler: takes every message not handled before (free text). */
-    handler(ctx) {
-      queue.push(ctx);
-      void pump();
-      return true;
-    },
+    handler: enqueue,
+
+    /** `/ask <question>` in a project chat: one scoped turn on the same FIFO lane, cap and timeout (scope comes from ctx.project). */
+    ask: enqueue,
 
     /** Turns left today (never negative). */
     turnsLeft: () => Math.max(0, dailyTurns - used()),
