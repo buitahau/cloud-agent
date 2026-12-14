@@ -3463,11 +3463,21 @@ describe('orchestrator-chat 009: project conversations through the admin chat AP
     assert.equal(jobs.jobs.length, 0, JSON.stringify(jobs.jobs));
   });
 
-  test('gap (AC6): plain text in a project conversation gets the interim system reply and no orchestrator turn', async () => {
+  // Task 009's interim hint (PLAIN_TEXT_REPLY) was replaced by task 012: with no open request, plain text in a
+  // project conversation starts a new run on the project with that text (the hint must no longer appear).
+  test('gap (AC6, task 012): plain text in a project conversation with no open request starts a new run, not the task-009 hint', async () => {
+    const jobsBefore = (await (await admin('GET', '/admin/api/jobs?repo=e2e-chat-b')).json()).jobs.length;
     const res = await postChat('project:e2e-chat-b', 'hello, what is going on here');
     const { id } = JSON.parse(await res.text());
     assert.equal(res.status, 202);
-    const reply = await replyMatching('project:e2e-chat-b', id, new RegExp(PLAIN_TEXT_REPLY.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-    assert.equal(reply.role ?? reply.author, 'system', JSON.stringify(reply));
+    const reply = await replyMatching('project:e2e-chat-b', id, /job|queued|running/i);
+    assert.equal(reply.author, 'commands', JSON.stringify(reply));
+    assert.ok(reply.meta?.job_id, `the reply names the started job: ${JSON.stringify(reply)}`);
+    assert.ok(!reply.text.includes(PLAIN_TEXT_REPLY), `the task-009 hint is still shown:\n${reply.text}`);
+    const jobs = await until(async () => {
+      const list = (await (await admin('GET', '/admin/api/jobs?repo=e2e-chat-b')).json()).jobs;
+      return list.length > jobsBefore ? list : null;
+    }, 'a new job for e2e-chat-b');
+    assert.equal(jobs.length, jobsBefore + 1, 'exactly one new job for the plain text');
   });
 });

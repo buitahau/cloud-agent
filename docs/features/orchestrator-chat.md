@@ -1,7 +1,7 @@
 # Orchestrator chat
 
 - **Slug:** `orchestrator-chat`
-- **Status:** In progress
+- **Status:** Done
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/orchestrator-chat/`)
 - **Tasks:** [docs/tasks/orchestrator-chat/](../tasks/orchestrator-chat/)
 - **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [needs-input-resume-flow diagram](../diagram/needs-input-resume-flow.md); [agent-resume-needs-input](agent-resume-needs-input.md); [project-status-digest](project-status-digest.md); `docs/architecture/claude-cli-contract.md`; [ADR-0003 Stateless, tool-less orchestrator that only proposes actions](../adr/0003-stateless-tool-less-orchestrator.md)
@@ -174,8 +174,8 @@ E2E setup: chat flows are driven by the tester agent's browser tool ([existing-s
 ## Completion checklist
 - [x] [developer] All tasks in [docs/tasks/orchestrator-chat/](../tasks/orchestrator-chat/) are `Done` (001–013) — progress.md rows 001–013 Done · 2026-12-14
 - [x] [developer] Every acceptance criterion (AC1–AC20) is met and ticked — all ticked in this spec · 2026-12-14
-- [ ] [tester] All E2E scenarios (E2E-1 to E2E-17) pass against the real service and claude CLI (chat page and project chat drawer in a real browser)
-- [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` (Q1–Q20)
+- [x] [tester] All E2E scenarios (E2E-1 to E2E-17) pass against the real service and claude CLI (chat page and project chat drawer in a real browser) — 17/17 scenarios passed in the final run: 13 suites, 74 passed, 8 skipped by design (documented gap tests), 0 failed; `E2E=1 node --test test/<suite>.test.js` for the 12 orchestrator-chat suites, and `node --test --test-name-pattern="orchestrator-chat 009" test/e2e.test.js` · 2026-12-14
+- [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` (Q1–Q20) — Q1–Q20 each carry an `Assumption:` · 2026-12-14
 - [x] [developer] ADR for the orchestrator design exists and is linked above — ADR-0003 `docs/adr/0003-stateless-tool-less-orchestrator.md`, linked in Related ADRs · 2026-12-09
-- [ ] [developer] `progress.md`, README (chat commands, env vars, project chat), `.env.example` and `docs/architecture/ARCHITECTURE.md` (project conversations, notifier targets) are up to date
-- [ ] [developer] [agent-resume-needs-input](agent-resume-needs-input.md) AC17–AC18 (delivered by tasks 010 and 012) are ticked there
+- [x] [developer] `progress.md`, README (chat commands, env vars, project chat), `.env.example` and `docs/architecture/ARCHITECTURE.md` (project conversations, notifier targets) are up to date — README chat/project chat/`/ask` sections, `ORCHESTRATOR_*` in `.env.example`, ARCHITECTURE notifier and project conversations checked · 2026-12-14
+- [x] [developer] [agent-resume-needs-input](agent-resume-needs-input.md) AC17–AC18 (delivered by tasks 010 and 012) are ticked there — both ticked · 2026-12-14
