@@ -4,7 +4,7 @@
 // the deploy-project cards need `actions` (src/chat/actions.js, task 005), without it /run is delegated.
 
 import { renderDigestText, duration } from '../digest.js';
-import { parseAnswer } from '../jobs.js';
+import { createAnswerReply, NOT_OPEN } from './answerReply.js';
 
 /** Commands answered here. */
 export const COMMANDS = Object.freeze([
@@ -26,7 +26,6 @@ export const PROJECT_COMMANDS = Object.freeze([
   ['/run <prompt>', 'start a run on this project'],
   ['/help', 'this list'],
 ]);
-const NOT_OPEN = 'already answered or abandoned';
 const codeOf = (token) => {
   const m = /^#?(\d{1,16})$/.exec(token ?? '');
   return m ? Number(m[1]) : null;
@@ -45,6 +44,12 @@ export function parseCommand(text) {
   return { name: m[1].toLowerCase(), args: (m[2] ?? '').trim() };
 }
 
+/** Names handled by the command handler; any other `/name` is an unknown command (plain text in a project chat). */
+export const KNOWN_COMMANDS = Object.freeze(['status', 'running', 'stuck', 'answer', 'abandon', 'run', 'ask', 'help']);
+export const isKnownCommand = (name) => name.startsWith('#') || KNOWN_COMMANDS.includes(name);
+/** The last line of `/help` in a project conversation. */
+export const PROJECT_PLAIN_TEXT_RULE = 'Plain text (and repo slash commands such as /implement-ticket …) goes to the agent: it answers the open question #N, or starts a new job.';
+
 const text = (t, command) => ({ text: t, author: 'commands', meta: { command } });
 
 /**
@@ -59,6 +64,7 @@ const text = (t, command) => ({ text: t, author: 'commands', meta: { command } }
  */
 export function createCommandHandler({ getDigest, requests, answer, abandon, actions }) {
   const requestsEnabled = Boolean(requests && answer && abandon);
+  const answerReply = createAnswerReply({ answer, actions });
   const status = (ctx, args) => {
     const id = args.split(/\s+/)[0].toLowerCase() || ctx.project || '';
     if (!id) return renderDigestText(getDigest());
@@ -101,18 +107,7 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     const request = requests.get(id);
     if (!request) return `request #${id} not found`;
     if (ctx.project && request.repo_id !== ctx.project) return foreign(id, request);
-    if (actions?.projectType(request.repo_id) === 'deploy') {
-      // Deploy projects: the exact text goes on a card; nothing runs until Confirm.
-      if (request.state !== 'open') return `#${id}: ${NOT_OPEN}`;
-      const picked = parseAnswer(request.options.length > 0 && /^\d{1,6}$/.test(rest) ? { option: Number(rest) } : { text: rest }, request.options);
-      if (!picked.ok) return `#${id}: ${picked.error}`;
-      return actions.card(ctx, { type: 'answer', project: request.repo_id, request_id: id, text: picked.prompt });
-    }
-    const body = request.options.length > 0 && /^\d{1,6}$/.test(rest) ? { option: Number(rest) } : { text: rest };
-    const out = answer({ id, body, actor: ctx.author });
-    if (out.ok) return { body: `#${id} answered; resume job ${out.job.id} queued`, meta: { job_id: out.job.id } };
-    const hint = out.body.fallback === 'fresh-run' ? '; use fresh run on the job page' : '';
-    return { body: `#${id}: ${out.body.error}${hint}`, meta: hint ? { job_id: request.job_id } : {} };
+    return answerReply(ctx, request, rest);
   };
 
   const abandonCmd = (ctx, args) => {
@@ -128,12 +123,17 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     return abandon(id, { actor: ctx.author }) ? `#${id} abandoned` : `#${id}: ${NOT_OPEN}`;
   };
 
-  const help = (ctx) => (ctx.project ? PROJECT_COMMANDS : COMMANDS).map(([usage, desc]) => `${usage} — ${desc}`).join('\n');
+  const help = (ctx) => {
+    const lines = (ctx.project ? PROJECT_COMMANDS : COMMANDS).map(([usage, desc]) => `${usage} — ${desc}`);
+    return (ctx.project ? [...lines, PROJECT_PLAIN_TEXT_RULE] : lines).join('\n');
+  };
 
   /** @type {(ctx: import('./core.js').InboundContext) => boolean} */
   return (ctx) => {
     const cmd = parseCommand(ctx.text);
     if (!cmd) return false;
+    // In a project chat an unknown /name is plain text for the project agent (task 012).
+    if (ctx.project && !isKnownCommand(cmd.name)) return false;
     const isRequestCmd = cmd.name.startsWith('#') || cmd.name === 'answer' || cmd.name === 'abandon';
     if ((cmd.name === 'run' && !actions) || (isRequestCmd && !requestsEnabled)) return false;
     const reply = (body, name) => {
@@ -161,6 +161,8 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
       case 'running': return reply(running(ctx), 'running');
       case 'stuck': return reply(stuck(ctx), 'stuck');
       case 'help': return reply(help(ctx), 'help');
+      case 'ask': // known in the web chat only from task 013 on; in a project chat it is reserved already
+        return ctx.project ? reply('/ask is not available yet', 'ask') : reply('unknown command, see /help', 'unknown');
       default: return reply('unknown command, see /help', 'unknown');
     }
   };

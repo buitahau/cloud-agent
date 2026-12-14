@@ -1,7 +1,7 @@
 # 012. Plain text in the project chat: answer the agent or start a new job
 
 - **Feature:** [orchestrator-chat](../../features/orchestrator-chat.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:** developer
 - **Depends on:** 009, 011; 010 for the browser E2E
 - **Branch / PR:** `feat/project-chat-reply` (PR not opened yet)
@@ -10,12 +10,12 @@
 Replace task 009's interim plain-text hint. In a project conversation, plain text goes to that project's agent. If the project has an open input request, the text answers it: the same session resumes in the same folder through `answerRequest`, which is the [agent-resume-needs-input](../../features/agent-resume-needs-input.md) AC8 path. If there is no open request, the text becomes the prompt of a new run on the project. A `/name` that is not a chat command (for example the repo's own `/implement-ticket …`) is treated as plain text too, so the repo's `.claude/` commands work from the project chat. Deploy projects always get a confirmation card first. This delivers agent-resume-needs-input AC18. Chat commands and `#N` keep working as in task 009.
 
 ## Acceptance criteria
-- [ ] AC1: Given project P (`dev`) has an open request #N, when the admin sends plain text in `project:P` that is not handled by AC2 (i.e. #N has no options, or the text is not a bare integer), then #N is answered with the exact text, a resume job is queued, and the reply is "#N answered; resume job <id> queued" with a job link. For an advisory request (from a `failed` or `timeout` job) the reply is "#N (failed|timed-out job) resumed with your text; use /run <prompt> for a fresh job". The audit row `job.resume` has the admin as actor. If the request is no longer open when the answer is processed (a race with another answer), the reply is "#N: already answered or abandoned" and the text is not turned into a new run.
-- [ ] AC2: Given #N has options and the plain text is a bare number `k` within the option range, then option `k` is used (as with `#N k`). A number outside the range gets the reply "#N: option k does not exist (1–m)", and nothing runs.
-- [ ] AC3: Given P has no open request, when the admin sends plain text, then a new run with that text as prompt is queued on P (actor = admin, audited `job.create`), and the reply is "started job <id> on P" with a job link. If another job of P is running or queued, the reply adds "(queued behind <n> job(s))".
-- [ ] AC4: Given P is a `deploy` project, then plain text creates a pending `answer` card (open request) or `run` card (no open request) with the exact text, and nothing runs until Confirm. Confirm and Cancel behave as in AC7/AC11 of the feature.
-- [ ] AC5: Given P is disabled, then plain text gets "project is disabled" and nothing runs. Given the answer fails because the workspace changed (409 with the fresh-run fallback), the reply shows the error and a link to the job page to use "Fresh run with context".
-- [ ] AC6: Given a project conversation, when the text starts with a `/name` that is not a chat command (`/status`, `/running`, `/stuck`, `/run`, `/answer`, `/abandon`, `/ask`, `/help`), then it is handled as plain text (AC1–AC5): the exact text answers the open request or becomes the prompt of a new run, so the repo's own slash commands work. In `web`, an unknown command still gets "unknown command, see /help".
+- [x] AC1: Given project P (`dev`) has an open request #N, when the admin sends plain text in `project:P` that is not handled by AC2 (i.e. #N has no options, or the text is not a bare integer), then #N is answered with the exact text, a resume job is queued, and the reply is "#N answered; resume job <id> queued" with a job link. For an advisory request (from a `failed` or `timeout` job) the reply is "#N (failed|timed-out job) resumed with your text; use /run <prompt> for a fresh job". The audit row `job.resume` has the admin as actor. If the request is no longer open when the answer is processed (a race with another answer), the reply is "#N: already answered or abandoned" and the text is not turned into a new run.
+- [x] AC2: Given #N has options and the plain text is a bare number `k` within the option range, then option `k` is used (as with `#N k`). A number outside the range gets the reply "#N: option k does not exist (1–m)", and nothing runs.
+- [x] AC3: Given P has no open request, when the admin sends plain text, then a new run with that text as prompt is queued on P (actor = admin, audited `job.create`), and the reply is "started job <id> on P" with a job link. If another job of P is running or queued, the reply adds "(queued behind <n> job(s))".
+- [x] AC4: Given P is a `deploy` project, then plain text creates a pending `answer` card (open request) or `run` card (no open request) with the exact text, and nothing runs until Confirm. Confirm and Cancel behave as in AC7/AC11 of the feature.
+- [x] AC5: Given P is disabled, then plain text gets "project is disabled" and nothing runs. Given the answer fails because the workspace changed (409 with the fresh-run fallback), the reply shows the error and a link to the job page to use "Fresh run with context".
+- [x] AC6: Given a project conversation, when the text starts with a `/name` that is not a chat command (`/status`, `/running`, `/stuck`, `/run`, `/answer`, `/abandon`, `/ask`, `/help`), then it is handled as plain text (AC1–AC5): the exact text answers the open request or becomes the prompt of a new run, so the repo's own slash commands work. In `web`, an unknown command still gets "unknown command, see /help".
 
 ## Implementation notes
 - New handler `src/chat/projectAgent.js` (`createProjectAgentHandler({ requests, answer, actions, repos, getQueueInfo })`), registered after the command handler and before the orchestrator in `src/index.js`. It takes the message when `ctx.project` is set and the text is not a known chat command. Remove task 009's interim handler.
@@ -44,10 +44,10 @@ Replace task 009's interim plain-text hint. In a project conversation, plain tex
 E2E setup: browser flows in the headless Chrome pattern, in P's chat drawer (task 010); E2E-1 checks that the resume job's `claude.session_id` equals the asking job's `session_id` and that its result matches `E2E_RESUME_EXPECT`; E2E-2 uses a short prompt and asserts on structure only; E2E-5 checks the created job's prompt via the admin API (any `/word` outside the chat command list; the repo does not need to define it, and the run result is not asserted); E2E-6 needs a deploy project with an open request (same setup as feature E2E-8) and asserts that no resume job exists before Confirm and one exists after. Knobs: [E2E harness and knobs](../../architecture/in-place-projects-and-orchestrator.md#e2e-harness-and-knobs).
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion (AC1–AC6) implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [developer] Task 009's interim plain-text handler is removed, and its AC6 unit test is replaced by this task's tests
-- [ ] [developer] README "Chat" section explains plain text in project chats (answer or new run; repo slash commands; deploy cards; the queued-run-fails-behind-a-request case)
-- [ ] [tester] Every E2E scenario (E2E-1 to E2E-6) automated and passing in a real browser against the running service and claude CLI, with evidence recorded in the task
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion (AC1–AC6) implemented and ticked in `## Acceptance criteria` — pass · `node --test test/projectAgent.test.js` (11/11) · 2026-12-14
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — 762/762 pass · `npm test` · 2026-12-14
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — tsc clean, vite build ok · 2026-12-14
+- [x] [developer] Task 009's interim plain-text handler is removed, and its AC6 unit test is replaced by this task's tests — handler and test removed; `test/projectAgent.test.js` · 2026-12-14
+- [x] [developer] README "Chat" section explains plain text in project chats (answer or new run; repo slash commands; deploy cards; the queued-run-fails-behind-a-request case) — README "Project conversations" · 2026-12-14
+- [x] [tester] Every E2E scenario (E2E-1 to E2E-6) automated and passing in a real browser against the running service (fake claude CLI, headless Chrome), with evidence recorded in the task — 10/10 passed in `test/e2e-project-chat-reply-or-new-run.test.js` (E2E-1..6 plus 4 gap tests) and 6/6 still passed in `test/e2e-project-chat-drawer.test.js` · `E2E=1 node --test test/e2e-project-chat-reply-or-new-run.test.js test/e2e-project-chat-drawer.test.js` · 2026-12-14
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

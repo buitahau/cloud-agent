@@ -31,7 +31,7 @@ const ADMIN_PASS = 'e2e-admin-password-0123';
 const BASIC = `Basic ${Buffer.from(`${ADMIN_USER}:${ADMIN_PASS}`).toString('base64')}`;
 // The instance runs with ORCHESTRATOR_DAILY_TURNS=0, so free text gets this fixed reply and no claude process starts.
 const LIMIT_REPLY = 'daily assistant limit reached; slash commands still work'; // src/orchestrator.js LIMIT_REPLY
-const EMPTY_HINT = 'Messages about {id} appear here. Type /help for commands.'; // web/src/lib/chat.ts projectEmptyHint
+const EMPTY_HINT = 'Messages about {id} appear here. Plain text goes to the agent: it answers its open question or starts a new job. Repo slash commands (e.g. /implement-ticket …) work too. Type /help for commands.'; // web/src/lib/chat.ts projectEmptyHint
 const DISABLED_NOTE = 'Project is disabled; enable it to send messages'; // web/src/lib/chat.ts DISABLED_PROJECT_NOTE
 
 let tmp = '';
