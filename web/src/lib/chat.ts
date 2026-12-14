@@ -8,6 +8,10 @@ export const CHAT_POLL_IDLE_MS = 5000;
 /** Messages per request; used by the API call and the paging loop. */
 export const CHAT_PAGE_SIZE = 100;
 export const EMPTY_HINT = 'Type /help for commands';
+export const WEB_CONVERSATION = 'web';
+export const projectConversation = (repoId: string) => `project:${repoId}`;
+export const projectEmptyHint = (repoId: string) => `Messages about ${repoId} appear here. Type /help for commands.`;
+export const DISABLED_PROJECT_NOTE = 'Project is disabled; enable it to send messages';
 
 export const byteLength = (s: string) => new TextEncoder().encode(s).length;
 
@@ -81,6 +85,74 @@ export function createPollGate() {
       if (again) { again = false; return 'rerun'; }
       return 'schedule';
     },
+  };
+}
+
+export type ChatPollerOptions = {
+  conversation: string;
+  fetchAfter: (after: number, conversation: string) => Promise<ChatMessage[]>;
+  /** New message list (after a poll or a card state patch). */
+  onUpdate: (messages: ChatMessage[]) => void;
+  /** A poll succeeded (clears any error, marks loaded). */
+  onSuccess: () => void;
+  onError: (e: unknown) => void;
+  schedule?: (fn: () => void, ms: number) => unknown;
+  cancel?: (handle: unknown) => void;
+};
+
+/**
+ * The polling state machine of one conversation: cursor (its own message list), poll gate and timer. One poller
+ * serves one effect run; `stop()` makes every poll still in flight a no-op (no state write, no timer), so a response
+ * that arrives after a conversation switch or an unmount is dropped and only one timer loop ever exists.
+ * Nothing runs until `start()`.
+ */
+export function createChatPoller(o: ChatPollerOptions) {
+  const schedule = o.schedule ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+  const cancel = o.cancel ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+  const gate = createPollGate();
+  let messages: ChatMessage[] = [];
+  let stopped = false;
+  let timer: unknown;
+
+  async function poll(): Promise<void> {
+    if (stopped || !gate.request()) return;
+    cancel(timer);
+    try {
+      let batch = await o.fetchAfter(afterCursor(messages), o.conversation);
+      let next = mergeMessages(messages, batch);
+      // Page through a long backlog.
+      while (batch.length >= CHAT_PAGE_SIZE && !stopped) {
+        batch = await o.fetchAfter(next[next.length - 1].id, o.conversation);
+        next = mergeMessages(next, batch);
+      }
+      if (stopped) return;
+      messages = next;
+      o.onUpdate(next);
+      o.onSuccess();
+    } catch (e) {
+      if (!stopped) o.onError(e);
+    } finally {
+      const again = gate.done();
+      if (!stopped) {
+        if (again === 'rerun') void poll();
+        else timer = schedule(() => void poll(), pollInterval(messages));
+      }
+    }
+  }
+
+  return {
+    start: () => poll(),
+    poll,
+    stop() { stopped = true; cancel(timer); },
+    /** Show a card's new state at once; the poll never refetches a message older than the cursor. */
+    patchActionState(id: number, state: ActionState) {
+      if (stopped) return;
+      const next = patchActionState(messages, id, state);
+      if (next === messages) return;
+      messages = next;
+      o.onUpdate(next);
+    },
+    get messages() { return messages; },
   };
 }
 

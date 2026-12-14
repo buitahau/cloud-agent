@@ -2,63 +2,42 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { fetchChatAfter } from '../api/queries';
 import { errorMessage } from '../api/client';
 import type { ActionState, ChatMessage } from '../api/types';
-import { afterCursor, CHAT_PAGE_SIZE, createPollGate, mergeMessages, patchActionState, pollInterval } from '../lib/chat';
+import { createChatPoller, WEB_CONVERSATION } from '../lib/chat';
 
 /**
- * The web conversation. Polls `?after=<cursor>` every 1.5 s while the last user message is pending, else every 5 s,
- * and merges by id so nothing is shown twice. `refresh()` polls now (after a send).
+ * One conversation (default `web`; a project drawer passes `project:<id>`). Polls only while `enabled`. Polls `?after=<cursor>` every 1.5 s while the last user message is pending, else every 5 s,
+ * and merges by id so nothing is shown twice. `refresh()` polls now (after a send). The polling logic lives in
+ * `createChatPoller`; each effect run owns one poller and stops it on cleanup.
  */
-export function useChatMessages() {
+export function useChatMessages(conversation: string = WEB_CONVERSATION, enabled = true) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const ref = useRef<ChatMessage[]>([]);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const alive = useRef(true);
-  const gate = useRef(createPollGate());
+  const poller = useRef<ReturnType<typeof createChatPoller> | null>(null);
 
-  const poll = useCallback(async () => {
-    if (!gate.current.request()) return;
-    clearTimeout(timer.current);
-    try {
-      let batch = await fetchChatAfter(afterCursor(ref.current));
-      let next = mergeMessages(ref.current, batch);
-      // Page through a long backlog.
-      while (batch.length >= CHAT_PAGE_SIZE && alive.current) {
-        batch = await fetchChatAfter(next[next.length - 1].id);
-        next = mergeMessages(next, batch);
-      }
-      if (!alive.current) return;
-      ref.current = next;
-      setMessages(next);
-      setError(null);
-      setLoaded(true);
-    } catch (e) {
-      if (alive.current) setError(errorMessage(e));
-    } finally {
-      const next = gate.current.done();
-      if (!alive.current) return;
-      if (next === 'rerun') void poll();
-      else timer.current = setTimeout(() => void poll(), pollInterval(ref.current));
-    }
-  }, []);
-
-  /** Show a card's new state at once; the poll never refetches a message older than the cursor. */
-  const setActionState = useCallback((id: number, state: ActionState) => {
-    const next = patchActionState(ref.current, id, state);
-    if (next === ref.current) return;
-    ref.current = next;
-    setMessages(next);
-  }, []);
+  const refresh = useCallback(() => poller.current?.poll() ?? Promise.resolve(), []);
+  const setActionState = useCallback((id: number, state: ActionState) => poller.current?.patchActionState(id, state), []);
 
   useEffect(() => {
-    alive.current = true;
-    void poll();
+    // A new conversation starts from scratch: no cursor, no messages, a fresh poller.
+    setMessages([]);
+    setLoaded(false);
+    setError(null);
+    if (!enabled) return;
+    const p = createChatPoller({
+      conversation,
+      fetchAfter: fetchChatAfter,
+      onUpdate: setMessages,
+      onSuccess: () => { setError(null); setLoaded(true); },
+      onError: (e) => setError(errorMessage(e)),
+    });
+    poller.current = p;
+    void p.start();
     return () => {
-      alive.current = false;
-      clearTimeout(timer.current);
+      p.stop();
+      if (poller.current === p) poller.current = null;
     };
-  }, [poll]);
+  }, [conversation, enabled]);
 
-  return { messages, loaded, error, refresh: poll, setActionState };
+  return { messages, loaded, error, refresh, setActionState };
 }

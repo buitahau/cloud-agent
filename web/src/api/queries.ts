@@ -1,6 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { enc, getJson, sendJson } from './client';
-import { CHAT_PAGE_SIZE } from '../lib/chat';
+import { CHAT_PAGE_SIZE, WEB_CONVERSATION } from '../lib/chat';
 import type {
   AnswerBody, AuditPage, ChatMessage, Digest, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, RequestList, RunRepoRequest, RunRepoResponse, Summary,
 } from './types';
@@ -211,10 +211,11 @@ export const useAbandonRequest = (jobId: string, requestId: number) =>
 
 export const chatKey = ['chat', 'web'] as const;
 
-export const fetchChatAfter = (after: number) =>
-  getJson<{ messages: ChatMessage[] }>(`/chat/messages?${new URLSearchParams({ conversation: 'web', after: String(after), limit: String(CHAT_PAGE_SIZE) })}`).then((r) => r.messages);
+export const fetchChatAfter = (after: number, conversation: string = WEB_CONVERSATION) =>
+  getJson<{ messages: ChatMessage[] }>(`/chat/messages?${new URLSearchParams({ conversation, after: String(after), limit: String(CHAT_PAGE_SIZE) })}`).then((r) => r.messages);
 
-export const sendChatMessage = (text: string) => sendJson<{ id: number }>('POST', '/chat/messages', { text });
+export const sendChatMessage = (text: string, conversation: string = WEB_CONVERSATION) =>
+  sendJson<{ id: number }>('POST', '/chat/messages', { text, conversation });
 
 /** Confirm or cancel a pending chat action. Refetches also after a refusal: a 409 means the state changed under us. */
 export function useConfirmAction() {
