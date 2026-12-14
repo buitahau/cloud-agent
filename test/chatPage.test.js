@@ -66,7 +66,8 @@ test('chat page (AC4): merge appends without duplicates and refreshes changed me
   assert.equal(C.afterCursor([msg(1), msg(2)]), 2);
   assert.equal(C.afterCursor([msg(1), msg(2, 'user', { pending: true }), msg(3)]), 1);
   const hook = read('hooks/useChatMessages.ts');
-  assert.match(hook, /fetchChatAfter\(afterCursor/);
+  assert.match(hook, /createChatPoller/);
+  assert.match(hook, /fetchAfter: fetchChatAfter/);
   assert.match(read('api/queries.ts'), /after: String\(after\)/);
 });
 

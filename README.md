@@ -102,6 +102,8 @@ says why a job failed. More options (branch, live progress) are under [API](#api
   the same session resumes (see [Answering a request](#answering-a-request)).
 - **Chat** (`/admin/chat`): type `/status`, `/running`, `/stuck` or `/run <project> <prompt>`, or ask a question in
   your own words. `/help` lists the [commands](#chat-commands).
+- **Project chat:** the "Chat" button next to "Run" on a repo page (`/admin/repos/<id>?chat=1`) opens a drawer with that
+  project's own conversation (a red dot shows an open input request). It is read-only history for disabled projects.
 - **Server deployment:** see [Deploy (Docker + VPS)](#deploy-docker--vps).
 
 ### If it does not start

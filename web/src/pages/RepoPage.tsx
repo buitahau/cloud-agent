@@ -1,14 +1,15 @@
 import {
   BranchesOutlined, CheckCircleOutlined, CloudSyncOutlined, DeleteOutlined, EditOutlined, FolderOutlined, KeyOutlined,
-  PlayCircleOutlined, SendOutlined, WarningOutlined,
+  MessageOutlined, PlayCircleOutlined, SendOutlined, WarningOutlined,
 } from '@ant-design/icons';
-import { Alert, Button, Col, Row, Skeleton, Tabs, Tag, theme, Tooltip } from 'antd';
+import { Alert, Badge, Button, Col, Row, Skeleton, Tabs, Tag, theme, Tooltip } from 'antd';
 import { useState } from 'react';
-import { Link, useParams } from 'react-router';
-import { useRepo } from '../api/queries';
+import { Link, useParams, useSearchParams } from 'react-router';
+import { useOpenRequests, useRepo } from '../api/queries';
 import { AuditLog } from '../components/AuditLog';
 import { CustomPathInfo } from '../components/CustomPathInfo';
 import { JobsTable } from '../components/JobsTable';
+import { ProjectChatDrawer } from '../components/chat/ProjectChatDrawer';
 import { QueryError } from '../components/QueryError';
 import { DeleteRepoModal, EnabledSwitch } from '../components/RepoActions';
 import { InPlaceInfo } from '../components/InPlaceInfo';
@@ -27,6 +28,11 @@ export function RepoPage() {
   const repo = useRepo(id);
   const [dialog, setDialog] = useState<null | 'run' | 'edit' | 'token' | 'delete'>(null);
   const [tab, setTab] = useState('jobs');
+  const [params, setParams] = useSearchParams();
+  const openRequests = useOpenRequests(id);
+  const chatOpen = params.get('chat') === '1';
+  const setChatOpen = (open: boolean) =>
+    setParams((p) => { const n = new URLSearchParams(p); if (open) n.set('chat', '1'); else n.delete('chat'); return n; }, { replace: !open });
 
   if (repo.error) return <QueryError error={repo.error} what={`Repository "${id}"`} />;
   if (!repo.data) return <Skeleton active paragraph={{ rows: 6 }} />;
@@ -60,6 +66,9 @@ export function RepoPage() {
             <Tooltip title={r.enabled ? undefined : 'Project is disabled'}>
               <Button type="primary" icon={<SendOutlined />} disabled={!r.enabled} onClick={() => setDialog('run')}>Run</Button>
             </Tooltip>
+            <Badge dot={(openRequests.data?.requests.length ?? 0) > 0} data-testid="chat-open-dot">
+              <Button icon={<MessageOutlined />} data-testid="repo-chat-button" onClick={() => setChatOpen(true)}>Chat</Button>
+            </Badge>
             {!r.in_place && r.auth.kind === 'https' && (
               <Button icon={<KeyOutlined />} onClick={() => setDialog('token')}>{r.auth.token ? 'Replace token' : 'Set token'}</Button>
             )}
@@ -176,6 +185,7 @@ export function RepoPage() {
         ]}
       />
 
+      <ProjectChatDrawer repoId={r.id} projectEnabled={r.enabled} open={chatOpen} onClose={() => setChatOpen(false)} />
       <RunModal repoId={r.id} open={dialog === 'run'} onClose={() => setDialog(null)} />
       <RepoFormModal mode="edit" repo={r} open={dialog === 'edit'} onClose={() => setDialog(null)} />
       {r.auth.kind === 'https' && <TokenModal repo={r} open={dialog === 'token'} onClose={() => setDialog(null)} />}

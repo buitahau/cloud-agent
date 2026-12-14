@@ -15,7 +15,7 @@ const ROLE_LABEL = { user: 'You', assistant: 'Assistant', system: 'System' } as 
  * Messages are rendered as plain text (React-escaped). `meta.request_id(s)` adds RequestCards and `meta.job_id` an
  * "Open job" link; other `meta` is not rendered.
  */
-export function MessageList({ messages, loaded, onSend, onRefresh, onActionState }: { messages: ChatMessage[]; loaded: boolean; onSend: (text: string) => Promise<void>; onRefresh: () => void; onActionState: (id: number, state: ActionState) => void }) {
+export function MessageList({ messages, loaded, onSend, onRefresh, onActionState, emptyHint = EMPTY_HINT }: { emptyHint?: string; messages: ChatMessage[]; loaded: boolean; onSend: (text: string) => Promise<void>; onRefresh: () => void; onActionState: (id: number, state: ActionState) => void }) {
   const { token } = theme.useToken();
   const box = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -42,7 +42,7 @@ export function MessageList({ messages, loaded, onSend, onRefresh, onActionState
       {!loaded && count === 0 ? (
         <div style={{ textAlign: 'center', padding: 24 }}><Spin data-testid="chat-loading" /></div>
       ) : showEmptyHint(loaded, count) ? (
-        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span data-testid="chat-empty">{EMPTY_HINT}</span>} />
+        <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={<span data-testid="chat-empty">{emptyHint}</span>} />
       ) : (
         messages.map((m) => {
           const mine = m.role === 'user';
