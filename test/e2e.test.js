@@ -481,7 +481,7 @@ describe('in-place runs through the real claude CLI (existing-source-folder 004)
       ...inheritedEnv(process.env),
       PORT: '0',
       DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
-      JOBS_FILE: path.join(dir, 'jobs.jsonl'),
+      JOBS_FILE: path.join(dir, 'jobs', 'jobs.jsonl'),
       WORKSPACE_ROOT: path.join(dir, 'workspaces'),
       EXISTING_SOURCE_ROOTS: roots,
       ALLOW_LOCAL_REPOS: 'false',
@@ -630,7 +630,7 @@ describe('agent-resume-needs-input 003: per-run args and pre-assigned session id
       ...inheritedEnv(process.env),
       PORT: '0',
       DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
-      JOBS_FILE: path.join(dir, 'jobs.jsonl'),
+      JOBS_FILE: path.join(dir, 'jobs', 'jobs.jsonl'),
       WORKSPACE_ROOT: path.join(dir, 'workspaces'),
       EXISTING_SOURCE_ROOTS: fs.realpathSync(projects),
       ALLOW_LOCAL_REPOS: 'false',
@@ -760,7 +760,7 @@ describe('agent-resume-needs-input 004: attention on finished jobs (real claude 
 
     const apiKey = crypto.randomBytes(24).toString('base64url');
     const adminPassword = crypto.randomBytes(24).toString('base64url');
-    const jobsFile = path.join(dir, 'jobs.jsonl');
+    const jobsFile = path.join(dir, 'jobs', 'jobs.jsonl');
     const svc = await spawnIsolatedService({
       ...inheritedEnv(process.env),
       PORT: '0',
@@ -798,7 +798,7 @@ describe('agent-resume-needs-input 004: attention on finished jobs (real claude 
 
   test('004 E2E-1 / AC1, AC4, AC5: a run whose agent ends with NEEDS_INPUT and OPTIONS succeeds with attention {reason: asked}, also persisted to JSONL', T, async () => {
     const prompt = process.env.E2E_NEEDS_INPUT_PROMPT
-      || 'Do not change any file. End your final message with exactly these two lines:\nNEEDS_INPUT: Which colour should I use?\nOPTIONS: red | blue';
+      || 'Do not change any file. End your final message with exactly these two lines:\nNEEDS_INPUT: Which colour should I use?\nOPTIONS: red | blue\nAsk only once: when you later receive an answer, do not ask again and do not use these two lines; just reply with the chosen colour.';
     const { id } = await submit4(IP_ID, { prompt });
     const { job } = await waitJob4(IP_ID, id);
     assert.equal(job.status, 'succeeded', explain(job));
@@ -849,7 +849,7 @@ describe('agent-resume-needs-input 004: attention on finished jobs (real claude 
 // Own service on a temp DB with JOBS_FILE unset (AC5: requests survive without job history). One plain folder per
 // scenario inside a temp EXISTING_SOURCE_ROOTS, so each scenario owns its open request. Runs claude (subscription).
 
-const DEFAULT_NEEDS_INPUT = 'Do not change any file. End your final message with exactly these two lines:\nNEEDS_INPUT: Which colour should I use?\nOPTIONS: red | blue';
+const DEFAULT_NEEDS_INPUT = 'Do not change any file. End your final message with exactly these two lines:\nNEEDS_INPUT: Which colour should I use?\nOPTIONS: red | blue\nAsk only once: when you later receive an answer, do not ask again and do not use these two lines; just reply with the chosen colour.';
 
 describe('agent-resume-needs-input 005: durable input requests (real claude CLI)', { skip: SKIP, timeout: JOB_WAIT_MS + 900_000 }, () => {
   const A_ID = 'e2e-005-a';
@@ -939,7 +939,7 @@ describe('agent-resume-needs-input 005: durable input requests (real claude CLI)
       ADMIN_USER: IP_ADMIN_USER,
       ADMIN_PASSWORD: adminPassword,
     };
-    delete env.JOBS_FILE; // no job history: AC5 and AC6 are about this setup
+    env.JOBS_FILE = ''; /* blank, not deleted: index.js loads .env, which may set it */ // no job history: AC5 and AC6 are about this setup
     s5 = { svc: null, startLog: '', dir, projects, env, apiKey, adminPassword };
     s5.svc = await spawnIsolatedService(env);
     s5.startLog = s5.svc.log;
@@ -1145,7 +1145,7 @@ describe('agent-resume-needs-input 006: admin run and open-request guard (real c
       ADMIN_USER: IP_ADMIN_USER,
       ADMIN_PASSWORD: adminPassword,
     };
-    delete env.JOBS_FILE;
+    env.JOBS_FILE = ''; /* blank, not deleted: index.js loads .env, which may set it */
     s6 = { svc: null, dir, projects, env, apiKey, adminPassword };
     s6.svc = await spawnIsolatedService(env);
   });
@@ -1421,7 +1421,7 @@ describe('agent-resume-needs-input 007: answer a request and resume the session 
       ADMIN_USER: IP_ADMIN_USER,
       ADMIN_PASSWORD: adminPassword,
     };
-    delete env.JOBS_FILE;
+    env.JOBS_FILE = ''; /* blank, not deleted: index.js loads .env, which may set it */
     s7 = { svc: null, dir, projects, env, apiKey, adminPassword, copy: null };
     s7.svc = await spawnIsolatedService(env);
   });
@@ -1680,7 +1680,7 @@ describe('agent-resume-needs-input 008: fresh run with context (real claude CLI)
       ADMIN_USER: IP_ADMIN_USER,
       ADMIN_PASSWORD: adminPassword,
     };
-    delete env.JOBS_FILE;
+    env.JOBS_FILE = ''; /* blank, not deleted: index.js loads .env, which may set it */
     s8 = { svc: null, dir, projects, env, apiKey, adminPassword, copy: null };
     s8.svc = await spawnIsolatedService(env);
   });
@@ -1892,7 +1892,7 @@ describe('agent-resume-needs-input 009: open-request guard on repo edits and del
       ADMIN_USER: IP_ADMIN_USER,
       ADMIN_PASSWORD: adminPassword,
     };
-    delete env.JOBS_FILE;
+    env.JOBS_FILE = ''; /* blank, not deleted: index.js loads .env, which may set it */
     s9 = { svc: null, dir, projects, env, apiKey, adminPassword };
     s9.svc = await spawnIsolatedService(env);
   });
@@ -2244,7 +2244,7 @@ describe('project-status-digest 003: status file in the single-project digest', 
       ...inheritedEnv(process.env),
       PORT: '0',
       DB_FILE: path.join(dir, 'db', 'cloud-agent.db'),
-      JOBS_FILE: path.join(dir, 'jobs.jsonl'),
+      JOBS_FILE: path.join(dir, 'jobs', 'jobs.jsonl'),
       WORKSPACE_ROOT: path.join(dir, 'workspaces'),
       EXISTING_SOURCE_ROOTS: roots,
       ALLOW_LOCAL_REPOS: 'false',

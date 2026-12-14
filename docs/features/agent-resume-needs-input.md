@@ -1,7 +1,7 @@
 # Agent needs-input detection and resume
 
 - **Slug:** `agent-resume-needs-input`
-- **Status:** Todo
+- **Status:** Done
 - **Ticket:** N/A (tasks are tracked under `docs/tasks/agent-resume-needs-input/`)
 - **Tasks:** [docs/tasks/agent-resume-needs-input/](../tasks/agent-resume-needs-input/)
 - **Related ADRs / architecture:** [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md) (decisions, risks, backlog); [needs-input-resume-flow diagram](../diagram/needs-input-resume-flow.md); [claude-cli-contract](../architecture/claude-cli-contract.md) (verified CLI behaviour, task 001); [ARCHITECTURE.md](../architecture/ARCHITECTURE.md); [ADR-0002](../adr/0002-resume-jobs-skip-git-sync.md) "Resume jobs skip git sync and reuse service-created sessions only"
@@ -153,9 +153,9 @@ E2E setup: the needs-input prompt is `E2E_NEEDS_INPUT_PROMPT`; resume results ar
 
 ## Completion checklist
 - [x] [developer] All tasks in [docs/tasks/agent-resume-needs-input/](../tasks/agent-resume-needs-input/) are `Done` — 11/11 tasks Done in progress.md · 2026-12-08
-- [ ] [developer] Every acceptance criterion (AC1–AC18) is met and ticked
-- [ ] [tester] All E2E scenarios (E2E-1 to E2E-11) pass against the real service and claude CLI
-- [ ] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` (Q1–Q12)
+- [x] [developer] Every acceptance criterion (AC1–AC18) is met and ticked — all 18 ticked with evidence; unit `npm test` 773/773 · 2026-12-14
+- [x] [tester] All E2E scenarios (E2E-1 to E2E-11) pass against the real service and claude CLI — `E2E=1 E2E_BRANCHES=develop E2E_SOURCE_ROOT=/var/tmp/e2e-roots node --test test/e2e.test.js` 84/84 (1 skipped) and `test/e2e-attention-reply`, `e2e-repo-run-modal`, `e2e-project-chat-drawer`, `e2e-project-chat-reply-or-new-run` 28/28 in headless Chrome; local claude CLI 2.1.332 (Dockerfile pin 2.1.336) · 2026-12-14
+- [x] [developer] Open questions resolved; adopted defaults recorded as `Assumption:` (Q1–Q12) — all 12 questions carry an `Assumption:` · 2026-12-14
 - [x] [developer] `docs/architecture/claude-cli-contract.md` and the ADR exist and are linked above — both files exist and are listed under "Related ADRs / architecture" · 2026-12-08
-- [ ] [developer] `progress.md`, README (including the repo-page Chat button and replying in the project chat), Dockerfile and `docs/architecture/ARCHITECTURE.md` are up to date
+- [x] [developer] `progress.md`, README (including the repo-page Chat button and replying in the project chat), Dockerfile and `docs/architecture/ARCHITECTURE.md` are up to date — README (Chat button, project chat), `ARCHITECTURE.md` (needs-input and resume), Dockerfile pin 2.1.336 match the code; `progress.md` updated · 2026-12-14
 - [x] [developer] [orchestrator-chat](orchestrator-chat.md) tasks 010 and 012, which deliver AC17–AC18, are `Done` — both Done in progress.md · 2026-12-14
