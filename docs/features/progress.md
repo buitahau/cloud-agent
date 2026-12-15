@@ -1,6 +1,6 @@
 # Feature progress
 
-_Last updated: 2026-12-14_
+_Last updated: 2026-12-15_
 
 Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
@@ -15,8 +15,9 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 | default-workspace-option | Done | 2 / 2 | | [spec](default-workspace-option.md) |
 | custom-workspace-path | Done | 7 / 7 | Signed off 2026-12-11; resume jobs now check the folder's `origin` (AC8) | [spec](custom-workspace-path.md) |
+| interactive-long-running-jobs | Todo | 0 / 27 | | [spec](interactive-long-running-jobs.md) |
 
-Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). custom-workspace-path (Must; reverses the 2026-12-10 "unticked = in place" decision: unticked clones into or reuses any custom folder): MVP 001–007: 001 → 002 and 007 (parallel) → 003 and 004 (parallel, after 002) → 005 → 006; release to `main` only after 006 and 007. Project chat extension (2026-12-14, orchestrator-chat 009–013, also closes agent-resume-needs-input AC17–AC18): 009 first → 010 and 011 (parallel) → 012 → 013; 009–012 Must (MVP), 013 Should. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md).
+Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). custom-workspace-path (Must; reverses the 2026-12-10 "unticked = in place" decision: unticked clones into or reuses any custom folder): MVP 001–007: 001 → 002 and 007 (parallel) → 003 and 004 (parallel, after 002) → 005 → 006; release to `main` only after 006 and 007. Project chat extension (2026-12-14, orchestrator-chat 009–013, also closes agent-resume-needs-input AC17–AC18): 009 first → 010 and 011 (parallel) → 012 → 013; 009–012 Must (MVP), 013 Should. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md). interactive-long-running-jobs (Must; 2026-12-15): 001 spike first (blocks 002, 017, 023, 027); M1 002–010, M2 011–016, M3 017–022 (017 interrupt → 018 message delivery → 019–022), M4 023–026, 027 Could. MVP: 001–003, 005–012, 014–022; Should: 004, 013, 023–026. Tasks 003, 005, 007, 008, 011, 014 and 020 can start beside the spike.
 
 ## existing-source-folder
 
@@ -101,3 +102,35 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 005 | [Create form: unticked means "clone into this folder"](../tasks/custom-workspace-path/005-create-form-custom-path.md) | Done | | Branch `feat/custom-path-create-form`; depends on 001–004, 007. Developer items done (unit 701/701, type-check and build pass; README, `.env.example`, compose updated); review approved (cycle 1, 0 🔴 / 0 🟡); E2E 26/26 passed in headless Chrome (`test/e2e-custom-workspace-dashboard.test.js` 4/4 new; moved scenarios in `test/e2e-in-place-dashboard.test.js` 16/16 and `test/e2e-project-metadata-fields.test.js` 6/6; 2026-12-11) |
 | 006 | [Edit form and repo page for custom-path repos](../tasks/custom-workspace-path/006-edit-form-and-repo-page.md) | Done | | Branch `feat/custom-path-edit-form`; depends on 004, 005; Must (MVP). Developer items done (unit 708/708, type-check and build pass); review approve-with-fixes (cycle 1, 0 🔴 / 0 🟡); E2E 26/26 passed in headless Chrome and with real claude (`test/e2e-custom-workspace-dashboard.test.js` 9/9 incl. 006 E2E-1..5; `test/e2e-in-place-dashboard.test.js` 16/16; `test/e2e.test.js` 006 E2E-6, needs `E2E_SOURCE_ROOT` outside the temp dir; 2026-12-11) |
 | 007 | [Re-check stored custom paths at startup](../tasks/custom-workspace-path/007-startup-check-custom-paths.md) | Done | | Branch `feat/custom-path-startup-check`; depends on 001; Must (MVP), merge before 005; split out of 003. Developer items done (unit 659/659); review approved (cycle 1, 0 🔴 / 0 🟡); E2E 2/2 scenarios passed (3/3 tests incl. AC3 present-folder gap, `test/e2e.test.js` "custom workspace path startup check" block, API-level) |
+
+## interactive-long-running-jobs
+
+| # | Task | Status | Assignee | Notes |
+|---|---|---|---|---|
+| 001 | [Spike: verify the Claude CLI for long, interactive runs](../tasks/interactive-long-running-jobs/001-long-run-cli-spike.md) | Todo | | Must (M0); do first; docs + flag list; drafts ADR-0006 |
+| 002 | [Protocol v2 and keeping workflow runs alive](../tasks/interactive-long-running-jobs/002-protocol-v2-and-background-workflows.md) | Todo | | Must (M1); depends on 001; ACs follow the spike outcome; orphan sweep on every run end (`CLOUD_AGENT_RUN_ID`) |
+| 003 | [Hard cap, idle timeout and unlimited turns](../tasks/interactive-long-running-jobs/003-hard-cap-idle-timeout-and-turns.md) | Todo | | Must (M1) |
+| 004 | [Per-project timeout and turn overrides](../tasks/interactive-long-running-jobs/004-per-project-timeouts-and-turns.md) | Todo | | Should (M1); depends on 003; migration |
+| 005 | [Cancel a job (status `cancelled`, worker and API)](../tasks/interactive-long-running-jobs/005-cancel-jobs-api.md) | Todo | | Must (M1) |
+| 006 | [Cancel button on the job page and `/cancel` in chat](../tasks/interactive-long-running-jobs/006-cancel-button-and-chat-command.md) | Todo | | Must (M1); depends on 005 |
+| 007 | [Interrupted jobs become resumable requests after a restart](../tasks/interactive-long-running-jobs/007-interrupted-jobs-become-resumable-requests.md) | Todo | | Must (M1); migration (`detail`, `resume_after`, `reminded_at`); SIGKILL and SIGTERM (running, pulling, queued resume runs) both give `interrupted` requests; AC3b hydrate safety net for leftover `pending_message` |
+| 008 | [Run chains: link the runs of one long job](../tasks/interactive-long-running-jobs/008-run-chain-fields.md) | Todo | | Must (M1) |
+| 009 | [Auto-continue when a run hits the turn limit](../tasks/interactive-long-running-jobs/009-auto-continue-on-max-turns.md) | Todo | | Must (M1); depends on 008, 003, 007; adds the worker handoff (repo lock kept per repo) reused by 018 |
+| 010 | [Save uncommitted work to a local `cloud-agent/<chain>` branch](../tasks/interactive-long-running-jobs/010-auto-commit-wip.md) | Todo | | Must (M1); depends on 008; drafts ADR-0007 |
+| 011 | [Persistent per-job event log](../tasks/interactive-long-running-jobs/011-persistent-event-log.md) | Todo | | Must (M2) |
+| 012 | [SSE replay from the event log, paging and lazy loading](../tasks/interactive-long-running-jobs/012-event-replay-and-paging.md) | Todo | | Must (M2); depends on 011 |
+| 013 | [Progress and compaction events, live progress line](../tasks/interactive-long-running-jobs/013-progress-and-compact-events.md) | Todo | | Should (M2); depends on 001 |
+| 014 | [Project-level SSE channel (server)](../tasks/interactive-long-running-jobs/014-project-sse-channel.md) | Todo | | Must (M2) |
+| 015 | [Dashboard follows the project channel instead of polling](../tasks/interactive-long-running-jobs/015-dashboard-uses-project-channel.md) | Todo | | Must (M2); depends on 014 |
+| 016 | [Job page: show a chain of runs as one task](../tasks/interactive-long-running-jobs/016-chain-view-ui.md) | Todo | | Must (M2); depends on 008; needed by 022 |
+| 017 | [Interrupt a running claude run](../tasks/interactive-long-running-jobs/017-interrupt-running-claude-run.md) | Todo | | Must (M3); depends on 001, 002, 005 |
+| 018 | [Deliver a message to a running job as a resume run](../tasks/interactive-long-running-jobs/018-deliver-message-as-resume-run.md) | Todo | | Must (M3); depends on 017, 002, 008, 009, 007; open background tasks stopped before the handoff (AC8, Q20) |
+| 019 | [Messages API: public and admin routes](../tasks/interactive-long-running-jobs/019-messages-api-routes.md) | Todo | | Must (M3); depends on 018 |
+| 020 | [Public API for input requests](../tasks/interactive-long-running-jobs/020-public-requests-api.md) | Todo | | Must (M3) |
+| 021 | [Project chat: plain text goes to the running job](../tasks/interactive-long-running-jobs/021-project-chat-routes-text-to-running-job.md) | Todo | | Must (M3); depends on 018; changes orchestrator-chat 012 behaviour while a job runs |
+| 022 | [Job page: "Send to agent" composer](../tasks/interactive-long-running-jobs/022-job-page-send-to-agent.md) | Todo | | Must (M3); depends on 019, 016 |
+| 023 | [Resume after the usage limit resets](../tasks/interactive-long-running-jobs/023-usage-limit-auto-resume.md) | Todo | | Should (M4); depends on 001, 007, 008 |
+| 024 | [Reminders for open requests](../tasks/interactive-long-running-jobs/024-request-reminders.md) | Todo | | Should (M4); depends on 007 |
+| 025 | [Concurrency: more slots and a long-job lane](../tasks/interactive-long-running-jobs/025-long-job-concurrency-lane.md) | Todo | | Should (M4); depends on 008; feature Q4 (long = `long: true` root or chain time, not `run_index > 1`) |
+| 026 | [Warn when the branch moved before a resume](../tasks/interactive-long-running-jobs/026-git-drift-warning-before-resume.md) | Todo | | Should (M4); depends on 008 |
+| 027 | [Optional `LIVE_INPUT_MODE=stream`](../tasks/interactive-long-running-jobs/027-live-input-stream-mode.md) | Todo | | Could; depends on 001 (item 11 Verified), 018, 019 |

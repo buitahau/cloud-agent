@@ -1,0 +1,42 @@
+# 017. Interrupt a running claude run
+
+- **Feature:** [interactive-long-running-jobs](../../features/interactive-long-running-jobs.md)
+- **Status:** Todo
+- **Assignee:**
+- **Depends on:** 001 (SIGINT behaviour, contract item 12), 002 (orphan sweep), 005 (`cancelled` status)
+- **Branch / PR:** `feat/interrupt-claude-run`
+
+## Description
+First half of decision 2's baseline (split from the original "deliver a message" task; the message delivery itself is task 018). Give the worker a way to stop a running claude run so that its session stays resumable: the process runner can send SIGINT to the claude leader process (with the escalation that task 001 recorded in contract item 12), the claude runner reports a new outcome `interrupted`, and the worker ends such a run `cancelled` with error "Interrupted to deliver a message". This task adds no route and no resume run; `worker.interrupt(id, { reason })` is an internal call that task 018 uses. An interrupted run is not a user cancel: no `job.cancel` audit, no `cancelled_by`, no notifier line (feature Q8).
+
+## Acceptance criteria
+- [ ] AC1: `processRunner` accepts an `onSpawn(handle)` option; `handle.interrupt()` sends SIGINT to the leader pid only (tool children in the group get no signal) and, if the process has not exited after the grace period from contract item 12 (default 10 s), escalates to SIGTERM and then SIGKILL on the group, as the timeout path does.
+- [ ] AC2: `claudeRunner.run()` accepts `onHandle`; a run that exits after `interrupt()` was called (whatever the exit code, with or without a result line) is classified `interrupted`, keeps `claude.session_id` and the cwd, and `detectAttention` returns no attention for it.
+- [ ] AC3: `worker.interrupt(id, { reason: 'message' })` on a `running` job whose claude has started ends the run `cancelled` with error "Interrupted to deliver a message"; no input request is created; `cancelled_by` stays null; no `job.cancel` audit row is written; `src/notifier.js` posts nothing for it; the end-of-run steps that apply to every run (event log flush, WIP snapshot from task 010 when present, and the orphan sweep `sweepRunProcesses` of task 002 AC6, which kills any background task or detached process the run left open) still run before the lock is released or handed off.
+- [ ] AC4: Given `worker.interrupt` is called for a job that is not `running`, or whose claude has not started (no init yet), then it returns `{ ok: false, reason }` and nothing is signalled; given the run ends by itself before the signal takes effect, the natural outcome is kept and `interrupt` resolves `{ ok: true, raced: true, outcome }`.
+- [ ] AC5: `test-support/fake-claude.js` reacts to SIGINT as contract item 12 recorded (for example: no result line, exit 130) and records the session so a later `--resume <id>` continues it.
+- [ ] AC6: An interrupted run's env still strips `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` (feature AC26, regression).
+
+## Implementation notes
+- `src/lib/processRunner.js`: `onSpawn(handle)` with `interrupt()`; reuse the kill-escalation helper of the timeout path; `interrupted` flag on the result.
+- `src/claudeRunner.js`: `onHandle` passthrough; `classifyClaudeRun` checks `interrupted` before the other outcomes.
+- `src/worker.js`: keep the handle on the running entry; `interrupt(id, { reason })` returns a promise that resolves when the run's outcome is known; map `interrupted` → `cancelled` with the error above. Mark the job (`interrupted_for: 'message'`, persisted) so the notifier, the project channel (task 014) and task 018 can tell it from a user cancel.
+- Edge: a cancel (task 005) during an interrupt wins: the job ends `cancelled` by the user, with audit and notifier line.
+
+## Unit tests
+- `test/processRunner.test.js`: `interrupt()` signals the leader only; escalation after the grace period with a child that ignores SIGINT (AC1).
+- `test/claudeRunner.test.js`: interrupted classification with and without a result line; session id kept; no attention (AC2); env stripping (AC6).
+- `test/worker.test.js`: interrupt on a fake `long` run → `cancelled`, error text, no request, no audit, `cancelled_by` null (AC3); interrupt with fake `background=open-orphan`: the sleeper pid is gone before `interrupt` resolves (AC3, task 002 AC6); refusals and the race with a natural end (AC4); cancel during interrupt.
+- `test/notifier.test.js`: no message for an interrupted run (AC3).
+- fake-claude tests (existing file that covers `test-support/fake-claude.js`): SIGINT behaviour and resume (AC5).
+
+## E2E scenarios
+N/A — no user-facing flow: `worker.interrupt` has no route or UI in this task. It is exercised end to end by task 018 E2E-1 (real CLI, same session after an interrupt) and task 022.
+
+## Completion checklist
+- [ ] [developer] Every acceptance criterion (AC1–AC6) implemented and ticked in `## Acceptance criteria`
+- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
+- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
+- [ ] [developer] Grace period and signal match contract item 12 (item linked in the PR description)
+- [ ] [tester] E2E N/A confirmed (no route or UI in this task; covered by task 018 E2E-1)
+- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
