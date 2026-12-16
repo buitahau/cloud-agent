@@ -1,11 +1,12 @@
-import { Fragment, useMemo } from 'react';
+import { Fragment, useEffect, useMemo } from 'react';
 import {
   ApiOutlined, BranchesOutlined, CalendarOutlined, ClockCircleOutlined, DollarOutlined, FolderOutlined, HourglassOutlined,
   LoadingOutlined, RetweetOutlined, RobotOutlined,
 } from '@ant-design/icons';
-import { Alert, Col, Row, Skeleton, Tabs, Tooltip, theme } from 'antd';
+import { Alert, Button, Col, Popconfirm, Row, Skeleton, Tabs, Tooltip, theme } from 'antd';
 import { Link, useParams } from 'react-router';
-import { useJob } from '../api/queries';
+import { ApiError, errorMessage } from '../api/client';
+import { useCancelJob, useJob } from '../api/queries';
 import { TERMINAL, type JobDetail, type JobEvent } from '../api/types';
 import { AttentionPanel } from '../components/AttentionPanel';
 import { EventStream } from '../components/EventStream';
@@ -14,6 +15,7 @@ import { Dot, StatusTag, statusTone } from '../components/StatusTag';
 import { CopyButton, PageHeader, Panel, TimeAgo, useNow } from '../components/ui';
 import { useJobEvents } from '../hooks/useJobEvents';
 import { clock, dur, label, money, shortId, stamp } from '../lib/format';
+import { cancelErrorText, isCancellable } from '../lib/jobs';
 import { changesText } from '../lib/repoRules';
 
 const enc = encodeURIComponent;
@@ -81,6 +83,9 @@ export function JobPage() {
   const terminal = job.data ? TERMINAL.includes(job.data.status) : false;
   const { events, live } = useJobEvents(id, Boolean(job.data), terminal);
   const model = useMemo(() => modelOf(events), [events]);
+  const cancel = useCancelJob(id);
+  const resetCancel = cancel.reset;
+  useEffect(() => { resetCancel(); }, [id, resetCancel]);
 
   if (job.error) return <QueryError error={job.error} what={`Job "${id}"`} />;
   if (!job.data) {
@@ -113,6 +118,11 @@ export function JobPage() {
             )}
           </>
         }
+        extra={isCancellable(j.status) && (
+          <Popconfirm title="Stop this job?" okText="Stop job" cancelText="Keep job" onConfirm={() => cancel.mutate()}>
+            <Button danger loading={cancel.isPending} data-testid="cancel-job">Cancel</Button>
+          </Popconfirm>
+        )}
         sub={
           <>
             <span><FolderOutlined /><Link to={`/repos/${enc(j.repo_id)}`}>{j.repo_id}</Link></span>
@@ -127,6 +137,16 @@ export function JobPage() {
           </>
         }
       />
+
+      {cancel.isError && (
+        <Alert
+          type="error"
+          showIcon
+          style={{ marginBottom: 16 }}
+          data-testid="cancel-error"
+          title={cancelErrorText(cancel.error instanceof ApiError ? cancel.error.status : undefined, errorMessage(cancel.error))}
+        />
+      )}
 
       {j.workspace?.in_place && (j.status === 'failed' || j.status === 'timeout') && (j.workspace.dirty_after ?? 0) > 0 && (
         <Alert

@@ -1,5 +1,5 @@
 // src/chat/actions.js
-// Pending chat actions: a `run`, `answer` or `abandon` that waits for a human click. Deploy projects always go through a
+// Pending chat actions: a `run`, `answer`, `abandon` or `cancel` that waits for a human click. Deploy projects always go through a
 // card (stored assistant message with meta.action and action_state 'pending'); dev projects run /run at once. Confirm
 // re-validates and executes through the same code paths as the REST routes (submitJob / answerRequest / abandonRequest),
 // cancel and expiry only change the state. Every decision is audited (`chat.confirm`, `chat.cancel`).
@@ -7,7 +7,7 @@
 import { isValidRepoId } from '../lib/validate.js';
 import { MAX_TEXT_BYTES } from './core.js';
 
-export const ACTION_TYPES = Object.freeze(['run', 'answer', 'abandon']);
+export const ACTION_TYPES = Object.freeze(['run', 'answer', 'abandon', 'cancel']);
 /** A pending action older than this is expired on confirm. */
 export const ACTION_TTL_MS = 24 * 3600 * 1000;
 const NOT_OPEN = 'already answered or abandoned';
@@ -25,11 +25,12 @@ const failure = (status, error, extra = {}) => ({ ok: false, status, body: { err
  * @param {(input: { repo: object, body: object, ignoreBranch: boolean, actor: string }) => ReturnType<typeof import('../jobs.js').submitJob>} deps.submit
  * @param {(input: { id: number, body: object, actor: string }) => ReturnType<typeof import('../jobs.js').answerRequest>} deps.answer
  * @param {(id: number, ctx: { actor: string }) => boolean} deps.abandon
+ * @param {(input: { id: string, actor: string }) => ReturnType<typeof import('../jobs.js').cancelJob>} [deps.cancel]   executes a `cancel` card
  * @param {(entry: { actor: string, action: string, repoId?: string|null, details?: object }) => void} [deps.insertAudit]
  * @param {() => number} [deps.now]   ms clock
  * @param {{ info: Function, error: Function }} [deps.logger]
  */
-export function createChatActions({ chatStore, chat, repos, requests, submit, answer, abandon, insertAudit, now = Date.now, logger = console }) {
+export function createChatActions({ chatStore, chat, repos, requests, submit, answer, abandon, cancel, insertAudit, now = Date.now, logger = console }) {
   const projectOf = (id) => (isValidRepoId(id) ? repos.get(id)?.config ?? null : null);
 
   function audit(actor, action, a, details) {
@@ -45,8 +46,8 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
   function problem(a) {
     const project = projectOf(a.project);
     if (!project) return 'project not found';
-    if (project.enabled === false) return 'project is disabled';
-    if (a.type !== 'abandon' && Buffer.byteLength(String(a.text ?? '')) > MAX_TEXT_BYTES) return `text exceeds ${MAX_TEXT_BYTES} bytes`;
+    if (project.enabled === false && a.type !== 'cancel') return 'project is disabled';
+    if (a.type !== 'abandon' && a.type !== 'cancel' && Buffer.byteLength(String(a.text ?? '')) > MAX_TEXT_BYTES) return `text exceeds ${MAX_TEXT_BYTES} bytes`;
     return null;
   }
 
@@ -60,13 +61,17 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
       const out = answer({ id: a.request_id, body: { text: a.text }, actor });
       return out.ok ? { ok: true, job: out.job, text: `#${a.request_id} answered; resume job ${out.job.id} queued` } : { ok: false, error: out.body.error };
     }
+    if (a.type === 'cancel') {
+      const out = cancel({ id: a.job_id, actor });
+      return out.ok ? { ok: true, text: `cancelled job ${a.job_id}`, jobId: a.job_id } : { ok: false, error: out.body.error };
+    }
     return abandon(a.request_id, { actor }) ? { ok: true, text: `#${a.request_id} abandoned` } : { ok: false, error: NOT_OPEN };
   }
 
   /**
    * The reply that stores a pending action card for `ctx` (a command handler returns it; nothing is executed).
    * @param {import('./core.js').InboundContext} ctx
-   * @param {{ type: 'run'|'answer'|'abandon', project: string, text: string, request_id?: number }} action
+   * @param {{ type: 'run'|'answer'|'abandon'|'cancel', project: string, text: string, request_id?: number, job_id?: string }} action
    */
   function card(ctx, action) {
     const deploy = projectOf(action.project)?.projectType === 'deploy';
@@ -86,7 +91,8 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
   function validateProposal(raw) {
     const a = /** @type {any} */ (raw);
     if (a === null || typeof a !== 'object' || Array.isArray(a)) return { ok: false, reason: 'not an object' };
-    if (!ACTION_TYPES.includes(a.type)) return { ok: false, reason: 'unknown action type' };
+    // `cancel` cards come only from the /cancel command, never from an LLM proposal.
+    if (!ACTION_TYPES.includes(a.type) || a.type === 'cancel') return { ok: false, reason: 'unknown action type' };
     if (typeof a.project !== 'string') return { ok: false, reason: 'missing project' };
     const id = a.project.trim().toLowerCase();
     const project = projectOf(id);
@@ -159,7 +165,7 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
       }
       if (msg.action_state !== 'pending') return failure(409, `action is ${msg.action_state ?? 'not pending'}`, { state: msg.action_state });
       const stale = now() - Date.parse(msg.at) > ACTION_TTL_MS;
-      if (stale || (a.type !== 'run' && requests.get(a.request_id)?.state !== 'open')) {
+      if (stale || ((a.type === 'answer' || a.type === 'abandon') && requests.get(a.request_id)?.state !== 'open')) {
         chatStore.setActionState(id, 'pending', 'expired');
         audit(actor, 'chat.confirm', a, { message_id: id, result: 'expired' });
         return failure(409, stale ? 'action expired' : NOT_OPEN, { state: 'expired' });
@@ -183,7 +189,7 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
       }
       try {
         chat.post(msg.conversation_id, {
-          text: result.text, author: 'commands', meta: { command: 'confirm', action_id: id, ...(result.job ? { job_id: result.job.id } : {}) },
+          text: result.text, author: 'commands', meta: { command: 'confirm', action_id: id, ...(result.job || result.jobId ? { job_id: result.job?.id ?? result.jobId } : {}) },
         });
       } catch (err) {
         // The action already ran; a failed result message must not turn it into an error response.
