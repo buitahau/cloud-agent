@@ -165,6 +165,7 @@ export function createWorker(deps) {
       }
       // Looked up at pick time, so a queued job uses the repo as it is NOW (it may have been edited, disabled or
       // deleted). Unknown/disabled jobs fail before the busy/capacity skips, so they fail even when every slot is full.
+      if (job.handoff) { i++; continue; } // a chain run the worker starts itself (tasks 009, 018)
       const repo = repos.get(job.repo_id);
       if (!repo) { queue.splice(i, 1); failQueued(id, `unknown repo "${job.repo_id}"`); continue; }
       if (repo.config?.enabled === false) { queue.splice(i, 1); failQueued(id, 'repo disabled'); continue; }

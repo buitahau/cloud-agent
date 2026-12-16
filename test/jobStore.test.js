@@ -26,7 +26,7 @@ test('toPublic returns exactly the spec keys (+ logs_tail, claude) in order', ()
   const store = createJobStore();
   const pub = store.toPublic(store.create({ prompt: 'p', branch: 'main' }));
   assert.deepEqual(Object.keys(pub),
-    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'request_id', 'actor', 'cancelled_by', 'attention']);
+    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'chain_id', 'run_index', 'continued_by', 'continue_reason', 'request_id', 'actor', 'cancelled_by', 'attention']);
   assert.equal(pub.logs_tail, '');
   assert.equal(pub.claude, null);
   assert.doesNotThrow(() => JSON.stringify(pub));
@@ -416,4 +416,137 @@ test('cancelled_by is null by default, public, in the summary and survives snaps
   assert.deepEqual(store.readEvents(job.id).events.map((e) => [e.type, e.data.status]), [['result', 'cancelled']]);
   assert.ok(store.readLog(job.id).includes('line'));
   assert.equal(store.query({ statuses: ['cancelled'] }).jobs.length, 1);
+});
+
+// ---- run chains (task 008) -------------------------------------------------------------------------------
+
+test('chain fields: a new run is the root of its own chain (AC1)', () => {
+  const store = createJobStore();
+  const j = store.create({ prompt: 'p', branch: 'main' });
+  assert.deepEqual([j.chain_id, j.run_index, j.continued_by, j.continue_reason], [j.id, 1, null, null]);
+  const pub = store.toPublic(j);
+  assert.deepEqual([pub.chain_id, pub.run_index, pub.continued_by, pub.continue_reason], [j.id, 1, null, null]);
+  const sum = store.toSummary(j);
+  assert.deepEqual([sum.chain_id, sum.run_index], [j.id, 1]);
+});
+
+test('chain fields: create({chainOf}) takes chain_id and run_index from the previous run, not by counting (AC1)', () => {
+  const store = createJobStore();
+  const a = store.create({ prompt: 'a', branch: 'main' });
+  const b = store.create({ prompt: 'b', branch: 'main', chainOf: a, continueReason: 'answer' });
+  const c = store.create({ prompt: 'c', branch: 'main', chainOf: b, continueReason: 'resume' });
+  assert.deepEqual([b.chain_id, b.run_index, b.continue_reason], [a.id, 2, 'answer']);
+  assert.deepEqual([c.chain_id, c.run_index, c.continue_reason], [a.id, 3, 'resume']);
+  // run_index comes from the previous run: with the middle run gone, the next one is still 3.
+  assert.equal(store.create({ prompt: 'd', branch: 'main', chainOf: { chain_id: a.id, run_index: 2 } }).run_index, 3);
+});
+
+test('setContinuedBy persists the previous run; null undoes it; unknown id is ignored (AC1)', () => {
+  const snaps = [];
+  const store = createJobStore({ onPersist: (s) => snaps.push(s) });
+  const a = store.create({ prompt: 'a', branch: 'main' });
+  snaps.length = 0;
+  store.setContinuedBy(a.id, 'job_next');
+  assert.equal(a.continued_by, 'job_next');
+  assert.equal(snaps.at(-1).continued_by, 'job_next');
+  store.setContinuedBy(a.id, null);
+  assert.equal(a.continued_by, null);
+  assert.doesNotThrow(() => store.setContinuedBy('job_nope', 'x'));
+});
+
+test('transition can carry continued_by in the terminal patch (AC5)', () => {
+  const snaps = [];
+  const store = createJobStore({ onPersist: (s) => snaps.push(s) });
+  const a = store.create({ prompt: 'a', branch: 'main' });
+  store.transition(a.id, 'pulling');
+  store.transition(a.id, 'running');
+  store.transition(a.id, 'succeeded', { result: 'ok', continued_by: 'job_next' });
+  assert.equal(snaps.at(-1).status, 'succeeded');
+  assert.equal(snaps.at(-1).continued_by, 'job_next');
+});
+
+test('chain(): runs in run order; unknown id gives []; chainView lists the fields (AC3)', () => {
+  const store = createJobStore();
+  const other = store.create({ prompt: 'x', branch: 'main' });
+  const a = store.create({ prompt: 'a', branch: 'main' });
+  const b = store.create({ prompt: 'b', branch: 'main', chainOf: a, continueReason: 'answer' });
+  a.continued_by = b.id;
+  store.transition(b.id, 'pulling');
+  store.transition(b.id, 'running');
+  store.transition(b.id, 'succeeded', { claude: { session_id: 's', total_cost_usd: 0.5, num_turns: 3, duration_ms: 1, subtype: 'success', is_error: false } });
+  assert.deepEqual(store.chain(b.id).map((j) => j.id), [a.id, b.id]);
+  assert.deepEqual(store.chain(other.id).map((j) => j.id), [other.id]);
+  assert.deepEqual(store.chain('job_nope'), []);
+  const view = store.chainView(a);
+  assert.deepEqual(view, store.chainView(b));
+  assert.equal('chain_truncated' in view, false);
+  assert.deepEqual(view.chain[0], { id: a.id, status: 'queued', run_index: 1, continue_reason: null, started_at: null, finished_at: null, num_turns: null, cost_usd: null });
+  assert.deepEqual(
+    [view.chain[1].id, view.chain[1].status, view.chain[1].run_index, view.chain[1].continue_reason, view.chain[1].num_turns, view.chain[1].cost_usd],
+    [b.id, 'succeeded', 2, 'answer', 3, 0.5],
+  );
+});
+
+test('chainView: an evicted run is left out and chain_truncated is true (AC3)', () => {
+  const store = createJobStore({ retentionMax: 1 });
+  const a = store.create({ prompt: 'a', branch: 'main' });
+  const b = store.create({ prompt: 'b', branch: 'main', chainOf: a, continueReason: 'answer' });
+  a.continued_by = b.id;
+  finish(store, a.id);
+  finish(store, b.id); // retentionMax 1: a is evicted
+  assert.equal(store.get(a.id), undefined);
+  const view = store.chainView(b);
+  assert.deepEqual(view.chain.map((r) => r.id), [b.id]);
+  assert.equal(view.chain_truncated, true);
+  // evicting the tail instead
+  const s2 = createJobStore({ retentionMax: 1 });
+  const x = s2.create({ prompt: 'x', branch: 'main' });
+  const y = s2.create({ prompt: 'y', branch: 'main', chainOf: x, continueReason: 'answer' });
+  x.continued_by = y.id;
+  finish(s2, y.id);
+  finish(s2, x.id);
+  assert.equal(s2.get(y.id), undefined);
+  assert.equal(s2.chainView(x).chain_truncated, true);
+});
+
+test('hydrate: stored chain fields round-trip through snapshot (AC3)', () => {
+  const store = createJobStore();
+  const a = store.create({ prompt: 'a', branch: 'main' });
+  const b = store.create({ prompt: 'b', branch: 'main', chainOf: a, continueReason: 'resume' });
+  a.continued_by = b.id;
+  finish(store, a.id);
+  finish(store, b.id);
+  const fresh = createJobStore();
+  fresh.hydrate([store.snapshot(a), store.snapshot(b)]);
+  const view = fresh.chainView(fresh.get(b.id));
+  assert.deepEqual(view.chain.map((r) => [r.id, r.run_index, r.continue_reason]), [[a.id, 1, null], [b.id, 2, 'resume']]);
+  assert.equal(fresh.get(a.id).continued_by, b.id);
+  assert.equal('chain_truncated' in view, false);
+});
+
+test('hydrate: snapshots from before run chains get chain_id = id, run_index 1; resume_of links a known parent (AC4)', () => {
+  const store = createJobStore();
+  const strip = (s) => { const { chain_id, run_index, continued_by, continue_reason, ...old } = s; return old; };
+  const mk = (id, extra = {}) => ({ id, repo_id: 'web', status: 'succeeded', prompt: 'p', branch: 'main', created_at: `2026-01-0${id.length}T00:00:00Z`, ...extra });
+  store.hydrate([
+    strip(mk('j1')),
+    strip(mk('j22', { resume_of: 'j1', request_id: 4 })),
+    strip(mk('j333', { resume_of: 'j22' })),
+    strip(mk('j4444', { resume_of: 'job_evicted' })),
+  ]);
+  const j1 = store.get('j1');
+  assert.deepEqual([j1.chain_id, j1.run_index, j1.continued_by, j1.continue_reason], ['j1', 1, 'j22', null]);
+  assert.deepEqual([store.get('j22').chain_id, store.get('j22').run_index, store.get('j22').continue_reason], ['j1', 2, 'answer']);
+  assert.deepEqual([store.get('j333').chain_id, store.get('j333').run_index], ['j1', 3]);
+  assert.deepEqual([store.get('j4444').chain_id, store.get('j4444').run_index], ['j4444', 1]);
+  assert.deepEqual(store.chain('j333').map((j) => j.id), ['j1', 'j22', 'j333']);
+});
+
+test('create({handoff}) marks the run internal and keeps it out of the snapshot (AC5)', () => {
+  const store = createJobStore();
+  const a = store.create({ prompt: 'a', branch: 'main' });
+  const h = store.create({ prompt: 'h', branch: 'main', chainOf: a, handoff: true });
+  assert.equal(h.handoff, true);
+  assert.equal(a.handoff, undefined);
+  assert.equal('handoff' in store.snapshot(h), false);
 });

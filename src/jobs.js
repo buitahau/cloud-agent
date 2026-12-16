@@ -16,6 +16,40 @@ export const waitsForAnswer = (requestId) => `project waits for an answer to #${
 
 const refuse = (status, error, extra = {}) => ({ ok: false, status, body: { error, ...extra } });
 
+/** Request reasons that are advisory (no question was asked): their resume run has continue_reason `resume`. */
+const ADVISORY_REASONS = new Set(['failed', 'timeout', 'interrupted']);
+const CHAIN_REASONS = new Set(['answer', 'message', 'auto_continue', 'usage_limit', 'resume']);
+
+/**
+ * The one place that creates a run of a chain (ADR-0006): a job on the previous run's session, with the chain fields
+ * and `resume_of` set. It does not enqueue. `handoff: true` marks a run the worker starts itself, so pump() skips it.
+ * When the previous run is already terminal, `continued_by` is persisted here; when it is still running, the caller
+ * puts the returned `prevPatch` into the previous run's final `store.transition`, so the terminal transition carries it.
+ *
+ * @param {import('./jobStore.js').JobStore} store
+ * @param {Pick<import('./jobStore.js').Job, 'id'|'chain_id'|'run_index'|'repo_id'|'session_id'|'branch'|'status'>} prev
+ * @param {{ prompt: string, reason: string, actor: string|null, handoff?: boolean, requestId?: number|null, branch?: string }} input
+ * @returns {{ next: import('./jobStore.js').Job, prevPatch: { continued_by: string } }}
+ */
+export function createChainRun(store, prev, { prompt, reason, actor, handoff = false, requestId = null, branch }) {
+  if (!CHAIN_REASONS.has(reason)) throw new Error(`unknown continue reason "${reason}"`);
+  const next = store.create({
+    prompt,
+    branch: branch ?? prev.branch,
+    repoId: prev.repo_id,
+    actor,
+    sessionId: /** @type {string} */ (prev.session_id),
+    resumeOf: prev.id,
+    requestId,
+    chainOf: prev,
+    continueReason: reason,
+    handoff,
+  });
+  const prevPatch = { continued_by: next.id };
+  if (TERMINAL_STATUSES.has(prev.status)) store.setContinuedBy(prev.id, next.id);
+  return { next, prevPatch };
+}
+
 /** Answer size limit of answerRequest(). */
 const MAX_ANSWER_BYTES = 8 * 1024;
 const NOT_OPEN = 'already answered or abandoned';
@@ -125,10 +159,13 @@ export function answerRequest(deps, { id, body, actor, ip = null }) {
     details: { request: request.id },
     job: {
       prompt: answer.prompt,
-      branch: store.get(request.job_id)?.branch ?? repo.config.defaultBranch, // informational: a resume never syncs
-      sessionId: request.session_id,
-      resumeOf: request.job_id,
       requestId: request.id,
+      // An evicted asking job is unknown: its stub starts the chain at the asking run.
+      prev: store.get(request.job_id) ?? {
+        id: request.job_id, chain_id: request.job_id, run_index: 1, repo_id: request.repo_id,
+        session_id: request.session_id, branch: repo.config.defaultBranch, status: STATUS.SUCCEEDED,
+      },
+      reason: ADVISORY_REASONS.has(request.reason) ? 'resume' : 'answer',
     },
     claim: (jobId) => requests.markAnswered(request.id, { actor, answerJobId: jobId }),
   });
@@ -186,11 +223,19 @@ function queueAnswerJob(deps, { request, actor, ip, action, details, job: input,
   const { store, worker, requests } = deps;
   const logger = deps.logger ?? console;
   let job;
+  const linkBefore = input.prev ? store.get(input.prev.id)?.continued_by ?? null : null;
   const failJob = (error) => {
     if (job?.status === STATUS.QUEUED) store.transition(job.id, STATUS.FAILED, { error });
+    // the chain does not continue into a failed queueing; only undo our own link, restoring what was there
+    if (input.prev && job && store.get(input.prev.id)?.continued_by === job.id) store.setContinuedBy(input.prev.id, linkBefore);
   };
   try {
-    job = store.create({ ...input, repoId: request.repo_id, actor });
+    if (input.prev) {
+      // branch: informational, a resume never syncs
+      job = createChainRun(store, input.prev, { prompt: input.prompt, reason: input.reason, actor, requestId: input.requestId }).next;
+    } else {
+      job = store.create({ ...input, repoId: request.repo_id, actor });
+    }
     details.job = job.id;
     const claimed = requests.tx(() => {
       if (!claim(job.id)) return false;

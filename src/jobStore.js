@@ -76,6 +76,12 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     session_id   claude session id, assigned at creation (null only for jobs persisted before it existed)
  * @property {string|null}     resume_of    id of the job whose session this one resumes; null for a new run
  * @property {number|null}     fresh_run_of id of the input request this new run answers; null otherwise
+ * @property {string}          chain_id     id of the root job of the run chain (this job's own id for a root run)
+ * @property {number}          run_index    position in the chain, 1 for the root; taken from the previous run, not counted
+ * @property {string|null}     continued_by id of the next run of the chain; null while none
+ * @property {string|null}     continue_reason  why this run continues the previous one ('answer', 'message',
+ *           'auto_continue', 'usage_limit', 'resume'); null for a root run
+ * @property {boolean}         [handoff]    internal, not persisted; a run the worker starts itself, so pump() skips it
  * @property {number|null}     request_id   input request this job opened (set with its terminal status). A resume job
  *           starts with the request it answers, and keeps it unless it opens a new one. null if none
  * @property {string|null}     actor        who created the job ("api" for the public API)
@@ -105,10 +111,27 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null} session_id
  * @property {string|null} resume_of
  * @property {number|null} fresh_run_of
+ * @property {string} chain_id
+ * @property {number} run_index
+ * @property {string|null} continued_by
+ * @property {string|null} continue_reason
  * @property {number|null} request_id
  * @property {string|null} actor
  * @property {string|null} cancelled_by
  * @property {import('./stuckDetector.js').Attention|null} attention
+ */
+
+/**
+ * One run of a chain, as returned in `chain` by the job APIs.
+ * @typedef {Object} ChainEntry
+ * @property {string} id
+ * @property {JobStatus} status
+ * @property {number} run_index
+ * @property {string|null} continue_reason
+ * @property {string|null} started_at
+ * @property {string|null} finished_at
+ * @property {number|null} num_turns
+ * @property {number|null} cost_usd
  */
 
 export class JobNotFoundError extends Error {
@@ -128,7 +151,10 @@ export class IllegalTransitionError extends Error {
 /**
  * @typedef {Object} JobStore
  * @property {(input: { prompt: string, branch: string, repoId?: string, actor?: string|null, sessionId?: string,
- *                      resumeOf?: string|null, requestId?: number|null, freshRunOf?: number|null }) => Job} create
+ *                      resumeOf?: string|null, requestId?: number|null, freshRunOf?: number|null,
+ *                      chainOf?: { id?: string, chain_id: string, run_index: number }|null, continueReason?: string|null,
+ *                      handoff?: boolean }) => Job} create
+ *           `chainOf` (the previous run) makes this run its successor: same chain_id, run_index + 1.
  *           New job with status "queued", created_at = now, a fresh session_id (unless sessionId is given, for a
  *           resume), the other nullable fields null, fresh LogBuffer.
  * @property {(id: string) => Job|undefined} get
@@ -145,6 +171,11 @@ export class IllegalTransitionError extends Error {
  *           subscribers. Unknown id -> null. Never throws. appendLog / transition also emit 'log' / 'status' (+ 'result').
  * @property {(id: string, afterSeq?: number) => { events: JobEvent[], dropped: number }|null} readEvents
  *           Buffered events with seq > afterSeq, plus how many were already evicted from the ring. null if no such job.
+ * @property {(prevId: string, nextId: string|null) => void} setContinuedBy
+ *           Set the previous run's `continued_by` and persist it (null undoes it). Unknown id -> ignored.
+ * @property {(id: string) => Job[]} chain   every known run of the job's chain, in run order ([] for an unknown job)
+ * @property {(job: Job) => { chain: ChainEntry[], chain_truncated?: true }} chainView
+ *           The `chain` list of the job APIs; `chain_truncated: true` when runs were evicted by retention.
  * @property {(id: string) => string|null} lastEventAt
  *           ISO time of the job's newest event (status changes and log lines included); null if none or no such job. O(1).
  * @property {(id: string, fn: (evt: JobEvent) => void) => (() => void)|null} subscribe
@@ -204,7 +235,7 @@ export class IllegalTransitionError extends Error {
  * @param {{ error: Function }}  [opts.logger] default console
  * @returns {JobStore}
  */
-const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id', 'cancelled_by']);
+const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id', 'cancelled_by', 'continued_by']);
 
 export function createJobStore(opts = {}) {
   const now = opts.now ?? (() => new Date());
@@ -262,7 +293,7 @@ export function createJobStore(opts = {}) {
   };
   const snapshot = (job) => {
     const terminal = TERMINAL_STATUSES.has(job.status);
-    return {
+  return {
       id: job.id,
       repo_id: job.repo_id,
       status: job.status,
@@ -279,6 +310,10 @@ export function createJobStore(opts = {}) {
       session_id: job.session_id,
       resume_of: job.resume_of,
       fresh_run_of: job.fresh_run_of,
+      chain_id: job.chain_id,
+      run_index: job.run_index,
+      continued_by: job.continued_by,
+      continue_reason: job.continue_reason,
       request_id: job.request_id,
       actor: job.actor,
       cancelled_by: job.cancelled_by,
@@ -318,8 +353,19 @@ export function createJobStore(opts = {}) {
     }
   };
 
+  function chainRuns(id) {
+    const job = jobs.get(id);
+    if (!job) return [];
+    // A run whose parent continues into a different job lost the claim race (its queueing failed): not part of the chain.
+    const inChain = (j) => {
+      const parent = j.resume_of ? jobs.get(j.resume_of) : undefined;
+      return !(parent && parent.continued_by && parent.continued_by !== j.id);
+    };
+    return [...jobs.values()].filter((j) => j.chain_id === job.chain_id && (j.id === id || inChain(j))).sort((a, b) => a.run_index - b.run_index);
+  }
+
   return {
-    create({ prompt, branch, repoId = 'default', actor = null, sessionId = randomUUID(), resumeOf = null, requestId = null, freshRunOf = null }) {
+    create({ prompt, branch, repoId = 'default', actor = null, sessionId = randomUUID(), resumeOf = null, requestId = null, freshRunOf = null, chainOf = null, continueReason = null, handoff = false }) {
       const id = genId();
       const createdAt = now().toISOString();
       /** @type {Job} */
@@ -340,10 +386,15 @@ export function createJobStore(opts = {}) {
         session_id: sessionId,
         resume_of: resumeOf,
         fresh_run_of: freshRunOf,
+        chain_id: chainOf ? chainOf.chain_id : id,
+        run_index: chainOf ? chainOf.run_index + 1 : 1,
+        continued_by: null,
+        continue_reason: chainOf ? continueReason : null,
         request_id: requestId,
         actor,
         cancelled_by: null,
         attention: null,
+        ...(handoff ? { handoff: true } : {}),
         enqueue_seq: ++lastSeq,
         log: new LogBuffer(logCapacity),
         history: [{ status: STATUS.QUEUED, at: createdAt }],
@@ -410,6 +461,34 @@ export function createJobStore(opts = {}) {
       };
     },
 
+    setContinuedBy(prevId, nextId) {
+      const job = jobs.get(prevId);
+      if (!job) return;
+      job.continued_by = nextId;
+      persist(job);
+    },
+
+    chain: chainRuns,
+
+    chainView(job) {
+      const runs = chainRuns(job.id);
+      const known = new Set(runs.map((j) => j.id));
+      const truncated = runs[0].run_index !== 1 || runs.some((j) => j.continued_by !== null && !known.has(j.continued_by));
+      return {
+        chain: runs.map((j) => ({
+          id: j.id,
+          status: j.status,
+          run_index: j.run_index,
+          continue_reason: j.continue_reason,
+          started_at: j.started_at,
+          finished_at: j.finished_at,
+          num_turns: j.claude?.num_turns ?? null,
+          cost_usd: j.claude?.total_cost_usd ?? null,
+        })),
+        ...(truncated ? { chain_truncated: /** @type {const} */ (true) } : {}),
+      };
+    },
+
     lastEventAt(id) {
       return streams.get(id)?.lastEventAt ?? null;
     },
@@ -440,6 +519,10 @@ export function createJobStore(opts = {}) {
         session_id: job.session_id,
         resume_of: job.resume_of,
         fresh_run_of: job.fresh_run_of,
+        chain_id: job.chain_id,
+        run_index: job.run_index,
+        continued_by: job.continued_by,
+        continue_reason: job.continue_reason,
         request_id: job.request_id,
         actor: job.actor,
         cancelled_by: job.cancelled_by,
@@ -471,6 +554,8 @@ export function createJobStore(opts = {}) {
         session_id: job.session_id,
         resume_of: job.resume_of,
         fresh_run_of: job.fresh_run_of,
+        chain_id: job.chain_id,
+        run_index: job.run_index,
         request_id: job.request_id,
         actor: job.actor,
         cancelled_by: job.cancelled_by,
@@ -521,6 +606,9 @@ export function createJobStore(opts = {}) {
       for (const r of sorted) {
         const log = new LogBuffer(logCapacity);
         for (const line of Array.isArray(r.log) ? r.log : []) log.push(String(line));
+        // Snapshots from before run chains have no chain fields: link through resume_of when that job is still known.
+        const id0 = r.id;
+        const parent = typeof r.resume_of === 'string' ? jobs.get(r.resume_of) : undefined;
         /** @type {Job} */
         const job = {
           id: r.id,
@@ -539,6 +627,10 @@ export function createJobStore(opts = {}) {
           session_id: r.session_id ?? null,
           resume_of: r.resume_of ?? null,
           fresh_run_of: r.fresh_run_of ?? null,
+          chain_id: id0,
+          run_index: 1,
+          continued_by: r.continued_by ?? null,
+          continue_reason: r.continue_reason ?? null,
           request_id: r.request_id ?? null,
           actor: r.actor ?? null,
           cancelled_by: r.cancelled_by ?? null,
@@ -546,6 +638,15 @@ export function createJobStore(opts = {}) {
           log,
           history: Array.isArray(r.history) ? r.history.map((h) => ({ status: h.status, at: h.at })) : [],
         };
+        if (typeof r.chain_id === 'string' && Number.isInteger(r.run_index)) {
+          job.chain_id = r.chain_id;
+          job.run_index = r.run_index;
+        } else if (parent) {
+          job.chain_id = parent.chain_id;
+          job.run_index = parent.run_index + 1;
+          job.continue_reason ??= 'answer'; // the reason is unknown for old snapshots: default to 'answer'
+          parent.continued_by ??= job.id;
+        }
         jobs.set(job.id, job);
         streams.set(job.id, { events: [], nextSeq: 1, subs: new Set() });
         loaded++;

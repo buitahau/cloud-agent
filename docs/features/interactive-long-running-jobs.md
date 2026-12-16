@@ -137,7 +137,7 @@ E2E setup: browser flows use the headless Chrome pattern of the existing dashboa
 - Diagram: [long-run-chain-flow](../diagram/long-run-chain-flow.md).
 
 ## API / data changes
-- **Job fields (additive, persisted in `JOBS_FILE`):** status `cancelled`; `cwd`, `chain_id`, `run_index`, `continued_by`, `continue_reason`, `long`, `cancelled_by`, `git: { head_after, dirty_after }` (clone projects), `progress` (last progress snapshot). `GET …/run-agent/:id` and `GET /admin/api/jobs/:id` add `chain: [{ id, status, run_index, continue_reason }]`.
+- **Job fields (additive, persisted in `JOBS_FILE`):** status `cancelled`; `cwd`, `chain_id`, `run_index`, `continued_by`, `continue_reason`, `long`, `cancelled_by`, `git: { head_after, dirty_after }` (clone projects), `progress` (last progress snapshot). `GET …/run-agent/:id` and `GET /admin/api/jobs/:id` add `chain: [{ id, status, run_index, continue_reason, started_at, finished_at, num_turns, cost_usd }]` in run order, plus `chain_truncated: true` when retention evicted runs of the chain (task 008). Job summaries also carry `chain_id` and `run_index`.
 - **New routes (x-api-key):** `POST /<repo>/run-agent/:id/cancel`, `POST /<repo>/run-agent/:id/messages`, `GET /<repo>/requests`, `GET /<repo>/requests/:id`, `POST /<repo>/requests/:id/answer`, `GET /<repo>/events` (SSE).
 - **New routes (admin):** `POST /admin/api/jobs/:id/cancel`, `POST /admin/api/jobs/:id/messages`, `GET /admin/api/jobs/:id/events/page?before=<seq>&limit=<n>`, `GET /admin/api/repos/:id/stream` (SSE). Public twin of the page route: `GET /<repo>/run-agent/:id/events/page`.
 - **Body:** `POST /<repo>/run-agent` and `POST /admin/api/repos/:id/run` accept optional `long: boolean`.

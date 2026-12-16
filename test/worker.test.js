@@ -1724,3 +1724,22 @@ test('a shutdown abort without a cancel still fails the job (no regression)', as
   await worker.shutdown();
   assert.deepEqual([job.status, job.cancelled_by], ['failed', null]);
 });
+
+test('chain: pump() leaves a handoff run queued; a normal chain run still starts (task 008 AC5)', async () => {
+  const store = createJobStore();
+  const ran = [];
+  const worker = createWorker({
+    store,
+    gitSync: { sync: async () => ({ commit: 'c0ffee1' }) },
+    claudeRunner: { run: async ({ prompt }) => { ran.push(prompt); return okOutcome(prompt); } },
+    workspaceDir: '/ws',
+    logger: silent,
+  });
+  const root = store.create({ prompt: 'root', branch: 'main' });
+  const handoff = store.create({ prompt: 'handoff', branch: 'main', chainOf: root, continueReason: 'auto_continue', handoff: true });
+  const normal = store.create({ prompt: 'normal', branch: 'main', chainOf: root, continueReason: 'message' });
+  for (const j of [root, handoff, normal]) worker.enqueue(j.id);
+  for (let i = 0; i < 50 && normal.status !== 'succeeded'; i++) await tick(); // onIdle() would wait for the handoff run too
+  assert.deepEqual(ran, ['root', 'normal']);
+  assert.equal(handoff.status, 'queued');
+});

@@ -157,7 +157,7 @@ test('GET /run-agent/:id -> 200 with all spec §5 fields', async () => {
     assert.equal(res.status, 200);
     const job = await res.json();
     assert.deepEqual(Object.keys(job),
-      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'request_id', 'actor', 'cancelled_by', 'attention']);
+      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'chain_id', 'run_index', 'continued_by', 'continue_reason', 'request_id', 'actor', 'cancelled_by', 'attention', 'chain']);
     assert.match(job.session_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.equal(job.resume_of, null);
     assert.equal(job.request_id, null);
@@ -1909,5 +1909,64 @@ test('list filter accepts status=cancelled (AC1)', async () => {
     const res = await get(base, '/web/run-agent?status=cancelled');
     assert.equal(res.status, 200);
     assert.deepEqual((await res.json()).jobs.map((j) => [j.id, j.status, j.cancelled_by]), [[a.id, 'cancelled', 'api']]);
+  });
+});
+
+// ---- run chains (task 008 AC3) ----
+
+test('GET /run-agent/:id returns the whole chain in run order, with chain_truncated after eviction', async () => {
+  const store = createJobStore({ retentionMax: 3 });
+  const a = store.create({ prompt: 'a', branch: 'dev', repoId: 'web' });
+  const b = store.create({ prompt: 'b', branch: 'dev', repoId: 'web', chainOf: a, continueReason: 'answer' });
+  a.continued_by = b.id;
+  for (const j of [a, b]) {
+    store.transition(j.id, 'pulling');
+    store.transition(j.id, 'running');
+    store.transition(j.id, 'succeeded', { claude: { session_id: 's', total_cost_usd: 0.25, num_turns: 4, duration_ms: 1, subtype: 'success', is_error: false } });
+  }
+  const server = await startServer(appFor(store), 0, '127.0.0.1');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  try {
+    for (const id of [a.id, b.id]) {
+      const body = await (await get(base, `/web/run-agent/${id}`)).json();
+      assert.deepEqual(body.chain.map((r) => [r.id, r.run_index, r.continue_reason, r.status, r.num_turns, r.cost_usd]), [
+        [a.id, 1, null, 'succeeded', 4, 0.25], [b.id, 2, 'answer', 'succeeded', 4, 0.25],
+      ]);
+      assert.deepEqual(Object.keys(body.chain[0]), ['id', 'status', 'run_index', 'continue_reason', 'started_at', 'finished_at', 'num_turns', 'cost_usd']);
+      assert.equal('chain_truncated' in body, false);
+    }
+    const second = await (await get(base, `/web/run-agent/${b.id}`)).json();
+    assert.deepEqual([second.chain_id, second.run_index, second.continue_reason], [a.id, 2, 'answer']);
+    // two more finished jobs push the first run out of the retention window (retentionMax 3)
+    for (let i = 0; i < 2; i++) {
+      const j = store.create({ prompt: 'x', branch: 'dev', repoId: 'web' });
+      store.transition(j.id, 'pulling');
+      store.transition(j.id, 'failed', { error: 'x' });
+    }
+    assert.equal(store.get(a.id), undefined);
+    const after = await (await get(base, `/web/run-agent/${b.id}`)).json();
+    assert.deepEqual(after.chain.map((r) => r.id), [b.id]);
+    assert.equal(after.chain_truncated, true);
+  } finally {
+    server.closeAllConnections?.();
+    await new Promise((r) => server.close(r));
+  }
+});
+
+test('GET /admin/api/jobs/:id returns chain, also for jobs hydrated from JOBS_FILE, and chain_truncated', async () => {
+  await withAdmin(async ({ base, store }) => {
+    const rec = (id, extra) => ({ id, repo_id: 'web', status: 'succeeded', prompt: 'p', branch: 'dev', created_at: `2026-01-01T00:00:0${extra.n}Z`, ...extra });
+    store.hydrate([
+      rec('job_1', { n: 1 }),
+      rec('job_2', { n: 2, resume_of: 'job_1' }), // pre-chain snapshot, linked through resume_of
+      rec('job_9', { n: 3, chain_id: 'job_gone', run_index: 2, resume_of: 'job_gone', continue_reason: 'resume' }),
+    ]);
+    const d2 = await (await get(base, '/admin/api/jobs/job_2', AUTH)).json();
+    assert.deepEqual(d2.chain.map((r) => [r.id, r.run_index]), [['job_1', 1], ['job_2', 2]]);
+    assert.equal('chain_truncated' in d2, false);
+    assert.deepEqual([d2.chain_id, d2.continue_reason], ['job_1', 'answer']);
+    const d9 = await (await get(base, '/admin/api/jobs/job_9', AUTH)).json();
+    assert.deepEqual(d9.chain.map((r) => r.id), ['job_9']);
+    assert.equal(d9.chain_truncated, true);
   });
 });
