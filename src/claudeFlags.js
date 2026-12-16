@@ -11,7 +11,7 @@ import { buildClaudeEnv } from './claudeRunner.js';
 export const REQUIRED_CLAUDE_FLAGS = Object.freeze([
   '--print', '--output-format', '--verbose', '--permission-mode', '--session-id', '--resume',
   '--append-system-prompt', '--tools', '--safe-mode', '--no-session-persistence', '--strict-mcp-config',
-  '--json-schema', '--model', '--max-budget-usd', '--restricted',
+  '--json-schema', '--model', '--max-budget-usd', '--restricted', '--input-format',
 ]);
 export const HELP_TIMEOUT_MS = 10_000;
 
