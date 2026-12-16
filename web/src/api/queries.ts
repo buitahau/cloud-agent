@@ -207,6 +207,10 @@ export const useFreshRun = (jobId: string, requestId: number) =>
 export const useAbandonRequest = (jobId: string, requestId: number) =>
   useRequestMutation(jobId, () => sendJson('POST', `/requests/${requestId}/abandon`, {}));
 
+/** Cancel a queued, pulling or running job. Refetches also after a refusal: a 409 means it finished under us. */
+export const useCancelJob = (jobId: string) =>
+  useRequestMutation(jobId, () => sendJson<{ id: string; status: string }>('POST', `/jobs/${enc(jobId)}/cancel`, {}));
+
 // ---- chat ----
 
 export const chatKey = ['chat', 'web'] as const;

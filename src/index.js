@@ -18,7 +18,7 @@ import { createClaudeRunner } from './claudeRunner.js';
 import { createWorker } from './worker.js';
 import { createRequestStore, abandonRequest } from './requestStore.js';
 import { hydrateWithRestarts } from './interrupted.js';
-import { answerRequest, submitJob } from './jobs.js';
+import { answerRequest, cancelJob, submitJob } from './jobs.js';
 import { createChatStore, startChatPruning } from './chatStore.js';
 import { createChatCore } from './chat/core.js';
 import { createCommandHandler } from './chat/commands.js';
@@ -243,11 +243,13 @@ export async function main() {
     secretEnvNames,
   });
   const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs });
+  const cancel = (input) => cancelJob({ store, worker, requests, logger: console }, input);
   const chatActions = createChatActions({
     chatStore, chat, repos, requests,
     submit: (input) => submitJob({ store, worker, requests, logger: console }, input),
     answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
     abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: console }),
+    cancel,
     insertAudit: repoStore.insertAudit,
     logger: console,
   });
@@ -279,6 +281,8 @@ export async function main() {
   chat.addHandler(createCommandHandler({
     requests,
     actions: chatActions,
+    jobs: store,
+    cancel,
     answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
     abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: console }),
     getDigest: ({ project = null } = {}) => buildDigest(digestDeps, { view: 'admin', project }),

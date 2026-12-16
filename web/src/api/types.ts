@@ -230,11 +230,13 @@ export type JobEvent = {
 export type ChatRole = 'user' | 'assistant' | 'system';
 /** `meta.action` of a chat message that asks for a confirmation (src/chat/actions.js). */
 export interface ChatAction {
-  type: 'run' | 'answer' | 'abandon';
+  type: 'run' | 'answer' | 'abandon' | 'cancel';
   project: string;
   /** The exact text that will be sent (run prompt, answer text, or `abandon #<code>`). */
   text: string;
   request_id?: number;
+  /** The job a `cancel` card stops. */
+  job_id?: string;
   /** The project is a deploy project. */
   deploy?: boolean;
 }

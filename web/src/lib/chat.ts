@@ -187,7 +187,7 @@ export const ACTION_TTL_MS = 24 * 3600 * 1000;
 export function actionOf(meta: Record<string, unknown>): ChatAction | null {
   const a = meta.action as Partial<ChatAction> | undefined;
   if (!a || typeof a !== 'object') return null;
-  if (a.type !== 'run' && a.type !== 'answer' && a.type !== 'abandon') return null;
+  if (a.type !== 'run' && a.type !== 'answer' && a.type !== 'abandon' && a.type !== 'cancel') return null;
   if (typeof a.project !== 'string' || typeof a.text !== 'string') return null;
   return a as ChatAction;
 }
@@ -199,7 +199,7 @@ export function actionOf(meta: Record<string, unknown>): ChatAction | null {
 export function shownActionState(state: ActionState, action: ChatAction, at: string, nowMs: number, requestState?: string): ActionState {
   if (state !== 'pending') return state;
   if (nowMs - Date.parse(at) > ACTION_TTL_MS) return 'expired';
-  if (action.type !== 'run' && requestState !== undefined && requestState !== 'open') return 'expired';
+  if ((action.type === 'answer' || action.type === 'abandon') && requestState !== undefined && requestState !== 'open') return 'expired';
   return 'pending';
 }
 

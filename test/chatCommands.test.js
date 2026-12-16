@@ -330,3 +330,105 @@ test('/ask: usage, global-chat hint and missing-dep fallback (013 AC4)', async (
     assert.deepEqual(chatStore.listAfter('project:alpha', id).map((m) => m.text), ['/ask is not available yet']);
   } finally { closeDb(db); }
 });
+
+// ---- /cancel (interactive-long-running-jobs 006 AC2-AC4) ----
+
+async function withCancel({ jobs, open = [], types = {}, authorize, cancelResult }, fn) {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const chatStore = createChatStore({ db });
+    const core = createChatCore({ chatStore, logger: quiet, ...(authorize ? { authorize } : {}) });
+    const cancels = [];
+    const actions = {
+      projectType: (id) => types[id] ?? 'dev',
+      card: (_ctx, action) => ({ body: `Proposed: ${action.type} on ${action.project}`, action, actionState: 'pending' }),
+    };
+    core.addHandler(createCommandHandler({
+      getDigest: () => ({ projects: [] }),
+      jobs: { get: (id) => jobs.find((j) => j.id === id) ?? null, list: () => jobs },
+      requests: { get: () => null, listOpen: ({ repoId }) => open.filter((r) => r.repo_id === repoId) },
+      answer: () => ({ ok: false, status: 409, body: { error: 'x' } }),
+      abandon: () => false,
+      cancel: (i) => { cancels.push(i); return cancelResult ?? { ok: true, job: jobs.find((j) => j.id === i.id) }; },
+      actions,
+    }));
+    const say = async (conversationId, text) => {
+      const { id, done } = await core.handleInbound({ conversationId, channel: 'web', author: 'ops', text });
+      await done;
+      return chatStore.listAfter(conversationId, id).filter((m) => m.role !== 'user')[0];
+    };
+    await fn({ say, cancels });
+  } finally { closeDb(db); }
+}
+
+const job = (id, repo_id, status) => ({ id, repo_id, status });
+
+test('/cancel in a project chat: running job first, else the oldest queued (AC2)', async () => {
+  const jobs = [job('q1', 'alpha', 'queued'), job('r1', 'alpha', 'running'), job('b1', 'beta', 'running'), job('q2', 'alpha', 'queued')];
+  await withCancel({ jobs }, async ({ say, cancels }) => {
+    const r = await say('project:alpha', '/cancel');
+    assert.equal(r.text, 'cancelled job r1');
+    assert.equal(r.meta.job_id, 'r1');
+    assert.deepEqual(cancels, [{ id: 'r1', actor: 'ops' }]);
+  });
+  await withCancel({ jobs: [job('q1', 'alpha', 'queued'), job('q2', 'alpha', 'queued'), job('d', 'alpha', 'succeeded')] }, async ({ say, cancels }) => {
+    assert.equal((await say('project:alpha', '/cancel')).text, 'cancelled job q1');
+    assert.equal(cancels[0].id, 'q1');
+  });
+});
+
+test('/cancel with nothing to cancel, and the auto-resume hint (AC2)', async () => {
+  await withCancel({ jobs: [job('d', 'alpha', 'failed')] }, async ({ say, cancels }) => {
+    assert.equal((await say('project:alpha', '/cancel')).text, 'nothing to cancel on alpha');
+    assert.equal(cancels.length, 0);
+  });
+  const resume = '2026-12-16T15:30:00.000Z';
+  const open = [{ id: 9, repo_id: 'alpha', resume_after: resume }, { id: 10, repo_id: 'beta', resume_after: resume }];
+  await withCancel({ jobs: [], open }, async ({ say, cancels }) => {
+    const r = await say('project:alpha', '/cancel');
+    assert.equal(r.text, `nothing running on alpha; request #9 will auto-resume at ${new Date(resume).toLocaleString('en-GB', { timeZone: 'UTC', timeZoneName: 'short' })}, abandon it to stop`);
+    assert.match(r.text, /UTC/);
+    assert.equal(r.meta.request_id, 9);
+    assert.equal(r.meta.resume_after, resume);
+    assert.equal(cancels.length, 0);
+    assert.equal((await say('project:gamma', '/cancel')).text, 'nothing to cancel on gamma');
+  });
+});
+
+test('/cancel <job id>: own project, other project, unknown, web, and web without an id (AC3)', async () => {
+  const jobs = [job('a1', 'alpha', 'running'), job('b1', 'beta', 'queued')];
+  await withCancel({ jobs }, async ({ say, cancels }) => {
+    assert.equal((await say('project:alpha', '/cancel a1')).text, 'cancelled job a1');
+    assert.equal((await say('project:alpha', '/cancel b1')).text, 'job b1 is not in this project');
+    assert.equal((await say('project:alpha', '/cancel nope')).text, 'job nope not found');
+    assert.equal((await say('web', '/cancel b1')).text, 'cancelled job b1');
+    assert.equal((await say('web', '/cancel')).text, 'usage: /cancel <job id>');
+    assert.deepEqual(cancels.map((c) => c.id), ['a1', 'b1']);
+  });
+  await withCancel({ jobs, cancelResult: { ok: false, status: 409, body: { error: 'job already finished' } } }, async ({ say }) => {
+    assert.equal((await say('web', '/cancel a1')).text, 'job a1: job already finished');
+  });
+});
+
+test('/cancel on a deploy project makes a pending cancel card; capability is run; /help lists it (AC4)', async () => {
+  const jobs = [job('p1', 'prod', 'running')];
+  await withCancel({ jobs, types: { prod: 'deploy' } }, async ({ say, cancels }) => {
+    const r = await say('project:prod', '/cancel');
+    assert.equal(r.action_state, 'pending');
+    assert.deepEqual(r.meta.action, { type: 'cancel', project: 'prod', job_id: 'p1', text: 'cancel job p1' });
+    assert.equal((await say('web', '/cancel p1')).action_state, 'pending');
+    assert.equal(cancels.length, 0);
+    assert.match((await say('web', '/help')).text, /\/cancel <job id>/);
+    assert.match((await say('project:prod', '/help')).text, /\/cancel \[job id\]/);
+  });
+  await withCancel({ jobs: [job('f1', 'prod', 'succeeded')], types: { prod: 'deploy' } }, async ({ say }) => {
+    assert.equal((await say('web', '/cancel f1')).text, 'job f1: job already finished');
+  });
+  const seen = [];
+  await withCancel({ jobs, authorize: (_c, _a, cap) => { seen.push(cap); return cap !== 'run'; } }, async ({ say, cancels }) => {
+    assert.equal((await say('web', '/cancel p1')).text, 'not allowed to cancel jobs');
+    assert.equal(cancels.length, 0);
+    assert.ok(seen.includes('run'));
+  });
+});

@@ -679,9 +679,10 @@ curl -s -u "$A" "$U/audit?repo=web&limit=20"
 | `/answer <code> <text>`, `#<code> <text>`, `#<code> <n>` | answer an open request (a number picks option n) |
 | `/abandon <code>` | abandon an open request |
 | `/run <project> <prompt>` | start a run |
+| `/cancel [job id]` | cancel a job; in a project chat without an id, the project's running job (else its oldest queued job); in the global chat the id is required |
 | `/help` | list the commands |
 
-On a `deploy` project, `/run`, answers and abandons make an action card, and nothing runs until you click Confirm. The
+On a `deploy` project, `/run`, `/cancel`, answers and abandons make an action card, and nothing runs until you click Confirm. The
 chat also posts a message when a job asks for input, fails or times out, or a resume job succeeds. The newest 5000
 messages per conversation are kept.
 

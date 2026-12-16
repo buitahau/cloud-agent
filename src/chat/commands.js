@@ -3,6 +3,7 @@
 // digest. /answer, /abandon and `#<code>` act on input requests when the request deps are given (task 004); /run and
 // the deploy-project cards need `actions` (src/chat/actions.js, task 005), without it /run is delegated.
 
+import { TERMINAL_STATUSES } from '../jobStore.js';
 import { renderDigestText, duration } from '../digest.js';
 import { createAnswerReply, NOT_OPEN } from './answerReply.js';
 
@@ -14,6 +15,7 @@ export const COMMANDS = Object.freeze([
   ['/answer <code> <text>', 'answer an open request (also: #<code> <text>)'],
   ['/abandon <code>', 'abandon an open request'],
   ['/run <project> <prompt>', 'start a run on a project'],
+  ['/cancel <job id>', 'cancel a queued or running job'],
   ['/help', 'this list'],
 ]);
 /** `/help` inside a project conversation: the commands act on that project. */
@@ -24,6 +26,7 @@ export const PROJECT_COMMANDS = Object.freeze([
   ['/answer <code> <text>', 'answer an open request of this project (also: #<code> <text>)'],
   ['/abandon <code>', 'abandon an open request of this project'],
   ['/run <prompt>', 'start a run on this project'],
+  ['/cancel [job id]', 'cancel the running job of this project (else its oldest queued job), or the given job'],
   ['/ask <question>', 'ask the assistant about this project (one turn, no tools)'],
   ['/help', 'this list'],
 ]);
@@ -46,7 +49,7 @@ export function parseCommand(text) {
 }
 
 /** Names handled by the command handler; any other `/name` is an unknown command (plain text in a project chat). */
-export const KNOWN_COMMANDS = Object.freeze(['status', 'running', 'stuck', 'answer', 'abandon', 'run', 'ask', 'help']);
+export const KNOWN_COMMANDS = Object.freeze(['status', 'running', 'stuck', 'answer', 'abandon', 'run', 'cancel', 'ask', 'help']);
 export const isKnownCommand = (name) => name.startsWith('#') || KNOWN_COMMANDS.includes(name);
 /** The last line of `/help` in a project conversation. */
 export const PROJECT_PLAIN_TEXT_RULE = 'Plain text (and repo slash commands such as /implement-ticket …) goes to the agent: it answers the open question #N, or starts a new job.';
@@ -62,10 +65,13 @@ const text = (t, command) => ({ text: t, author: 'commands', meta: { command } }
  * @param {(id: number, ctx: { actor: string }) => boolean} [deps.abandon]   false when the request was not open
  * @param {import('./actions.js').ChatActions} [deps.actions]   enables /run; answers and abandons of deploy projects
  *        become pending action cards instead of executing
+ * @param {Pick<import('../jobStore.js').JobStore, 'get'|'list'>} [deps.jobs]   with `cancel`, enables /cancel
+ * @param {(input: { id: string, actor: string }) => ReturnType<typeof import('../jobs.js').cancelJob>} [deps.cancel]
  * @param {(ctx: import('./core.js').InboundContext) => boolean} [deps.ask]   `/ask <question>` in a project chat: queues
  *        one scoped assistant turn (orchestrator.ask); without it /ask is "not available yet"
  */
-export function createCommandHandler({ getDigest, requests, answer, abandon, actions, ask }) {
+export function createCommandHandler({ getDigest, requests, answer, abandon, actions, ask, jobs, cancel }) {
+  const cancelEnabled = Boolean(jobs && cancel);
   const requestsEnabled = Boolean(requests && answer && abandon);
   const answerReply = createAnswerReply({ answer, actions });
   const status = (ctx, args) => {
@@ -126,6 +132,38 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     return abandon(id, { actor: ctx.author }) ? `#${id} abandoned` : `#${id}: ${NOT_OPEN}`;
   };
 
+  const cancelled = (id) => ({ body: `cancelled job ${id}`, meta: { job_id: id } });
+
+  /** `/cancel [job id]` (task 006): the job to stop, or the reason there is none. */
+  const cancelCmd = (ctx, args) => {
+    const token = args.split(/\s+/)[0];
+    let job;
+    if (token) {
+      job = jobs.get(token);
+      if (!job) return `job ${token} not found`;
+      if (ctx.project && job.repo_id !== ctx.project) return `job ${token} is not in this project`;
+    } else if (!ctx.project) {
+      return 'usage: /cancel <job id>';
+    } else {
+      const mine = jobs.list().filter((j) => j.repo_id === ctx.project);
+      job = mine.find((j) => j.status === 'running' || j.status === 'pulling') ?? mine.find((j) => j.status === 'queued');
+      if (!job) {
+        const waiting = requests?.listOpen?.({ repoId: ctx.project }).find((r) => r.resume_after);
+        if (waiting) {
+          const at = new Date(waiting.resume_after).toLocaleString('en-GB', { timeZone: 'UTC', timeZoneName: 'short' });
+          return { body: `nothing running on ${ctx.project}; request #${waiting.id} will auto-resume at ${at}, abandon it to stop`, meta: { request_id: waiting.id, resume_after: waiting.resume_after } };
+        }
+        return `nothing to cancel on ${ctx.project}`;
+      }
+    }
+    if (TERMINAL_STATUSES.has(job.status)) return `job ${job.id}: job already finished`;
+    if (actions?.projectType(job.repo_id) === 'deploy') {
+      return actions.card(ctx, { type: 'cancel', project: job.repo_id, job_id: job.id, text: `cancel job ${job.id}` });
+    }
+    const out = cancel({ id: job.id, actor: ctx.author });
+    return out.ok ? cancelled(job.id) : `job ${job.id}: ${out.body.error}`;
+  };
+
   const help = (ctx) => {
     const lines = (ctx.project ? PROJECT_COMMANDS : COMMANDS).map(([usage, desc]) => `${usage} — ${desc}`);
     return (ctx.project ? [...lines, PROJECT_PLAIN_TEXT_RULE] : lines).join('\n');
@@ -138,7 +176,7 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     // In a project chat an unknown /name is plain text for the project agent (task 012).
     if (ctx.project && !isKnownCommand(cmd.name)) return false;
     const isRequestCmd = cmd.name.startsWith('#') || cmd.name === 'answer' || cmd.name === 'abandon';
-    if ((cmd.name === 'run' && !actions) || (isRequestCmd && !requestsEnabled)) return false;
+    if ((cmd.name === 'run' && !actions) || (cmd.name === 'cancel' && !cancelEnabled) || (isRequestCmd && !requestsEnabled)) return false;
     const reply = (body, name) => {
       const { body: t, meta, action, actionState } = typeof body === 'string' ? { body, meta: {} } : body;
       ctx.reply({ ...text(t, name), meta: { command: name, ...meta }, ...(action ? { action, actionState } : {}) });
@@ -160,6 +198,9 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
         if (!ctx.authorize?.('run')) return reply('not allowed to run projects', 'run');
         if (ctx.project) return reply(cmd.args ? actions.runOn(ctx, ctx.project, cmd.args) : 'usage: /run <prompt>', 'run');
         return reply(actions.run(ctx, cmd.args), 'run');
+      case 'cancel':
+        if (!ctx.authorize?.('run')) return reply('not allowed to cancel jobs', 'cancel');
+        return reply(cancelCmd(ctx, cmd.args), 'cancel');
       case 'status': return reply(status(ctx, cmd.args), 'status');
       case 'running': return reply(running(ctx), 'running');
       case 'stuck': return reply(stuck(ctx), 'stuck');

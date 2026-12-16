@@ -312,3 +312,93 @@ test('a deploy answer card uses the same validation as answerRequest (review 2)'
     assert.equal(calls.length, 0);
   });
 });
+
+// ---- cancel cards (interactive-long-running-jobs 006 AC4) ----
+
+test('a cancel card on a deploy project cancels the job only on Confirm, as the confirming admin', async () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const chatStore = createChatStore({ db });
+    const core = createChatCore({ chatStore, logger: quiet });
+    const repoStore = createRepoStore({ db });
+    const cancels = [];
+    const actions = createChatActions({
+      chatStore, chat: core,
+      repos: { get: (id) => (id === 'prod' ? { config: { id: 'prod', enabled: true, projectType: 'deploy' } } : null) },
+      requests: { get: () => null },
+      submit: () => { throw new Error('no'); }, answer: () => { throw new Error('no'); }, abandon: () => false,
+      cancel: (i) => { cancels.push(i); return { ok: true, job: { id: i.id } }; },
+      insertAudit: (e) => repoStore.insertAudit(e),
+      logger: quiet,
+    });
+    core.addHandler(createCommandHandler({
+      getDigest: () => ({ projects: [] }),
+      jobs: { get: (id) => (id === 'job_1' ? { id, repo_id: 'prod', status: 'running' } : null), list: () => [] },
+      cancel: () => { throw new Error('direct cancel must not run for deploy'); },
+      actions,
+    }));
+    const { id, done } = await core.handleInbound({ conversationId: 'web', channel: 'web', author: 'ops', text: '/cancel job_1' });
+    await done;
+    const [card] = chatStore.listAfter('web', id).filter((m) => m.role !== 'user');
+    assert.equal(card.action_state, 'pending');
+    assert.equal(card.meta.action.type, 'cancel');
+    assert.equal(cancels.length, 0);
+
+    const out = actions.confirm(card.id, { actor: 'admin' });
+    assert.equal(out.ok, true);
+    assert.deepEqual(cancels, [{ id: 'job_1', actor: 'admin' }]);
+    assert.equal(chatStore.get(card.id).action_state, 'confirmed');
+    const reply = chatStore.listAfter('web', card.id).at(-1);
+    assert.equal(reply.text, 'cancelled job job_1');
+    assert.equal(reply.meta.job_id, 'job_1');
+    assert.equal(actions.validateProposal({ type: 'cancel', project: 'prod', job_id: 'job_1' }).ok, false);
+  } finally { closeDb(db); }
+});
+
+test('cancelling a cancel card leaves the job running; a refused cancel marks the card failed', async () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const chatStore = createChatStore({ db });
+    const core = createChatCore({ chatStore, logger: quiet });
+    let result = { ok: false, status: 409, body: { error: 'job already finished' } };
+    const cancels = [];
+    const actions = createChatActions({
+      chatStore, chat: core,
+      repos: { get: () => ({ config: { id: 'prod', enabled: true, projectType: 'deploy' } }) },
+      requests: { get: () => null }, submit: () => {}, answer: () => {}, abandon: () => false,
+      cancel: (i) => { cancels.push(i); return result; },
+      logger: quiet,
+    });
+    const mk = () => ({ id: chatStore.append({ conversationId: 'web', role: 'assistant', author: 'commands', text: 'Proposed: cancel on prod', meta: { action: { type: 'cancel', project: 'prod', job_id: 'j', text: 'cancel job j', deploy: true } }, actionState: 'pending' }) });
+    const a = mk();
+    assert.equal(actions.cancel(a.id, { actor: 'admin' }).ok, true);
+    assert.equal(cancels.length, 0);
+    const b = mk();
+    const out = actions.confirm(b.id, { actor: 'admin' });
+    assert.equal(out.ok, false);
+    assert.equal(chatStore.get(b.id).action_state, 'failed');
+  } finally { closeDb(db); }
+});
+
+test('a cancel card on a disabled deploy project can still be confirmed', async () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const chatStore = createChatStore({ db });
+    const core = createChatCore({ chatStore, logger: quiet });
+    const cancels = [];
+    const actions = createChatActions({
+      chatStore, chat: core,
+      repos: { get: () => ({ config: { id: 'prod', enabled: false, projectType: 'deploy' } }) },
+      requests: { get: () => null }, submit: () => {}, answer: () => {}, abandon: () => false,
+      cancel: (i) => { cancels.push(i); return { ok: true, job: { id: i.id } }; },
+      logger: quiet,
+    });
+    const id = chatStore.append({ conversationId: 'web', role: 'assistant', author: 'commands', text: 'Proposed: cancel on prod', meta: { action: { type: 'cancel', project: 'prod', job_id: 'j', text: 'cancel job j', deploy: true } }, actionState: 'pending' });
+    const out = actions.confirm(id, { actor: 'admin' });
+    assert.equal(out.ok, true);
+    assert.deepEqual(cancels, [{ id: 'j', actor: 'admin' }]);
+  } finally { closeDb(db); }
+});
