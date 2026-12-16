@@ -272,9 +272,9 @@ test('shutdown(): queued jobs failed, running job aborted, onIdle resolves; enqu
     await worker.shutdown('Service shutting down (test)');
     assert.ok(Date.now() - t0 < 4000);
     assert.equal(running.status, 'failed');
-    assert.equal(running.error, 'Aborted: service shutting down');
+    assert.equal(running.error, 'Service restarted while job was running'); // task 007 AC4: not "Aborted: service shutting down"
     assert.equal(queued.status, 'failed');
-    assert.equal(queued.error, 'Service shutting down (test)');
+    assert.equal(queued.error, 'Service restarted while job was running');
     assert.equal(worker.queueLength(), 0);
     assert.equal(worker.currentJobId(), null);
     await worker.onIdle();
@@ -282,11 +282,11 @@ test('shutdown(): queued jobs failed, running job aborted, onIdle resolves; enqu
     const late = deps.store.create({ prompt: 'late', branch: 'main' });
     worker.enqueue(late.id);
     assert.equal(late.status, 'failed');
-    assert.equal(late.error, 'Service shutting down (test)');
+    assert.equal(late.error, 'Service restarted while job was running');
   } finally { fx.cleanup(); }
 });
 
-test('shutdown while pulling -> job failed "Service shutting down"', async () => {
+test('shutdown while pulling -> job failed "Service restarted while job was running" (task 007 AC4)', async () => {
   const store = createJobStore();
   const deps = {
     store,
@@ -306,7 +306,7 @@ test('shutdown while pulling -> job failed "Service shutting down"', async () =>
   assert.equal(j.status, 'pulling');
   await worker.shutdown();
   assert.equal(j.status, 'failed');
-  assert.equal(j.error, 'Service shutting down');
+  assert.equal(j.error, 'Service restarted while job was running');
 });
 
 test('SSE events: a real job through worker + fake claude emits status, claude events and a terminal result', async () => {
@@ -433,7 +433,7 @@ test('multi-repo: shutdown aborts every running job and fails queued ones', asyn
   assert.equal(a.status, 'failed');
   assert.equal(b.status, 'failed');
   assert.equal(q.status, 'failed');
-  assert.equal(q.error, 'bye');
+  assert.equal(q.error, 'Service restarted while job was running');
   assert.deepEqual(m.worker.runningJobIds(), []);
 });
 
@@ -1758,5 +1758,176 @@ test('idle-timeout run ends timeout with the idle error and an advisory request 
       const [r] = requests.list();
       assert.deepEqual([r.job_id, r.reason, r.blocking], [job.id, 'timeout', false]);
     } finally { fx.cleanup(); }
+  });
+});
+
+// ---- interactive-long-running-jobs task 007: interrupted jobs become resumable requests ----
+
+/** claude stub that reports init, then waits for the shutdown abort like the real runner. */
+const initThenAbort = (sessionId = 'sess-init') => ({
+  run: ({ onEvent, signal }) => new Promise((res) => {
+    onEvent('init', { session_id: sessionId, model: 'm', tools: [] });
+    signal.addEventListener('abort', () => res({ outcome: 'failed', result: null, error: 'Aborted: service shutting down', meta: null }));
+  }),
+});
+
+test('task 007 AC2: the init event stores cwd (realpath) and claude.session_id on the job and writes it to JOBS_FILE at once', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'init-'));
+  try {
+    const real = path.join(fs.realpathSync(dir), 'real');
+    fs.mkdirSync(real);
+    const link = path.join(dir, 'link');
+    fs.symlinkSync(real, link);
+    const persisted = [];
+    const store = createJobStore({ onPersist: (s) => persisted.push(s) });
+    const proceed = deferred();
+    let seen;
+    const deps = {
+      store, logger: silent, workspaceDir: link,
+      gitSync: { sync: async () => ({ commit: 'c' }) },
+      claudeRunner: {
+        run: async ({ onEvent }) => {
+          onEvent('init', { session_id: 'sess-reported', model: 'm', tools: [] });
+          seen = { cwd: store.get(job.id).cwd, claude: store.get(job.id).claude, status: store.get(job.id).status, last: persisted.at(-1) };
+          await proceed.promise;
+          return okOutcome();
+        },
+      },
+    };
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    const done = processJob(deps, job.id);
+    for (let i = 0; i < 50 && !seen; i++) await tick();
+    assert.equal(seen.status, 'running');
+    assert.equal(seen.cwd, real);
+    assert.equal(seen.claude.session_id, 'sess-reported');
+    assert.equal(seen.last.status, 'running'); // persisted before the run ends
+    assert.deepEqual([seen.last.cwd, seen.last.claude.session_id], [real, 'sess-reported']);
+    proceed.resolve();
+    await done;
+    assert.equal(job.status, 'succeeded');
+    assert.equal(job.cwd, real);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('task 007 AC4: shutdown aborts a running job that reported init: failed "Service restarted ...", open interrupted request', async () => {
+  await withRequests(async (requests) => {
+    const store = createJobStore();
+    const worker = createWorker({ store, requests, logger: silent, workspaceDir: '/ws', gitSync: { sync: async () => ({ commit: 'c' }) }, claudeRunner: initThenAbort('sess-live') });
+    const job = store.create({ prompt: 'long task', branch: 'main', repoId: 'default' });
+    worker.enqueue(job.id);
+    for (let i = 0; i < 50 && !store.get(job.id).claude; i++) await tick();
+    await worker.shutdown('Service shutting down (SIGTERM)');
+    assert.deepEqual([job.status, job.error], ['failed', 'Service restarted while job was running']);
+    const [r] = requests.listOpen();
+    assert.deepEqual([r.job_id, r.reason, r.detail, r.session_id, r.cwd, r.prompt, r.options], [job.id, 'failed', 'interrupted', 'sess-live', '/ws', 'long task', ['Continue where you stopped.']]);
+    assert.equal(job.request_id, r.id);
+  });
+});
+
+test('task 007 AC4: a running job that never reported init ends failed with no request', async () => {
+  await withRequests(async (requests) => {
+    const store = createJobStore();
+    const worker = createWorker({ store, requests, logger: silent, workspaceDir: '/ws', gitSync: { sync: async () => ({ commit: 'c' }) },
+      claudeRunner: { run: ({ signal }) => new Promise((res) => signal.addEventListener('abort', () => res({ outcome: 'failed', result: null, error: 'Aborted: service shutting down', meta: null }))) } });
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    worker.enqueue(job.id);
+    for (let i = 0; i < 50 && job.status !== 'running'; i++) await tick();
+    await worker.shutdown();
+    assert.deepEqual([job.status, job.error], ['failed', 'Service restarted while job was running']);
+    assert.deepEqual(requests.list(), []);
+  });
+});
+
+/** A worker with one blocking running job of 'web' and the queued jobs `makeQueued(store, root)` creates behind it. */
+async function shutdownWithQueued(makeQueued, fn) {
+  await withRequests(async (requests) => {
+    const store = createJobStore();
+    const repos = new Map([['web', { gitSync: { sync: async () => ({ commit: 'c' }) }, workspaceDir: '/ws' }]]);
+    const worker = createWorker({ store, requests, repos, logger: silent, claudeRunner: initThenAbort('sess-block') });
+    const root = store.create({ prompt: 'original task', branch: 'main', repoId: 'web' });
+    store.update(root.id, { cwd: '/ws', claude: { session_id: root.session_id, total_cost_usd: null, num_turns: null, duration_ms: null, subtype: null, is_error: null } });
+    const blocker = store.create({ prompt: 'blocker', branch: 'main', repoId: 'web' });
+    const queued = makeQueued(store, root);
+    worker.enqueue(blocker.id);
+    for (const q of queued) worker.enqueue(q.id);
+    for (let i = 0; i < 50 && blocker.status !== 'running'; i++) await tick();
+    await worker.shutdown('Service shutting down (SIGTERM)');
+    await fn({ store, requests, root, blocker, queued });
+  });
+}
+
+test('task 007 AC4: shutdown with a queued answer resume (resume_of set): failed, open interrupted request, option 1 is the answer', async () => {
+  await shutdownWithQueued(
+    (store, root) => [store.create({ prompt: 'Use Postgres 16', branch: 'main', repoId: 'web', sessionId: root.session_id, resumeOf: root.id, chainOf: root, continueReason: 'answer' })],
+    ({ requests, queued: [resume], blocker }) => {
+      assert.deepEqual([resume.status, resume.error], ['failed', 'Service restarted while job was running']);
+      const open = requests.openAny('web');
+      assert.equal(open.job_id, resume.id); // newer than the blocker's: the newest keeps the open request
+      assert.equal(requests.getByJob(blocker.id).state, 'superseded'); // the blocker reported init, so it has one too: the older one
+      assert.deepEqual([open.detail, open.options, open.session_id], ['interrupted', ['Use Postgres 16', 'Continue where you stopped.'], resume.session_id]);
+      assert.match(open.question, /Use Postgres 16/);
+    },
+  );
+});
+
+test('task 007 AC4 (review): shutdown while an answer resume is pulling keeps the answer as option 1', async () => {
+  await withRequests(async (requests) => {
+    const store = createJobStore();
+    const gitSync = { checkWorkspace: (_log, signal) => new Promise((_res, rej) => signal.addEventListener('abort', () => rej(new GitSyncError('fetch', 'aborted')))) };
+    const repos = new Map([['web', { gitSync, workspaceDir: '/ws' }]]);
+    const worker = createWorker({ store, requests, repos, logger: silent, claudeRunner: { run: async () => okOutcome() } });
+    const root = store.create({ prompt: 'original task', branch: 'main', repoId: 'web' });
+    store.update(root.id, { cwd: '/ws', claude: { session_id: root.session_id, total_cost_usd: null, num_turns: null, duration_ms: null, subtype: null, is_error: null } });
+    const resume = store.create({ prompt: 'Use Postgres 16', branch: 'main', repoId: 'web', sessionId: root.session_id, resumeOf: root.id, chainOf: root, continueReason: 'answer' });
+    worker.enqueue(resume.id);
+    for (let i = 0; i < 50 && resume.status !== 'pulling'; i++) await tick();
+    assert.equal(resume.status, 'pulling');
+    await worker.shutdown('Service shutting down (SIGTERM)');
+    assert.deepEqual([resume.status, resume.error], ['failed', 'Service restarted while job was running']);
+    const open = requests.openAny('web');
+    assert.deepEqual([open.job_id, open.options], [resume.id, ['Use Postgres 16', 'Continue where you stopped.']]);
+  });
+});
+
+test('task 007 AC4: the same for a queued continue_reason=message run and a queued handoff chain run', async () => {
+  await shutdownWithQueued(
+    (store, root) => [store.create({ prompt: 'Message from ops while you were working:\nuse tabs\n\nTake this into account and continue the task.', branch: 'main', repoId: 'web', sessionId: root.session_id, resumeOf: root.id, chainOf: root, continueReason: 'message', handoff: true })],
+    ({ requests, queued: [msg] }) => {
+      assert.equal(msg.status, 'failed');
+      const open = requests.openAny('web');
+      assert.deepEqual([open.job_id, open.detail, open.options[0]], [msg.id, 'interrupted', msg.prompt]);
+    },
+  );
+  await shutdownWithQueued(
+    (store, root) => [store.create({ prompt: 'keep going', branch: 'main', repoId: 'web', sessionId: root.session_id, resumeOf: root.id, chainOf: root, continueReason: 'auto_continue', handoff: true })],
+    ({ requests, queued: [auto] }) => {
+      assert.equal(auto.status, 'failed');
+      const open = requests.openAny('web');
+      assert.deepEqual([open.job_id, open.detail, open.options], [auto.id, 'interrupted', ['Continue where you stopped.']]); // a system prompt is not pending text
+    },
+  );
+});
+
+test('task 007 AC4: a new, non-resume queued job gets failed "Service restarted while job was running" and no request', async () => {
+  await shutdownWithQueued(
+    (store) => [store.create({ prompt: 'brand new', branch: 'main', repoId: 'web' })],
+    ({ requests, queued: [fresh] }) => {
+      assert.deepEqual([fresh.status, fresh.error], ['failed', 'Service restarted while job was running']);
+      assert.equal(requests.getByJob(fresh.id), null);
+    },
+  );
+});
+
+test('task 007 AC4: the requests exist before shutdown() resolves and are the same after a late enqueue of an answer resume', async () => {
+  await withRequests(async (requests) => {
+    const store = createJobStore();
+    const worker = createWorker({ store, requests, logger: silent, workspaceDir: '/ws', gitSync: { sync: async () => ({ commit: 'c' }) }, claudeRunner: initThenAbort() });
+    await worker.shutdown();
+    const root = store.create({ prompt: 'orig', branch: 'main', repoId: 'web' });
+    store.update(root.id, { cwd: '/ws' });
+    const late = store.create({ prompt: 'late answer', branch: 'main', repoId: 'web', sessionId: root.session_id, resumeOf: root.id, chainOf: root, continueReason: 'answer' });
+    worker.enqueue(late.id);
+    assert.equal(late.status, 'failed');
+    assert.equal(requests.openAny('web').options[0], 'late answer');
   });
 });
