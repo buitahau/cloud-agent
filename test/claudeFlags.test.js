@@ -39,6 +39,15 @@ test('AC2/AC3: all listed flags present, hidden --max-turns absent -> ok', async
   await checkClaudeFlags({ claudeBin: FAKE_CLAUDE, baseEnv: without() });
 });
 
+test('long-run spike AC4: --input-format (stream input, contract item 11) is required and listed', async () => {
+  assert.ok(REQUIRED_CLAUDE_FLAGS.includes('--input-format'));
+  assert.ok(flagsIn('Listed in `--help`').includes('--input-format'));
+  await rejectsAt(
+    checkClaudeFlags({ claudeBin: FAKE_CLAUDE, baseEnv: without('--input-format') }),
+    'flags', (m) => assert.match(m, /does not list --input-format;/),
+  );
+});
+
 test('AC2: two missing flags -> one error naming both', async () => {
   await rejectsAt(
     checkClaudeFlags({ claudeBin: FAKE_CLAUDE, baseEnv: without('--session-id', '--json-schema') }),
