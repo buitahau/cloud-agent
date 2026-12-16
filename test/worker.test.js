@@ -1743,3 +1743,20 @@ test('chain: pump() leaves a handoff run queued; a normal chain run still starts
   assert.deepEqual(ran, ['root', 'normal']);
   assert.equal(handoff.status, 'queued');
 });
+
+test('idle-timeout run ends timeout with the idle error and an advisory request (AC2)', async () => {
+  await withRequests(async (requests) => {
+    const fx = createGitFixture();
+    try {
+      const deps = { ...realDeps(fx, { idleTimeoutMs: 800 }), requests };
+      const worker = createWorker(deps);
+      const job = deps.store.create({ prompt: 'quiet [[fake:idle=30]]', branch: 'main' });
+      worker.enqueue(job.id);
+      await worker.onIdle();
+      assert.equal(job.status, 'timeout');
+      assert.equal(job.error, 'No output for 0.8s; claude process killed');
+      const [r] = requests.list();
+      assert.deepEqual([r.job_id, r.reason, r.blocking], [job.id, 'timeout', false]);
+    } finally { fx.cleanup(); }
+  });
+});

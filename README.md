@@ -267,6 +267,22 @@ npm run dev      # same, with node --watch
 
 Ctrl-C / SIGTERM shuts down gracefully: queued jobs are marked failed, running claude process groups are killed.
 
+### Run limits
+
+All three apply to the claude step only (git sync has its own `GIT_TIMEOUT_SECONDS`).
+
+- `JOB_TIMEOUT_SECONDS` (default `21600`, 6 h) is the hard cap per run. Reaching it ends the job `timeout`
+  ("Timed out after Ns; claude process killed").
+- `JOB_IDLE_TIMEOUT_SECONDS` (default `1800`, or the hard cap if that is lower; `0` = off) kills a run that prints
+  nothing on stdout for that long ("No output for Ns; claude process killed"). Every stdout line resets the timer;
+  stderr does not. An explicit value above `JOB_TIMEOUT_SECONDS` is a startup error.
+  A tool that runs silently longer than this (a long test suite, a background workflow) is killed: raise the value for
+  such projects.
+- `CLAUDE_MAX_TURNS` (default `300`) is passed as `--max-turns`; `0` means no limit (the flag is left out).
+
+Both timeouts end the job `timeout`, which opens an advisory request, so the run can be resumed. Startup prints the
+values in its `Config:` line.
+
 ### Concurrency and job history
 
 - `MAX_CONCURRENT_JOBS` (default `1`) caps jobs running at once across all repos. A repo never runs two jobs at

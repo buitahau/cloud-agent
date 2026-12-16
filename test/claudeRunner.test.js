@@ -456,3 +456,59 @@ test('AC5/AC6: buildClaudeEnv keeps stripping the auth vars for new and resume r
     assert.deepEqual(envs[0], { PATH: '/bin', CLOUD_AGENT_RUN_ID: 'job-9' });
   }
 });
+
+test('buildClaudeArgs: maxTurns 0 leaves out --max-turns (AC4)', () => {
+  assert.deepEqual(buildClaudeArgs({ permissionMode: 'bypassPermissions', maxTurns: 0 }),
+    ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions']);
+});
+
+test('classifyClaudeRun: idle kill -> timeout "No output for Ns"; hard cap text unchanged (AC2/AC3)', () => {
+  const base = { code: null, signal: 'SIGTERM', stdout: '', stderr: '', aborted: false, truncated: false, spawnError: null, durationMs: 1 };
+  const idle = classifyClaudeRun({ ...base, timedOut: true, idleTimedOut: true }, null, 21_600_000, 1_800_000);
+  assert.equal(idle.outcome, 'timeout');
+  assert.equal(idle.error, 'No output for 1800s; claude process killed');
+  const cap = classifyClaudeRun({ ...base, timedOut: true, idleTimedOut: false }, null, 21_600_000, 1_800_000);
+  assert.equal(cap.outcome, 'timeout');
+  assert.equal(cap.error, 'Timed out after 21600s; claude process killed');
+});
+
+test('runner: silent claude with an idle timeout ends timeout "No output for 1s" (AC2)', async () => {
+  const dir = tmpdir();
+  try {
+    const runner = createClaudeRunner({ ...baseOpts, idleTimeoutMs: 1000 });
+    const out = await runner.run({ prompt: '[[fake:idle=30]]', cwd: dir });
+    assert.equal(out.outcome, 'timeout');
+    assert.equal(out.error, 'No output for 1s; claude process killed');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('runner: a streaming run longer than the idle timeout does not time out (AC2)', async () => {
+  const dir = tmpdir();
+  try {
+    const runner = createClaudeRunner({ ...baseOpts, idleTimeoutMs: 1000 });
+    const out = await runner.run({ prompt: '[[fake:long=15]]', cwd: dir });
+    assert.equal(out.outcome, 'succeeded');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('runner: the hard cap wins when it comes first, keeping its message (AC3)', async () => {
+  const dir = tmpdir();
+  try {
+    const runner = createClaudeRunner({ ...baseOpts, timeoutMs: 1000, idleTimeoutMs: 0 });
+    const out = await runner.run({ prompt: '[[fake:idle=30]]', cwd: dir });
+    assert.equal(out.outcome, 'timeout');
+    assert.equal(out.error, 'Timed out after 1s; claude process killed');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('runner: maxTurns 0 -> logged command line has no --max-turns (AC4)', async () => {
+  const dir = tmpdir();
+  try {
+    const lines = [];
+    const runner = createClaudeRunner({ ...baseOpts, maxTurns: 0 });
+    await runner.run({ prompt: 'hi', cwd: dir, log: (l) => lines.push(l) });
+    const cmd = lines.find((l) => l.includes('--permission-mode'));
+    assert.ok(cmd, 'command line not logged');
+    assert.ok(!cmd.includes('--max-turns'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

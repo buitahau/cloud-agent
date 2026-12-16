@@ -63,7 +63,7 @@ import { createApp, startServer } from './server.js';
  *                                   existingSourceRoots, protectedPaths, homeDir, homeDenied })
  *              (one GitSync per stored repo; mutable at runtime through the admin API, which needs the job store to
  *              refuse changes while jobs are active and the validation rules for new/edited repos)
- *     runner = createClaudeRunner({ claudeBin, permissionMode, maxTurns, timeoutMs: jobTimeoutMs, secretEnvNames })   (shared)
+ *     runner = createClaudeRunner({ claudeBin, permissionMode, maxTurns, timeoutMs: jobTimeoutMs, idleTimeoutMs: jobIdleTimeoutMs, secretEnvNames })   (shared)
  *     worker = createWorker({ store, repos, claudeRunner: runner, maxConcurrent: maxConcurrentJobs })
  *     app    = createApp({ config, store, worker, repos, requests, adminRouter? })   (admin only if ADMIN_PASSWORD is set)
  *     console.log(`Repos: <id>, <id>` or `Repos: (none)`) and `Admin dashboard: /admin/` or `Admin dashboard: disabled ...`
@@ -217,6 +217,7 @@ export async function main() {
     permissionMode: config.claudePermissionMode,
     maxTurns: config.claudeMaxTurns,
     timeoutMs: config.jobTimeoutMs,
+    idleTimeoutMs: config.jobIdleTimeoutMs,
     secretEnvNames,
   });
   const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs });
