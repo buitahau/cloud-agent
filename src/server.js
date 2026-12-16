@@ -6,7 +6,8 @@
 import express from 'express';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { validateJobListQuery } from './lib/validate.js';
-import { submitJob, cancelJob } from './jobs.js';
+import { submitJob, cancelJob, answerRequest } from './jobs.js';
+import { toPublicRequest } from './requestStore.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { createProjectEvents, ADMIN_ONLY_TYPES } from './projectEvents.js';
 
@@ -62,6 +63,11 @@ export function formatSse(evt) {
  *                                         job belongs to another repo
  *    - POST /<repo>/run-agent/:id/cancel -> 202 { id, status }; 409 { error: 'job already finished' }; 404 unknown job / other repo
  *    - GET  /<repo>/run-agent/:id/events   Server-Sent Events (see createSseHandler)
+ *  - /<repo>/requests...                  (x-api-key, then repo check as above; only when deps.requests)
+ *    - GET  /<repo>/requests?state=      -> 200 { requests: PublicRequest[] } newest first, max 100; bad state -> 400
+ *    - GET  /<repo>/requests/:id         -> 200 PublicRequest; 404 { error: 'request not found' } if unknown or another repo's
+ *    - POST /<repo>/requests/:id/answer  { text } | { option } -> 202 { id, status } of the resume job (actor `api`; no
+ *          card even for deploy projects); 400 / 404 / 409 (+ fallback: 'fresh-run') exactly like the admin route
  *  - GET  /<repo>/events                  project-level SSE (see createProjectStreamHandler); x-api-key
  *  - 404 fallthrough -> 404 { error: 'not found' }
  *  - error handler: invalid JSON -> 400, too large -> 413, otherwise 500 { error: 'internal error' }
@@ -156,6 +162,8 @@ export function createApp(deps) {
 
   repoRouter.get('/:id/events', sse);
 
+  if (deps.requests) mountRequestRoutes(app, { auth, deps, logger });
+
   /** End every open SSE stream (called on shutdown so server.close() isn't held open). */
   app.closeStreams = () => {
     const pending = [...openStreams].map((res) => new Promise((resolve) => {
@@ -185,6 +193,58 @@ export function createApp(deps) {
   });
 
   return app;
+}
+
+const REQUEST_STATES = ['open', 'answered', 'abandoned', 'superseded'];
+const MAX_PUBLIC_REQUESTS = 100;
+
+/** GET /<repo>/requests, GET /<repo>/requests/:id and POST /<repo>/requests/:id/answer (abandon and fresh-run stay admin-only). */
+function mountRequestRoutes(app, { auth, deps, logger }) {
+  const { store, worker, repos, requests } = deps;
+  const router = express.Router({ mergeParams: true });
+  app.use('/:repo/requests', auth, (req, res, next) => {
+    if (!repos.has(req.params.repo)) {
+      res.status(404).json({ error: 'repo not found' });
+      return;
+    }
+    next();
+  }, router);
+
+  const notFound = (res) => res.status(404).json({ error: 'request not found' });
+  /** The request named by :id, only if it belongs to the repo in the path. */
+  const findRequest = (req) => {
+    const id = /^[1-9]\d{0,15}$/.test(req.params.id) ? Number(req.params.id) : null;
+    const r = id === null ? null : requests.get(id);
+    return r && r.repo_id === req.params.repo ? r : null;
+  };
+
+  router.get('/', (req, res) => {
+    const { state } = /** @type {any} */ (req.query);
+    if (state !== undefined && state !== '' && !REQUEST_STATES.includes(state)) {
+      res.status(400).json({ error: `state must be one of ${REQUEST_STATES.join(', ')}` });
+      return;
+    }
+    const list = requests.list({ state: state || null, repoId: req.params.repo }).slice(0, MAX_PUBLIC_REQUESTS);
+    res.status(200).json({ requests: list.map(toPublicRequest) });
+  });
+
+  router.get('/:id', (req, res) => {
+    const r = findRequest(req);
+    if (!r) return notFound(res);
+    res.status(200).json(toPublicRequest(r));
+  });
+
+  router.post('/:id/answer', (req, res) => {
+    // Repo check first: another repo's request is indistinguishable from an unknown one.
+    const r = findRequest(req);
+    if (!r) return notFound(res);
+    const out = answerRequest({ store, worker, requests, repos, logger }, { id: r.id, body: req.body, actor: 'api', ip: req.ip ?? null });
+    if (!out.ok) {
+      res.status(out.status).json(out.body);
+      return;
+    }
+    res.status(202).json({ id: out.job.id, status: out.job.status });
+  });
 }
 
 /** The job named by req.params.id, only if it belongs to req.params.repo. */

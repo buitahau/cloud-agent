@@ -46,6 +46,17 @@ function toRequest(row) {
 }
 
 /**
+ * The x-api-key view of a request: a whitelist, so `cwd`, the session id and the prompt never leave the service.
+ * @param {InputRequest} r
+ */
+export function toPublicRequest(r) {
+  return {
+    id: r.id, code: r.code, job_id: r.job_id, reason: r.reason, detail: r.detail, question: r.question,
+    options: r.options, state: r.state, created_at: r.created_at, updated_at: r.updated_at, resume_after: r.resume_after,
+  };
+}
+
+/**
  * Create the store. Call AFTER migrate(db).
  * @param {Object} opts
  * @param {import('node:sqlite').DatabaseSync} opts.db
