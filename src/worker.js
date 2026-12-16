@@ -7,6 +7,7 @@ import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { detectAttention } from './stuckDetector.js';
 import { abandonRequest } from './requestStore.js';
 import { waitsForAnswer } from './jobs.js';
+import { sweepRunProcesses } from './lib/sweep.js';
 
 /**
  * @typedef {Object} Worker
@@ -50,6 +51,7 @@ import { waitsForAnswer } from './jobs.js';
  * @property {import('./gitSync.js').GitSync} [gitSync]
  * @property {string} [workspaceDir]
  * @property {number} [maxConcurrent=1]
+ * @property {number} [killGraceMs]   SIGTERM to SIGKILL delay of the orphan sweep (tests use small values)
  * @property {import('./requestStore.js').RequestStore} [requests]   records a job that needs attention as an input request,
  *           and guards the workspace while a request waits (see pump())
  * @property {{ info: Function, warn: Function, error: Function }} [logger=console]
@@ -174,7 +176,7 @@ export function createWorker(deps) {
     const abort = new AbortController();
     running.set(id, { repoId, abort });
     busyRepos.add(repoId);
-    const jobDeps = { store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir };
+    const jobDeps = { store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir, killGraceMs: deps.killGraceMs };
     Promise.resolve()
       .then(() => processJob(jobDeps, id, abort.signal))
       .catch((err) => logger.error(`[worker] unexpected error processing ${id}:`, err))
@@ -317,8 +319,10 @@ export async function processJob(deps, id, signal) {
     let out;
     try {
       const session = resume ? { resumeSessionId: job.session_id } : { sessionId: job.session_id };
-      out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent, signal, ...session });
+      out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent, signal, runId: id, ...session });
     } finally {
+      // Every end path: nothing the agent started outlives its run, before the job leaves running and the lock is freed.
+      await sweepRunProcesses(job, { log, killGraceMs: deps.killGraceMs });
       if (inPlace) {
         let dirtyAfter = null;
         try { if (!resume) dirtyAfter = await gitSync.dirtyCount(); } catch { /* unknown */ }

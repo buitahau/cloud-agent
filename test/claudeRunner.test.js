@@ -11,6 +11,7 @@ import {
 } from '../src/claudeRunner.js';
 import { PROTOCOL, PROTOCOL_VERSION } from '../src/protocol.js';
 import { FAKE_CLAUDE } from '../test-support/gitFixture.js';
+import { detectAttention } from '../src/stuckDetector.js';
 
 /** @returns {import('../src/lib/processRunner.js').RunResult} */
 const R = (over = {}) => ({
@@ -322,8 +323,8 @@ test('fake claude: --json-schema returns the object in structured_output', () =>
 const BASE_ARGS = ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--max-turns', '50'];
 
 test('protocol: version and exact text from the feature spec', () => {
-  assert.equal(PROTOCOL_VERSION, 1);
-  assert.equal(PROTOCOL, 'You run unattended. If you cannot continue without a human decision, stop and end your final message with `NEEDS_INPUT: <question>` and optionally a next line `OPTIONS: a | b | c`. Do not guess irreversible or ambiguous decisions.');
+  assert.equal(PROTOCOL_VERSION, 2);
+  assert.equal(PROTOCOL, 'You run unattended. If you cannot continue without a human decision, stop and end your final message with `NEEDS_INPUT: <question>` and optionally a next line `OPTIONS: a | b | c`. Do not guess irreversible or ambiguous decisions. On long tasks, commit your work to git often, and never push unless the task says so. A turn that starts with "Message from <actor> while you were working:" is a user message: take it into account before continuing.');
   const spec = fs.readFileSync(new URL('../docs/features/agent-resume-needs-input.md', import.meta.url), 'utf8');
   assert.ok(spec.includes(`"${PROTOCOL}"`), 'PROTOCOL differs from the feature spec');
 });
@@ -351,7 +352,7 @@ test('run(): args are built per call; the log line abbreviates the protocol', as
   assert.deepEqual(calls[0], [...BASE_ARGS, '--session-id', 'sid-1', '--append-system-prompt', PROTOCOL]);
   assert.deepEqual(calls[1], [...BASE_ARGS, '--resume', 'sid-1']);
   const commands = lines.filter((l) => l.startsWith('[claude] $ '));
-  assert.ok(commands[0].endsWith('--session-id sid-1 --append-system-prompt <needs-input protocol v1>'), commands[0]);
+  assert.ok(commands[0].endsWith('--session-id sid-1 --append-system-prompt <needs-input protocol v2>'), commands[0]);
   assert.ok(commands[1].endsWith('--resume sid-1'), commands[1]);
 });
 
@@ -366,5 +367,92 @@ test('a run with an init event but no result line keeps the reported session id 
     assert.equal(out.outcome, outcome);
     assert.equal(out.meta.session_id, 'sess-1');
     assert.equal(out.meta.subtype, null);
+  }
+});
+
+// ---- protocol v2, background tasks and the run-id marker (interactive-long-running-jobs task 002) ----
+
+test('AC1/AC2: v2 text carries commit-often, never-push and the "Message from" turn; resume sends no protocol', () => {
+  assert.equal(PROTOCOL_VERSION, 2);
+  for (const part of ['commit your work to git often', 'never push unless the task says so', 'Message from <actor> while you were working:']) {
+    assert.ok(PROTOCOL.includes(part), part);
+  }
+  const p = { permissionMode: 'bypassPermissions', maxTurns: 50 };
+  assert.ok(buildClaudeArgs({ ...p, sessionId: 's' }).includes(PROTOCOL));
+  assert.ok(!buildClaudeArgs({ ...p, resumeSessionId: 's' }).includes('--append-system-prompt'));
+});
+
+const bgLine = (tasks) => JSON.stringify({ type: 'system', subtype: 'background_tasks_changed', tasks });
+const stubRun = (lines, result = resultJson()) => async ({ onLine }) => {
+  for (const l of [...lines, JSON.stringify(result)]) onLine(l, 'stdout');
+  return R({ stdout: [...lines, JSON.stringify(result)].join('\n') });
+};
+
+test('AC3: a success with a background task still open fails with the cut-off error and an advisory failed attention', async () => {
+  const logs = [];
+  const runner = createClaudeRunner({ ...baseOpts, run: stubRun([bgLine([{ task_id: 't1', description: 'the workflow' }])]) });
+  const out = await runner.run({ prompt: 'p', cwd: '/', log: (l) => logs.push(l) });
+  assert.equal(out.outcome, 'failed');
+  assert.equal(out.error, 'Run ended while a background task was still running');
+  assert.equal(detectAttention(out).reason, 'failed');
+  assert.ok(logs.some((l) => l.includes('t1') && l.includes('the workflow')), logs.join('\n'));
+});
+
+test('AC3 via fake: background=open fails, the real stream shape is understood', async () => {
+  const pidfile = path.join(tmpdir(), 'pid');
+  process.env.FAKE_CLAUDE_PIDFILE = pidfile;
+  try {
+    const out = await createClaudeRunner(baseOpts).run({ prompt: '[[fake:background=open]]', cwd: os.tmpdir() });
+    assert.equal(out.outcome, 'failed');
+    assert.equal(out.error, 'Run ended while a background task was still running');
+  } finally {
+    delete process.env.FAKE_CLAUDE_PIDFILE;
+    try { process.kill(Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL'); } catch { /* gone */ }
+  }
+});
+
+test('AC4: the background task completes before the result line -> succeeded (via fake and via stub)', async () => {
+  const out = await createClaudeRunner(baseOpts).run({ prompt: '[[fake:background=done]]', cwd: os.tmpdir() });
+  assert.equal(out.outcome, 'succeeded', out.error ?? '');
+  const closed = createClaudeRunner({ ...baseOpts, run: stubRun([bgLine([{ task_id: 't1' }]), bgLine([])]) });
+  assert.equal((await closed.run({ prompt: 'p', cwd: '/' })).outcome, 'succeeded');
+});
+
+test('a foreground task_started never closed by a notification (contract item 11) does not fail a healthy run', async () => {
+  const started = JSON.stringify({ type: 'system', subtype: 'task_started', task_id: 'fg1', task_type: 'local_bash' });
+  const out = await createClaudeRunner({ ...baseOpts, run: stubRun([started]) }).run({ prompt: 'p', cwd: '/' });
+  assert.equal(out.outcome, 'succeeded', out.error ?? '');
+});
+
+test('a task_started closed by task_updated (completed) -> succeeded', async () => {
+  const lines = [
+    JSON.stringify({ type: 'system', subtype: 'task_started', task_id: 'w1', task_type: 'local_workflow' }),
+    JSON.stringify({ type: 'system', subtype: 'task_updated', task_id: 'w1', patch: { status: 'completed' } }),
+  ];
+  const out = await createClaudeRunner({ ...baseOpts, run: stubRun(lines) }).run({ prompt: 'p', cwd: '/' });
+  assert.equal(out.outcome, 'succeeded', out.error ?? '');
+});
+
+test('edge: NEEDS_INPUT with a background task open stays asked and the log notes the task', async () => {
+  const logs = [];
+  const runner = createClaudeRunner({
+    ...baseOpts,
+    run: stubRun([bgLine([{ task_id: 't1', description: 'wf' }])], resultJson({ result: 'NEEDS_INPUT: Go on?' })),
+  });
+  const out = await runner.run({ prompt: 'p', cwd: '/', log: (l) => logs.push(l) });
+  assert.equal(out.outcome, 'succeeded');
+  assert.equal(detectAttention(out).reason, 'asked');
+  assert.ok(logs.some((l) => l.includes('background task still running') && l.includes('t1')));
+});
+
+test('AC5/AC6: buildClaudeEnv keeps stripping the auth vars for new and resume runs and sets CLOUD_AGENT_RUN_ID', async () => {
+  const base = { PATH: '/bin', ANTHROPIC_API_KEY: 'a', ANTHROPIC_AUTH_TOKEN: 'b', CLAUDE_CODE_OAUTH_TOKEN: 'c', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli' };
+  assert.deepEqual(buildClaudeEnv(base, [], 'job-1'), { PATH: '/bin', CLOUD_AGENT_RUN_ID: 'job-1' });
+  assert.deepEqual(buildClaudeEnv(base), { PATH: '/bin' });
+  for (const session of [{ sessionId: 's1' }, { resumeSessionId: 's1' }]) {
+    const envs = [];
+    const runner = createClaudeRunner({ ...baseOpts, baseEnv: base, run: async (o) => { envs.push(o.env); return R({ stdout: JSON.stringify(resultJson()) }); } });
+    await runner.run({ prompt: 'p', cwd: '/', runId: 'job-9', ...session });
+    assert.deepEqual(envs[0], { PATH: '/bin', CLOUD_AGENT_RUN_ID: 'job-9' });
   }
 });

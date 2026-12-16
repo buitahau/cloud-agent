@@ -4,6 +4,7 @@
 //   (a) pass the real runProcess and point the binary at test-support/fake-claude.js, or
 //   (b) pass a stub `run` that returns canned RunResult objects.
 
+import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 import { LineSplitter } from './logBuffer.js';
 
@@ -224,4 +225,68 @@ export async function runProcess(opts) {
 export function killGroup(pid, sig) {
   if (!Number.isInteger(pid) || pid <= 0) return;
   try { process.kill(-pid, sig); } catch { /* ESRCH etc. */ }
+}
+
+/** Signal several process groups. Never throws. @param {Iterable<number>} pgids @param {NodeJS.Signals} sig */
+export function killGroups(pgids, sig) {
+  for (const pgid of pgids) killGroup(pgid, sig);
+}
+
+/** @returns {{ pgid: number, comm: string, state: string }|null} from /proc/<pid>/stat; null if the process is gone or unreadable */
+function procStat(pid) {
+  try {
+    const s = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    // "<pid> (<comm>) <state> <ppid> <pgrp> ..." ; comm may contain spaces and parentheses
+    const close = s.lastIndexOf(')');
+    const rest = s.slice(close + 2).split(' ');
+    return { pgid: Number(rest[2]), comm: s.slice(s.indexOf('(') + 1, close), state: rest[0] };
+  } catch { return null; }
+}
+
+/**
+ * Processes whose environment carries `marker` (e.g. "CLOUD_AGENT_RUN_ID=<id>"): reads /proc/<pid>/environ of every
+ * process this user can read (others are skipped), ignoring the service's own pid and zombies.
+ * @param {string} marker
+ * @returns {Array<{ pid: number, pgid: number, comm: string }>}
+ */
+export function markedProcesses(marker) {
+  const found = [];
+  let pids = [];
+  try { pids = fs.readdirSync('/proc').filter((n) => /^\d+$/.test(n)).map(Number); } catch { return found; }
+  const needle = `\0${marker}\0`;
+  for (const pid of pids) {
+    if (pid === process.pid) continue;
+    let env;
+    try { env = fs.readFileSync(`/proc/${pid}/environ`, 'latin1'); } catch { continue; }
+    if (!`\0${env}\0`.includes(needle)) continue;
+    const st = procStat(pid);
+    if (st && st.state !== 'Z') found.push({ pid, pgid: st.pgid, comm: st.comm });
+  }
+  return found;
+}
+
+/** Process group of a pid, or undefined when it is gone. @param {number} pid */
+export function procGroupOf(pid) { return procStat(pid)?.pgid; }
+
+/** Distinct process groups of markedProcesses(marker), never the service's own group. @returns {number[]} */
+export function markedGroups(marker) {
+  const own = procGroupOf(process.pid);
+  return [...new Set(markedProcesses(marker).map((p) => p.pgid).filter((g) => g > 1 && g !== own))];
+}
+
+/** True if any process of the group is still running (not a zombie). */
+export function groupAlive(pgid) {
+  try { process.kill(-pgid, 0); } catch { return false; }
+  // a group of zombies only (not reaped by init) counts as gone
+  return groupHasLiveMember(pgid);
+}
+function groupHasLiveMember(pgid) {
+  try {
+    for (const n of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(n)) continue;
+      const st = procStat(Number(n));
+      if (st && st.pgid === pgid && st.state !== 'Z') return true;
+    }
+  } catch { return true; }
+  return false;
 }

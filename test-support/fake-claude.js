@@ -28,6 +28,12 @@
 //   pwd              result = process.cwd()
 //   stream           (with --output-format stream-json) prints the event lines ONE BY ONE with ~150ms gaps,
 //                    so tests can observe live SSE delivery; then the result line.
+//   background=<open|done|open-orphan|orphan|orphan-hang>  (contract item 15 shapes, no pids in the stream)
+//                    open: reports a background task (system/background_tasks_changed) and leaves it open at the result line,
+//                      with a detached sleeper (own process group) that a sweep must kill; done: the task completes
+//                      (empty list) before the result line; open-orphan: like open, but the sleeper is re-parented away
+//                      from fake claude (`setsid sleep 600 &`); orphan: no background task is reported, only the
+//                      re-parented sleeper (an agent-started `nohup`); orphan-hang: orphan, then hangs (timeout tests). The sleeper pid goes to $FAKE_CLAUDE_PIDFILE.
 // With `--output-format stream-json` every mode prints NDJSON: system/init, assistant (thinking + text + tool_use),
 // user (tool_result), then the result line. With `--output-format json` (auth probe) only the result object.
 // FAKE_CLAUDE_AUTH=invalid makes every -p call return the real 401 shape (is_error:true, exit 1) — T1.
@@ -167,6 +173,29 @@ async function runPrint() {
       for (const l of streamLines(prompt)) { line(l); await sleepMs(150); }
       emit.skipPrelude = true;
       return emit({ result: `streamed: ${prompt}` }, 0);
+    }
+    case 'background': {
+      const task = { task_id: 'bg-1', run_id: 'run-1', task_type: 'local_workflow', description: 'fake workflow' };
+      const changed = (tasks) => line({ type: 'system', subtype: 'background_tasks_changed', tasks });
+      const pidfile = process.env.FAKE_CLAUDE_PIDFILE;
+      if (arg !== 'orphan' && arg !== 'orphan-hang') {
+        line({ type: 'system', subtype: 'task_started', task_id: task.task_id, run_id: task.run_id, task_type: task.task_type, workflow_name: 'fake' });
+        changed([task]);
+      }
+      if (arg === 'open') {
+        const child = spawn('sleep', ['600'], { stdio: 'ignore', detached: true });
+        child.unref();
+        if (pidfile) fs.writeFileSync(pidfile, String(child.pid));
+      } else if (arg === 'open-orphan' || arg === 'orphan' || arg === 'orphan-hang') {
+        const sh = spawn('sh', ['-c', `setsid sleep 600 & echo $! > "$FAKE_PIDFILE"; exit`], {
+          stdio: 'ignore', env: { ...process.env, FAKE_PIDFILE: pidfile ?? '/dev/null' },
+        });
+        await new Promise((resolve) => sh.on('exit', resolve));
+        await sleepMs(100);
+      }
+      if (arg === 'orphan-hang') await sleepMs(60_000); // never reaches the result: the timeout kills it
+      if (arg === 'done') changed([]);
+      return emit({ result: `background ${arg}` }, 0);
     }
     case 'pwd':
       return emit({ result: process.cwd() }, 0);
