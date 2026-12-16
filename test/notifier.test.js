@@ -288,3 +288,28 @@ test('011 AC5: a post that throws for one conversation does not stop the other',
     closeDb(db);
   }
 });
+
+// ---- cancelled (interactive-long-running-jobs task 005 AC5) ----
+
+const REPOS_OF = (...ids) => ({ get: (id) => (ids.includes(id) ? {} : undefined) });
+
+test('task 005 AC5: a cancel posts "job <id> cancelled by <actor>" to the project chat only', () => setup(({ store, messages }) => {
+  const job = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  store.transition(job.id, 'pulling');
+  store.transition(job.id, 'cancelled', { error: 'Cancelled by ops', cancelled_by: 'ops' });
+  assert.deepEqual(messages('web'), []);
+  const [m, ...rest] = messages('project:project-a');
+  assert.equal(rest.length, 0);
+  assert.equal(m.text, `job ${job.id} cancelled by ops`);
+  assert.equal(m.author, 'notifier');
+  assert.equal(m.meta.job_id, job.id);
+}, { repos: REPOS_OF('project-a') }));
+
+test('task 005 AC5: no line for a cancel without an actor (internal interrupt) or for a deleted project', () => setup(({ store, messages }) => {
+  const a = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  store.transition(a.id, 'cancelled', { error: 'interrupted' });
+  const b = store.create({ prompt: 'p', branch: 'main', repoId: 'gone' });
+  store.transition(b.id, 'cancelled', { error: 'Cancelled by ops', cancelled_by: 'ops' });
+  assert.deepEqual(messages('project:project-a'), []);
+  assert.deepEqual(messages('project:gone'), []);
+}, { repos: REPOS_OF('project-a') }));

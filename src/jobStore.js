@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { LogBuffer } from './lib/logBuffer.js';
 
-/** @typedef {'queued'|'pulling'|'running'|'succeeded'|'failed'|'timeout'} JobStatus */
+/** @typedef {'queued'|'pulling'|'running'|'succeeded'|'failed'|'timeout'|'cancelled'} JobStatus */
 
 export const STATUS = Object.freeze({
   QUEUED: 'queued',
@@ -14,10 +14,11 @@ export const STATUS = Object.freeze({
   SUCCEEDED: 'succeeded',
   FAILED: 'failed',
   TIMEOUT: 'timeout',
+  CANCELLED: 'cancelled',
 });
 
 /** Terminal statuses: no transitions out of these. */
-export const TERMINAL_STATUSES = Object.freeze(new Set(['succeeded', 'failed', 'timeout']));
+export const TERMINAL_STATUSES = Object.freeze(new Set(['succeeded', 'failed', 'timeout', 'cancelled']));
 
 /**
  * Allowed transitions (spec §6). queued->failed exists for jobs that can't start
@@ -25,12 +26,13 @@ export const TERMINAL_STATUSES = Object.freeze(new Set(['succeeded', 'failed', '
  * @type {Readonly<Record<JobStatus, readonly JobStatus[]>>}
  */
 export const TRANSITIONS = Object.freeze({
-  queued: Object.freeze(['pulling', 'failed']),
-  pulling: Object.freeze(['running', 'failed']),
-  running: Object.freeze(['succeeded', 'failed', 'timeout']),
+  queued: Object.freeze(['pulling', 'failed', 'cancelled']),
+  pulling: Object.freeze(['running', 'failed', 'cancelled']),
+  running: Object.freeze(['succeeded', 'failed', 'timeout', 'cancelled']),
   succeeded: Object.freeze([]),
   failed: Object.freeze([]),
   timeout: Object.freeze([]),
+  cancelled: Object.freeze([]),
 });
 
 /**
@@ -67,7 +69,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     started_at   set when entering "pulling"
  * @property {string|null}     finished_at  set when entering a terminal status
  * @property {string|null}     result       Claude's final text (parsed JSON `.result`), whenever available
- * @property {string|null}     error        non-null iff status is "failed" or "timeout"
+ * @property {string|null}     error        non-null iff status is "failed", "timeout" or "cancelled" ("Cancelled by <actor>")
  * @property {ClaudeMeta|null} claude       extra (additive) field, not in spec §5 example
  * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace  in-place jobs only (porcelain line counts)
  * @property {import('./stuckDetector.js').Attention|null} attention  set with the terminal status if a human is needed
@@ -77,6 +79,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {number|null}     request_id   input request this job opened (set with its terminal status). A resume job
  *           starts with the request it answers, and keeps it unless it opens a new one. null if none
  * @property {string|null}     actor        who created the job ("api" for the public API)
+ * @property {string|null}     cancelled_by who cancelled the job ("api" or the admin user); set with status "cancelled"
  * @property {number}          [enqueue_seq] internal; creation (= FIFO) order within this process, not persisted
  * @property {LogBuffer}       log          internal; exposed only as logs_tail
  * @property {Array<{status: JobStatus, at: string}>} history  every status entered, in order (admin API only)
@@ -104,6 +107,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {number|null} fresh_run_of
  * @property {number|null} request_id
  * @property {string|null} actor
+ * @property {string|null} cancelled_by
  * @property {import('./stuckDetector.js').Attention|null} attention
  */
 
@@ -128,11 +132,11 @@ export class IllegalTransitionError extends Error {
  *           New job with status "queued", created_at = now, a fresh session_id (unless sessionId is given, for a
  *           resume), the other nullable fields null, fresh LogBuffer.
  * @property {(id: string) => Job|undefined} get
- * @property {(id: string, to: JobStatus, patch?: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'|'request_id'>>) => Job} transition
+ * @property {(id: string, to: JobStatus, patch?: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'|'request_id'|'cancelled_by'>>) => Job} transition
  *           Validates `to` against TRANSITIONS[current] (throw IllegalTransitionError), applies patch,
  *           sets started_at when to === "pulling", finished_at when `to` is terminal. Throws JobNotFoundError.
  *           Also appends a log line "[job] <from> -> <to>".
- * @property {(id: string, patch: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'|'request_id'>>) => Job} update
+ * @property {(id: string, patch: Partial<Pick<Job,'commit'|'result'|'error'|'claude'|'workspace'|'attention'|'request_id'|'cancelled_by'>>) => Job} update
  *           Patch non-status fields. Throws if patch contains `status` or any key outside PATCH_KEYS.
  * @property {(id: string, text: string) => void} appendLog
  *           Push text into the job's LogBuffer. Unknown id -> silently ignore (logging must never throw).
@@ -200,7 +204,7 @@ export class IllegalTransitionError extends Error {
  * @param {{ error: Function }}  [opts.logger] default console
  * @returns {JobStore}
  */
-const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id']);
+const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id', 'cancelled_by']);
 
 export function createJobStore(opts = {}) {
   const now = opts.now ?? (() => new Date());
@@ -277,6 +281,7 @@ export function createJobStore(opts = {}) {
       fresh_run_of: job.fresh_run_of,
       request_id: job.request_id,
       actor: job.actor,
+      cancelled_by: job.cancelled_by,
       attention: copyAttention(job.attention),
       history: job.history.map((h) => ({ ...h })),
       ...(terminal ? { log: [...job.log.lines] } : {}),
@@ -337,6 +342,7 @@ export function createJobStore(opts = {}) {
         fresh_run_of: freshRunOf,
         request_id: requestId,
         actor,
+        cancelled_by: null,
         attention: null,
         enqueue_seq: ++lastSeq,
         log: new LogBuffer(logCapacity),
@@ -436,6 +442,7 @@ export function createJobStore(opts = {}) {
         fresh_run_of: job.fresh_run_of,
         request_id: job.request_id,
         actor: job.actor,
+        cancelled_by: job.cancelled_by,
         attention: copyAttention(job.attention),
       };
     },
@@ -466,6 +473,7 @@ export function createJobStore(opts = {}) {
         fresh_run_of: job.fresh_run_of,
         request_id: job.request_id,
         actor: job.actor,
+        cancelled_by: job.cancelled_by,
       };
     },
 
@@ -533,6 +541,7 @@ export function createJobStore(opts = {}) {
           fresh_run_of: r.fresh_run_of ?? null,
           request_id: r.request_id ?? null,
           actor: r.actor ?? null,
+          cancelled_by: r.cancelled_by ?? null,
           attention: r.attention ?? null,
           log,
           history: Array.isArray(r.history) ? r.history.map((h) => ({ status: h.status, at: h.at })) : [],

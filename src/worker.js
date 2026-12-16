@@ -19,6 +19,11 @@ import { sweepRunProcesses } from './lib/sweep.js';
  * @property {() => WorkerStats} stats
  * @property {() => Promise<void>} onIdle    resolves when queue is empty AND nothing is running (immediately if idle).
  *                                            Used by tests and graceful shutdown.
+ * @property {(id: string, actor: string) => ('cancelled'|'pending'|false)} cancel
+ *           Cancel one job for `actor`: a queued job leaves the FIFO and is `cancelled` at once; a pulling/running one has
+ *           its abort signal fired (process group killed) and becomes `cancelled` when the run has ended and been swept.
+ *           A second call while the kill is in progress is a no-op that returns 'pending' (this call started nothing). False: not cancellable
+ *           (unknown or already finished).
  * @property {() => void} poke   schedule a pump now (e.g. after a repo is disabled, so its queued jobs fail right away)
  * @property {(reason?: string) => Promise<void>} shutdown
  *           Stop accepting work: mark every still-queued job failed (error = reason ?? 'Service shutting down'),
@@ -74,7 +79,7 @@ export function createWorker(deps) {
   const repos = deps.repos ?? new Map([['default', { gitSync: deps.gitSync, workspaceDir: deps.workspaceDir }]]);
   /** @type {string[]} */
   const queue = [];
-  /** @type {Map<string, { repoId: string, abort: AbortController }>} jobId -> running entry (insertion = start order) */
+  /** @type {Map<string, { repoId: string, abort: AbortController, cancelledBy: string|null }>} jobId -> running entry (insertion = start order) */
   const running = new Map();
   /** @type {Set<string>} */
   const busyRepos = new Set();
@@ -174,11 +179,12 @@ export function createWorker(deps) {
 
   function start(id, repoId, repo) {
     const abort = new AbortController();
-    running.set(id, { repoId, abort });
+    const entry = { repoId, abort, cancelledBy: /** @type {string|null} */ (null) };
+    running.set(id, entry);
     busyRepos.add(repoId);
     const jobDeps = { store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir, killGraceMs: deps.killGraceMs };
     Promise.resolve()
-      .then(() => processJob(jobDeps, id, abort.signal))
+      .then(() => processJob(jobDeps, id, abort.signal, () => entry.cancelledBy))
       .catch((err) => logger.error(`[worker] unexpected error processing ${id}:`, err))
       .then(() => {
         // In-place project: replace the cached git info so the status shows the job's changes. Fire and forget
@@ -203,6 +209,23 @@ export function createWorker(deps) {
       }
       queue.push(id);
       schedulePump();
+    },
+    cancel(id, actor) {
+      const job = store.get(id);
+      if (!job || TERMINAL_STATUSES.has(job.status)) return false;
+      const entry = running.get(id);
+      if (entry) {
+        if (entry.cancelledBy !== null) return 'pending'; // a repeat while the kill is in progress: nothing new started
+        entry.cancelledBy = actor; // the first canceller wins; processJob ends the job once the run is killed and swept
+        entry.abort.abort();
+        return 'cancelled';
+      }
+      if (job.status !== STATUS.QUEUED) return false;
+      const at = queue.indexOf(id);
+      if (at !== -1) queue.splice(at, 1);
+      store.transition(id, STATUS.CANCELLED, { error: cancelMessage(actor), cancelled_by: actor });
+      notifyIdle();
+      return 'cancelled';
     },
     poke() {
       if (!stopped) schedulePump();
@@ -262,13 +285,22 @@ export function createWorker(deps) {
  * @param {WorkerDeps} deps
  * @param {string} id
  * @param {AbortSignal} [signal]
+ * @param {() => string|null} [cancelledBy]   who cancelled the job, once someone has. A cancelled run always ends
+ *        `cancelled` (also during shutdown), and never creates an input request.
  * @returns {Promise<void>}
  */
-export async function processJob(deps, id, signal) {
+export async function processJob(deps, id, signal, cancelledBy = () => null) {
   const { store, gitSync, claudeRunner, workspaceDir } = deps;
   const logger = deps.logger ?? console;
   const log = (line) => store.appendLog(id, line);
   const onEvent = (type, data) => store.appendEvent(id, type, data);
+  /** Ends the job as cancelled when someone cancelled it; false when it was not. */
+  const endIfCancelled = (extra = {}) => {
+    const actor = cancelledBy();
+    if (actor === null) return false;
+    store.transition(id, STATUS.CANCELLED, { ...extra, error: cancelMessage(actor), cancelled_by: actor });
+    return true;
+  };
   try {
     const job = store.get(id);
     if (!job) {
@@ -280,7 +312,7 @@ export async function processJob(deps, id, signal) {
       return;
     }
     if (signal?.aborted) {
-      store.transition(id, STATUS.FAILED, { error: 'Service shutting down' });
+      if (!endIfCancelled()) store.transition(id, STATUS.FAILED, { error: 'Service shutting down' });
       return;
     }
 
@@ -301,6 +333,7 @@ export async function processJob(deps, id, signal) {
         ({ commit, cwd = workspaceDir, dirty: dirtyBefore = null } = await gitSync.sync(job.branch, log, signal));
       }
     } catch (err) {
+      if (endIfCancelled()) return;
       const error = signal?.aborted ? 'Service shutting down' : (err?.name === 'GitSyncError'
         ? err.message
         : `Internal error: ${err?.message ?? err}`);
@@ -310,7 +343,7 @@ export async function processJob(deps, id, signal) {
     }
     store.update(id, inPlace ? { commit, workspace: { in_place: true, dirty_before: dirtyBefore, dirty_after: null } } : { commit });
     if (signal?.aborted) {
-      store.transition(id, STATUS.FAILED, { error: 'Service shutting down' });
+      if (!endIfCancelled()) store.transition(id, STATUS.FAILED, { error: 'Service shutting down' });
       return;
     }
 
@@ -329,6 +362,9 @@ export async function processJob(deps, id, signal) {
         store.update(id, { workspace: { in_place: true, dirty_before: dirtyBefore, dirty_after: dirtyAfter } });
       }
     }
+    // A cancelled run opens no input request, even when claude reported a session; an open request is left alone.
+    // Keep what the run produced (cost, turns, result): only the status and error change.
+    if (endIfCancelled({ result: out.result, claude: out.meta })) return;
     const reported = out.meta?.session_id;
     if (reported && reported !== job.session_id) {
       const msg = `session id mismatch: expected ${job.session_id}, claude reported ${reported}`;
@@ -354,6 +390,8 @@ export async function processJob(deps, id, signal) {
     }
   }
 }
+
+const cancelMessage = (actor) => `Cancelled by ${actor}`;
 
 function realpath(dir) {
   try { return fs.realpathSync(dir); } catch { return dir; }

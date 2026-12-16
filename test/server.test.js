@@ -157,7 +157,7 @@ test('GET /run-agent/:id -> 200 with all spec §5 fields', async () => {
     assert.equal(res.status, 200);
     const job = await res.json();
     assert.deepEqual(Object.keys(job),
-      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'request_id', 'actor', 'attention']);
+      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'request_id', 'actor', 'cancelled_by', 'attention']);
     assert.match(job.session_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.equal(job.resume_of, null);
     assert.equal(job.request_id, null);
@@ -1299,11 +1299,21 @@ async function withRun(fn, { enqueue, insertAudit, workspaceRoot = '/tmp/cloud-a
   const requests = createRequestStore({ db, insertAudit: insertAudit ?? repoStore.insertAudit });
   const store = createJobStore();
   const calls = [];
+  const cancels = [];
   const errors = [];
   const logger = { ...silent, error: (m) => errors.push(m) };
   const worker = {
     enqueue: enqueue ?? ((id) => calls.push(id)),
     stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0, poke() {},
+    // like the real worker for a queued job; a pulling/running one only records the request (the kill is async)
+    cancel: (id, actor) => {
+      const j = store.get(id);
+      if (!j || ['succeeded', 'failed', 'timeout', 'cancelled'].includes(j.status)) return false;
+      if (j.status !== 'queued' && cancels.some(([cid]) => cid === id)) return 'pending';
+      cancels.push([id, actor]);
+      if (j.status === 'queued') store.transition(id, 'cancelled', { error: `Cancelled by ${actor}`, cancelled_by: actor });
+      return 'cancelled';
+    },
   };
   const list = [...REPOS, { ...REPOS[0], id: 'off', enabled: false }];
   const registry = createRepoRegistry({
@@ -1318,7 +1328,7 @@ async function withRun(fn, { enqueue, insertAudit, workspaceRoot = '/tmp/cloud-a
   });
   const audit = () => repoStore.listAudit({ limit: 50 }).entries.reverse();
   try {
-    await fn({ base, run, store, calls, errors, requests, audit });
+    await fn({ base, run, store, calls, cancels, errors, requests, audit });
   } finally {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
@@ -1779,5 +1789,125 @@ test('chat GET isolates web, project:web and project:api (009 AC2)', async () =>
       assert.ok(msgs.every((m) => m.conversation_id === c), c);
     }
     assert.deepEqual(await texts('project:other'), []);
+  });
+});
+
+// ---- cancel a job (interactive-long-running-jobs task 005 AC4, AC5) ----------------------------------------------
+
+const adminCancel = (base, id, headers = { ...AUTH, ...W }) => fetch(`${base}/admin/api/jobs/${id}/cancel`, { method: 'POST', headers });
+const apiCancel = (base, id, repo = 'web', headers = { 'x-api-key': KEY }) => fetch(`${base}/${repo}/run-agent/${id}/cancel`, { method: 'POST', headers });
+
+test('cancel (API): a queued job answers 202 {id, status:"cancelled"}; the job carries the actor and the message (AC4)', async () => {
+  await withRun(async ({ base, store }) => {
+    const { id } = await (await post(base, { prompt: 'p' })).json();
+    const res = await apiCancel(base, id);
+    assert.equal(res.status, 202);
+    assert.deepEqual(await res.json(), { id, status: 'cancelled' });
+    const pub = await (await get(base, `/web/run-agent/${id}`)).json();
+    assert.deepEqual([pub.status, pub.error, pub.cancelled_by], ['cancelled', 'Cancelled by api', 'api']);
+    assert.equal(store.get(id).status, 'cancelled');
+  });
+});
+
+test('cancel (API): a running job answers 202 with its current status, again while the kill is in progress (AC4)', async () => {
+  await withRun(async ({ base, store, cancels, audit }) => {
+    const { id } = await (await post(base, { prompt: 'p' })).json();
+    store.transition(id, 'pulling');
+    store.transition(id, 'running');
+    for (let i = 0; i < 2; i++) {
+      const res = await apiCancel(base, id);
+      assert.equal(res.status, 202);
+      assert.deepEqual(await res.json(), { id, status: 'running' });
+    }
+    assert.equal(cancels.length, 1);
+    assert.equal(audit().filter((e) => e.action === 'job.cancel').length, 1); // the repeat leaves no second audit row
+  });
+});
+
+test('cancel (API): a finished job is 409 "job already finished" and stays unchanged; unknown job and other repo are 404 (AC4)', async () => {
+  await withRun(async ({ base, store, cancels }) => {
+    const { id } = await (await post(base, { prompt: 'p' })).json();
+    store.transition(id, 'pulling');
+    store.transition(id, 'running');
+    store.transition(id, 'succeeded', { result: 'ok' });
+    const done = await apiCancel(base, id);
+    assert.equal(done.status, 409);
+    assert.deepEqual(await done.json(), { error: 'job already finished' });
+    assert.equal(store.get(id).status, 'succeeded');
+
+    const other = await (await post(base, { prompt: 'q' }, undefined, 'api')).json();
+    for (const res of [await apiCancel(base, 'job_missing'), await apiCancel(base, other.id, 'web')]) {
+      assert.equal(res.status, 404);
+      assert.deepEqual(await res.json(), { error: 'job not found' });
+    }
+    assert.equal(store.get(other.id).status, 'queued');
+    assert.deepEqual(cancels, []);
+  });
+});
+
+test('cancel (API): needs the API key (AC4)', async () => {
+  await withRun(async ({ base, store }) => {
+    const { id } = await (await post(base, { prompt: 'p' })).json();
+    assert.equal((await apiCancel(base, id, 'web', {})).status, 401);
+    assert.equal(store.get(id).status, 'queued');
+  });
+});
+
+test('cancel (admin): 202 {id, status}, 409 finished, 404 unknown; needs Basic auth and X-Admin-Request (AC4)', async () => {
+  await withRun(async ({ base, store, run }) => {
+    const { job_id: id } = await (await run({ prompt: 'p' })).json();
+    assert.equal((await adminCancel(base, id, { ...AUTH, 'content-type': 'application/json' })).status, 403); // no X-Admin-Request
+    assert.equal((await adminCancel(base, id, W)).status, 401);
+    assert.equal(store.get(id).status, 'queued');
+
+    const res = await adminCancel(base, id);
+    assert.equal(res.status, 202);
+    assert.deepEqual(await res.json(), { id, status: 'cancelled' });
+    assert.equal(store.get(id).cancelled_by, ADMIN.adminUser);
+
+    const again = await adminCancel(base, id);
+    assert.equal(again.status, 409);
+    assert.deepEqual(await again.json(), { error: 'job already finished' });
+    const missing = await adminCancel(base, 'job_missing');
+    assert.equal(missing.status, 404);
+    assert.deepEqual(await missing.json(), { error: 'job not found' });
+  });
+});
+
+test('cancel: every cancel is audited job.cancel with actor, ip and { job, from } (AC5)', async () => {
+  await withRun(async ({ base, store, run, audit }) => {
+    const a = await (await post(base, { prompt: 'p' })).json();
+    const b = await (await run({ prompt: 'q' })).json();
+    store.transition(b.job_id, 'pulling');
+    await apiCancel(base, a.id);
+    await adminCancel(base, b.job_id);
+    await apiCancel(base, 'job_missing'); // not audited
+    const rows = audit().filter((e) => e.action === 'job.cancel');
+    assert.deepEqual(rows.map((e) => [e.actor, e.repo_id ?? e.repoId, e.details]), [
+      ['api', 'web', { job: a.id, from: 'queued' }],
+      [ADMIN.adminUser, 'web', { job: b.job_id, from: 'pulling' }],
+    ]);
+    assert.ok(rows.every((e) => typeof e.ip === 'string' && e.ip.length > 0));
+  });
+});
+
+test('cancel: a failed audit write is logged and the cancel still answers 202 (AC5)', async () => {
+  const insertAudit = (e) => { if (e.action === 'job.cancel') throw new Error('disk full'); };
+  await withRun(async ({ base, store, errors }) => {
+    const { id } = await (await post(base, { prompt: 'p' })).json();
+    assert.equal((await apiCancel(base, id)).status, 202);
+    assert.equal(store.get(id).status, 'cancelled');
+    assert.match(errors[0], /could not audit job\.cancel/);
+  }, { insertAudit });
+});
+
+test('list filter accepts status=cancelled (AC1)', async () => {
+  await withRun(async ({ base }) => {
+    const a = await (await post(base, { prompt: 'p' })).json();
+    await post(base, { prompt: 'q' });
+    await apiCancel(base, a.id);
+    const res = await get(base, '/web/run-agent?status=cancelled');
+    assert.equal(res.status, 200);
+    assert.deepEqual((await res.json()).jobs.map((j) => [j.id, j.status, j.cancelled_by]), [[a.id, 'cancelled', 'api']]);
   });
 });
