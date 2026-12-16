@@ -8,6 +8,10 @@ import { timingSafeEqual, createHash } from 'node:crypto';
 import { validateJobListQuery } from './lib/validate.js';
 import { submitJob, cancelJob } from './jobs.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
+import { createProjectEvents, ADMIN_ONLY_TYPES } from './projectEvents.js';
+
+/** All x-api-key clients share one key, hence one identity (and one cap). */
+const API_IDENTITY = 'api-key';
 
 /**
  * One SSE frame. JSON.stringify never emits raw newlines, so a single `data:` line is always valid.
@@ -28,9 +32,11 @@ export function formatSse(evt) {
  * @property {Pick<import('./worker.js').Worker, 'enqueue'>} worker
  * @property {Pick<import('./repoRegistry.js').RepoRegistry, 'get'|'has'|'list'>} repos
  * @property {import('./requestStore.js').RequestStore} [requests]   open-request guard + job.create audit
- * @property {(makeSse: (findJob: (req: import('express').Request) => any) => import('express').RequestHandler) => import('express').Router} [adminRouter]
+ * @property {(makeSse: (findJob: (req: import('express').Request) => any, identity?: (req: import('express').Request) => string) => import('express').RequestHandler, makeProjectStream: (o: { admin: boolean, identity?: (req: import('express').Request) => string }) => import('express').RequestHandler) => import('express').Router} [adminRouter]
  *           builds the /admin router given an SSE-handler factory; omitted = no /admin (dashboard disabled)
  * @property {{ info: Function, warn: Function, error: Function }} [logger=console]
+ * @property {import('./projectEvents.js').ProjectEvents} [events]   project event bus behind GET /<repo>/events and the admin stream
+ * @property {number} [sseMaxStreams]   open SSE streams per client identity (default config.sseMaxStreams, then 20)
  * @property {number} [sseHeartbeatMs=15000]   interval of the ": ping" comment that keeps proxies from idling out
  * @property {number} [sseMaxBufferedBytes=1048576]  a client whose socket buffer exceeds this is dropped (it can
  *                                              reconnect with Last-Event-ID) so a slow reader never grows memory
@@ -56,6 +62,7 @@ export function formatSse(evt) {
  *                                         job belongs to another repo
  *    - POST /<repo>/run-agent/:id/cancel -> 202 { id, status }; 409 { error: 'job already finished' }; 404 unknown job / other repo
  *    - GET  /<repo>/run-agent/:id/events   Server-Sent Events (see createSseHandler)
+ *  - GET  /<repo>/events                  project-level SSE (see createProjectStreamHandler); x-api-key
  *  - 404 fallthrough -> 404 { error: 'not found' }
  *  - error handler: invalid JSON -> 400, too large -> 413, otherwise 500 { error: 'internal error' }
  *
@@ -70,12 +77,14 @@ export function createApp(deps) {
   /** @type {Set<import('express').Response>} */
   const openStreams = new Set();
   /** SSE handlers share openStreams so closeStreams() ends all of them. */
-  const makeSse = (findJob) => createSseHandler({
-    store,
-    openStreams,
-    heartbeatMs: deps.sseHeartbeatMs ?? 15_000,
-    maxBuffered: deps.sseMaxBufferedBytes ?? 1024 * 1024,
-    findJob,
+  const streamLimiter = createStreamLimiter(deps.sseMaxStreams ?? config.sseMaxStreams ?? 20);
+  const sseOpts = { openStreams, heartbeatMs: deps.sseHeartbeatMs ?? 15_000, maxBuffered: deps.sseMaxBufferedBytes ?? 1024 * 1024, limiter: streamLimiter };
+  /** `identity` names the client the stream counts against (default: the shared API key). */
+  const makeSse = (findJob, identity = () => API_IDENTITY) => createSseHandler({ store, ...sseOpts, findJob, identity });
+  const events = deps.events ?? createProjectEvents({ logger });
+  /** Project stream handler factory; `admin` adds chat.message events. */
+  const makeProjectStream = ({ admin, identity }) => createProjectStreamHandler({
+    events, repos, ...sseOpts, admin, identity, findRepo: (req) => req.params.repo,
   });
   const sse = makeSse((req) => findRepoJob(store, req));
   const app = /** @type {any} */ (express());
@@ -86,7 +95,7 @@ export function createApp(deps) {
     res.status(200).json({ ok: true });
   });
 
-  if (deps.adminRouter) app.use('/admin', deps.adminRouter(makeSse));
+  if (deps.adminRouter) app.use('/admin', deps.adminRouter(makeSse, makeProjectStream));
 
   app.use(express.json({ limit: '1mb' }));
   const auth = apiKeyAuth(config.apiKey);
@@ -94,6 +103,9 @@ export function createApp(deps) {
   app.get('/repos', auth, (_req, res) => {
     res.status(200).json(repos.list().map((r) => ({ id: r.id, default_branch: r.defaultBranch })));
   });
+
+  // Project-level event stream (no replay: clients refetch on connect). Unknown project -> 404; a disabled one still streams.
+  app.get('/:repo/events', auth, makeProjectStream({ admin: false, identity: () => API_IDENTITY }));
 
   const repoRouter = express.Router({ mergeParams: true });
   app.use('/:repo/run-agent', auth, (req, res, next) => {
@@ -181,6 +193,44 @@ function findRepoJob(store, req) {
   return job && job.repo_id === req.params.repo ? job : null;
 }
 
+const TOO_MANY_STREAMS = 'too many open streams';
+
+/** Send the SSE response headers and the reconnect hint. */
+function openSse(res) {
+  res.status(200).set({
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no', // tell nginx not to buffer the stream
+  });
+  res.flushHeaders();
+  res.write('retry: 3000\n\n');
+}
+
+/**
+ * Per-identity cap on open SSE streams (job and project streams together).
+ * @param {number} max
+ * @returns {{ acquire: (identity: string) => (() => void)|null }}  acquire returns the release function, or null at the cap
+ */
+export function createStreamLimiter(max) {
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  return {
+    acquire(identity) {
+      const n = counts.get(identity) ?? 0;
+      if (n >= max) return null;
+      counts.set(identity, n + 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const left = (counts.get(identity) ?? 1) - 1;
+        if (left <= 0) counts.delete(identity); else counts.set(identity, left);
+      };
+    },
+  };
+}
+
 /**
  * GET handler streaming one job's events as Server-Sent Events. Shared by /<repo>/run-agent/:id/events and the
  * admin dashboard. `findJob(req)` picks the job (null -> 404 JSON { error: 'job not found' }).
@@ -192,15 +242,21 @@ function findRepoJob(store, req) {
  *
  * @param {{ store: import('./jobStore.js').JobStore, openStreams: Set<import('express').Response>,
  *           heartbeatMs: number, maxBuffered: number,
+ *           limiter?: ReturnType<typeof createStreamLimiter>, identity?: (req: import('express').Request) => string,
  *           findJob: (req: import('express').Request) => import('./jobStore.js').Job|null|undefined }} o
  * @returns {import('express').RequestHandler}
  */
 export function createSseHandler(o) {
-  const { store, openStreams, heartbeatMs, maxBuffered, findJob } = o;
+  const { store, openStreams, heartbeatMs, maxBuffered, findJob, limiter, identity } = o;
   return (req, res) => {
     const job = findJob(req);
     if (!job) {
       res.status(404).json({ error: 'job not found' });
+      return;
+    }
+    const release = limiter ? limiter.acquire(identity ? identity(req) : API_IDENTITY) : () => {};
+    if (!release) {
+      res.status(429).json({ error: TOO_MANY_STREAMS });
       return;
     }
     const id = job.id;
@@ -208,14 +264,7 @@ export function createSseHandler(o) {
     const lastSeq = Number.parseInt(rawLast, 10);
     const after = Number.isFinite(lastSeq) && lastSeq > 0 ? lastSeq : 0;
 
-    res.status(200).set({
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no', // tell nginx not to buffer the stream
-    });
-    res.flushHeaders();
-    res.write('retry: 3000\n\n');
+    openSse(res);
     openStreams.add(res);
 
     let unsubscribe = null;
@@ -227,6 +276,7 @@ export function createSseHandler(o) {
       if (unsubscribe) unsubscribe();
       if (heartbeat) clearInterval(heartbeat);
       openStreams.delete(res);
+      release();
     };
     const finish = () => { cleanup(); if (!res.writableEnded) res.end(); };
     const send = (evt) => {
@@ -246,6 +296,63 @@ export function createSseHandler(o) {
     }
     if (done) return;
     if (TERMINAL_STATUSES.has(job.status)) { finish(); return; } // result event was evicted/never replayed
+    heartbeat = setInterval(() => { if (!done) res.write(': ping\n\n'); }, heartbeatMs);
+    heartbeat.unref?.();
+  };
+}
+
+/**
+ * GET handler streaming a project's events (job.status, job.finished, request.*, message.delivered and, when
+ * `admin`, chat.message) as SSE. No replay: `retry: 3000`, a `hello { at }` event, then live events; `: ping` every
+ * heartbeatMs. Unknown project -> 404; a disabled one still streams. Over the per-identity cap -> 429.
+ *
+ * @param {{ events: import('./projectEvents.js').ProjectEvents, repos: { has: (id: string) => boolean },
+ *           openStreams: Set<import('express').Response>, heartbeatMs: number, maxBuffered: number,
+ *           limiter: ReturnType<typeof createStreamLimiter>, admin: boolean,
+ *           identity: (req: import('express').Request) => string,
+ *           findRepo: (req: import('express').Request) => string }} o
+ * @returns {import('express').RequestHandler}
+ */
+export function createProjectStreamHandler(o) {
+  const { events, repos, openStreams, heartbeatMs, maxBuffered, limiter, admin, identity, findRepo } = o;
+  return (req, res) => {
+    const repoId = findRepo(req);
+    if (!repos.has(repoId)) {
+      res.status(404).json({ error: 'repo not found' });
+      return;
+    }
+    const release = limiter.acquire(identity(req));
+    if (!release) {
+      res.status(429).json({ error: TOO_MANY_STREAMS });
+      return;
+    }
+    openSse(res);
+    openStreams.add(res);
+    let unsubscribe = null;
+    let heartbeat = null;
+    let done = false;
+    const cleanup = () => {
+      if (done) return;
+      done = true;
+      unsubscribe?.();
+      if (heartbeat) clearInterval(heartbeat);
+      openStreams.delete(res);
+      release();
+    };
+    const finish = () => { cleanup(); if (!res.writableEnded) res.end(); };
+    const send = (evt) => {
+      if (done) return;
+      res.write(formatSse(evt));
+      if (res.writableLength > maxBuffered) finish(); // slow reader: drop; it refetches on reconnect
+    };
+    res.on('close', cleanup);
+    send({ type: 'hello', data: { at: new Date().toISOString() } });
+    if (done) return;
+    unsubscribe = events.subscribe(repoId, (evt) => {
+      if (!admin && ADMIN_ONLY_TYPES.has(evt.type)) return;
+      send(evt);
+    });
+    if (done) return;
     heartbeat = setInterval(() => { if (!done) res.write(': ping\n\n'); }, heartbeatMs);
     heartbeat.unref?.();
   };

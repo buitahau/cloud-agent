@@ -37,8 +37,9 @@ function toMessage(row) {
  * @param {Object} opts
  * @param {import('node:sqlite').DatabaseSync} opts.db
  * @param {() => string} [opts.now]
+ * @param {((m: { conversationId: string, id: number }) => void)|null} [opts.onAppend]  called after each stored message (task 014 project events); errors are swallowed
  */
-export function createChatStore({ db, now = () => new Date().toISOString() }) {
+export function createChatStore({ db, now = () => new Date().toISOString(), onAppend = null }) {
   const q = {
     insert: db.prepare('INSERT INTO chat_messages (conversation_id,at,role,author,text,meta,action_state) VALUES (?,?,?,?,?,?,?)'),
     get: db.prepare('SELECT * FROM chat_messages WHERE id = ?'),
@@ -98,12 +99,15 @@ export function createChatStore({ db, now = () => new Date().toISOString() }) {
         );
         return Number(r.lastInsertRowid);
       };
-      if (msg.resolves == null) return insert();
-      return tx(db, () => {
-        const id = insert();
+      const id = msg.resolves == null ? insert() : tx(db, () => {
+        const newId = insert();
         mergeMeta(msg.resolves, { pending: false });
-        return id;
+        return newId;
       });
+      if (onAppend) {
+        try { onAppend({ conversationId: msg.conversationId, id }); } catch { /* an event hook never breaks an insert */ }
+      }
+      return id;
     },
 
     /**

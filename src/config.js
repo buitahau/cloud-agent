@@ -49,6 +49,7 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {number}      logsTailLines        LOGS_TAIL_LINES (default 50), integer >= 1
  * @property {number}      port                 PORT (default 8080), integer 0..65535 (0 = ephemeral, used by tests)
  * @property {string}      apiKey               API_KEY (required, non-empty)
+ * @property {number}      sseMaxStreams        SSE_MAX_STREAMS (default 20, 1..1000): open SSE streams (job + project) per client identity
  * @property {number}      maxConcurrentJobs    MAX_CONCURRENT_JOBS (default 1, 1..32). Never more than one job per repo.
  * @property {string|null} jobsFile             JOBS_FILE resolved to an absolute path; null = in-memory only
  * @property {number}      jobRetentionMax      JOB_RETENTION_MAX (default 1000): finished jobs kept
@@ -166,6 +167,7 @@ export function loadConfig(env, opts = {}) {
   const port = int('PORT', 8080, 0, 65535);
   const claudeAuthProbe = bool('CLAUDE_AUTH_PROBE', true);
   const maxConcurrentJobs = int('MAX_CONCURRENT_JOBS', 1, 1, 32);
+  const sseMaxStreams = int('SSE_MAX_STREAMS', 20, 1, 1000);
   const jobRetentionMax = int('JOB_RETENTION_MAX', 1000, 1, 1_000_000);
   const orchestratorTimeoutSeconds = int('ORCHESTRATOR_TIMEOUT_SECONDS', 120, 10, 600);
   const orchestratorDailyTurns = int('ORCHESTRATOR_DAILY_TURNS', 200, 0);
@@ -256,6 +258,7 @@ export function loadConfig(env, opts = {}) {
     port,
     apiKey: /** @type {string} */ (apiKey),
     maxConcurrentJobs,
+    sseMaxStreams,
     orchestratorModel,
     orchestratorTimeoutMs: orchestratorTimeoutSeconds * 1000,
     orchestratorDailyTurns,
