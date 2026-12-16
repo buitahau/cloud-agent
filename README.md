@@ -688,6 +688,15 @@ and `resume_of` / `fresh_run_of` / `request_id` (`null` for an ordinary new run)
 and that a turn starting with `Message from <actor> while you were working:` is a user message to take into account. A resume run
 does not send it again (the session keeps it, also across compaction).
 
+Run chains: a long job is a chain of runs on one session. Every job carries `chain_id` (the id of the root run, its own id
+for a new run), `run_index` (1 for the root, taken from the previous run), `continued_by` (the next run, `null` while none) and
+`continue_reason` (why this run continues the previous one: `answer`, `message`, `auto_continue`, `usage_limit` or `resume`;
+`null` for a new run). Answering a request sets them: `answer`, or `resume` when the request was advisory (`failed`/`timeout`/
+`interrupted`). A fresh run with context starts a new chain. `GET /<repo>/run-agent/{id}` (and `GET /admin/api/jobs/{id}`) also return
+`chain: [{id, status, run_index, continue_reason, started_at, finished_at, num_turns, cost_usd}]` in run order; runs already
+evicted from the job history are left out and `chain_truncated: true` is set. Job listings carry `chain_id` and `run_index`.
+Jobs saved before this change load as their own chain, or are linked through `resume_of` when that job is still known.
+
 Background tasks and leftovers: `claude -p` waits for background workflows by itself (so a `/implement-ticket` run stays `running`
 until the workflow ends). If a run still ends `success` while a background task is reported open, the job is `failed` with
 "Run ended while a background task was still running" and can be resumed. On every run end (any outcome) the service kills every

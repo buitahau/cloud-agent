@@ -192,6 +192,7 @@ export function createAdminRouter(deps) {
       const events = store.readEvents(job.id);
       res.json({
         ...store.toPublic(job),
+        ...store.chainView(job),
         ...attentionOf(job),
         history: job.history.map((h) => ({ ...h })),
         log: store.readLog(job.id) ?? [],

@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { answerRequest, freshRunFromRequest } from '../src/jobs.js';
+import { answerRequest, freshRunFromRequest, createChainRun } from '../src/jobs.js';
 import { createJobStore } from '../src/jobStore.js';
 import { createRequestStore } from '../src/requestStore.js';
 import { createRepoStore } from '../src/repoStore.js';
@@ -29,6 +29,9 @@ function setup(fn, { options = ['red', 'blue'], broken = {}, reason = 'asked', q
     const repos = new Map([['web', entry]]);
     const deps = { store, requests: { ...requests, ...broken }, repos, worker: { enqueue: (id) => queued.push(id) }, logger: silent };
     const stuck = store.create({ prompt, branch: 'dev', repoId: 'web' });
+    store.transition(stuck.id, 'pulling'); // the asking job is finished when its request is answered
+    store.transition(stuck.id, 'running');
+    store.transition(stuck.id, 'succeeded');
     const id = requests.tx(() => requests.insert({
       repoId: 'web', jobId: stuck.id, sessionId: stuck.session_id, cwd: dir, prompt: stuck.prompt, reason, question, options,
     }));
@@ -311,4 +314,145 @@ test('fresh run retry: refused while another request blocks; a lost claim fails 
     assert.deepEqual(freshJobs().map((j) => j.error), ['request no longer open']);
     assert.deepEqual(audit().map((e) => e.action), ['job.resume']);
   }, { broken: { reanswer: () => false } });
+});
+
+// ---- run chains (task 008) -------------------------------------------------------------------------------
+
+test('chain: a new run is a root; the answer of an asked request continues the chain with reason answer (AC1)', () => {
+  setup(({ store, stuck, answer }) => {
+    assert.deepEqual([stuck.chain_id, stuck.run_index, stuck.continue_reason, stuck.continued_by], [stuck.id, 1, null, null]);
+    const { job } = answer({ text: 'go' });
+    assert.deepEqual([job.chain_id, job.run_index, job.continue_reason, job.resume_of], [stuck.id, 2, 'answer', stuck.id]);
+    assert.equal(store.get(stuck.id).continued_by, job.id);
+  });
+});
+
+test('chain: a resume of a resume keeps the root chain_id; run_index comes from the previous run (AC1)', () => {
+  setup(({ store, stuck, answer }) => {
+    const { job: second } = answer({ text: 'go' });
+    const { next: third } = createChainRun(store, second, { prompt: 'again', reason: 'answer', actor: 'ops' });
+    assert.deepEqual([third.chain_id, third.run_index], [stuck.id, 3]);
+  });
+});
+
+for (const reason of ['failed', 'timeout']) { // 'interrupted' joins with task 007
+  test(`chain: the answer of an advisory ${reason} request continues with reason resume (AC1)`, () => {
+    setup(({ stuck, answer }) => {
+      const { job } = answer({ text: 'retry' });
+      assert.equal(job.continue_reason, 'resume');
+      assert.equal(job.run_index, 2);
+      assert.equal(job.chain_id, stuck.id);
+    }, { reason, question: '', options: [] });
+  });
+}
+
+test('chain: continued_by is persisted on the asking job (AC1)', () => {
+  const snaps = [];
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'jobs-chain-')));
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
+    const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
+    const store = createJobStore({ onPersist: (s) => snaps.push(s) });
+    const repos = new Map([['web', { workspaceDir: dir, config: { id: 'web', enabled: true, defaultBranch: 'main' } }]]);
+    const stuck = store.create({ prompt: 'p', branch: 'dev', repoId: 'web' });
+    store.transition(stuck.id, 'pulling');
+    store.transition(stuck.id, 'failed', { error: 'x' });
+    const id = requests.tx(() => requests.insert({ repoId: 'web', jobId: stuck.id, sessionId: stuck.session_id, cwd: dir, prompt: 'p', reason: 'asked', question: 'Q?', options: [] }));
+    const out = answerRequest({ store, requests, repos, worker: { enqueue() {} }, logger: silent }, { id, body: { text: 'x' }, actor: 'ops' });
+    const last = snaps.filter((x) => x.id === stuck.id).at(-1);
+    assert.equal(last.continued_by, out.job.id);
+    assert.equal(snaps.filter((x) => x.id === out.job.id).at(-1).chain_id, stuck.id);
+  } finally {
+    closeDb(db);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('chain: a second answer is refused because the request is already answered; one continued_by (AC1)', () => {
+  setup(({ store, stuck, answer }) => {
+    const first = answer({ text: 'go' });
+    assert.equal(answer({ text: 'again' }).status, 409);
+    assert.equal(store.list().filter((j) => j.resume_of === stuck.id).length, 1);
+    assert.equal(store.get(stuck.id).continued_by, first.job.id);
+  });
+});
+
+test('chain: markAnswered returning false fails the job, keeps the other link and lists no duplicate (AC1)', () => {
+  setup(({ store, stuck, answer, requests, id, dir, repos }) => {
+    const first = answer({ text: 'go' });
+    // reopen the request view for the second attempt by stubbing the claim to lose
+    const deps = { store, requests: { ...requests, get: (rid) => ({ ...requests.get(rid), state: 'open' }), markAnswered: () => false, tx: (f) => f() }, repos, worker: { enqueue() {} }, logger: silent };
+    const out = answerRequest(deps, { id, body: { text: 'again' }, actor: 'ops' });
+    assert.equal(out.status, 409);
+    assert.equal(store.get(stuck.id).continued_by, first.job.id);
+    assert.deepEqual(store.chain(stuck.id).map((j) => j.id), [stuck.id, first.job.id]);
+  });
+});
+
+test('chain: worker.enqueue throwing rolls back its own continued_by (AC1)', () => {
+  setup(({ store, stuck, requests, id, repos }) => {
+    const deps = { store, requests, repos, worker: { enqueue() { throw new Error('boom'); } }, logger: silent };
+    assert.throws(() => answerRequest(deps, { id, body: { text: 'go' }, actor: 'ops' }), /boom/);
+    assert.equal(store.get(stuck.id).continued_by, null);
+  });
+});
+
+test('chain: the answer of a request whose asking job was evicted starts the chain at the asking run (AC1)', () => {
+  setup(({ dir, requests, store, answer }) => {
+    const gone = requests.tx(() => requests.insert({
+      repoId: 'web', jobId: 'job_gone', sessionId: 'sess-1', cwd: dir, prompt: 'p', reason: 'asked', question: 'Q?', options: [],
+    }));
+    const { job } = answer({ text: 'go' }, gone);
+    assert.deepEqual([job.chain_id, job.run_index, job.continue_reason, job.resume_of, job.session_id], ['job_gone', 2, 'answer', 'job_gone', 'sess-1']);
+    assert.equal(store.get('job_gone'), undefined);
+  });
+});
+
+test('chain: a fresh run with context starts a new chain and keeps fresh_run_of (AC2)', () => {
+  setup(({ store, stuck, id, fresh }) => {
+    const { job } = fresh({ text: 'start over' });
+    assert.deepEqual([job.chain_id, job.run_index, job.continue_reason, job.resume_of, job.fresh_run_of], [job.id, 1, null, null, id]);
+    assert.notEqual(job.session_id, stuck.session_id);
+    assert.equal(store.get(stuck.id).continued_by, null);
+    assert.deepEqual(store.chain(job.id).map((j) => j.id), [job.id]);
+  });
+});
+
+test('createChainRun: a running previous run is not touched; prevPatch is returned (AC5)', () => {
+  const store = createJobStore();
+  const prev = store.create({ prompt: 'p', branch: 'dev', repoId: 'web' });
+  store.transition(prev.id, 'pulling');
+  store.transition(prev.id, 'running');
+  const { next, prevPatch } = createChainRun(store, prev, { prompt: 'more', reason: 'auto_continue', actor: 'worker', handoff: true });
+  assert.deepEqual(prevPatch, { continued_by: next.id });
+  assert.equal(prev.continued_by, null);
+  assert.deepEqual(
+    [next.chain_id, next.run_index, next.continue_reason, next.resume_of, next.session_id, next.repo_id, next.branch, next.actor, next.handoff, next.status],
+    [prev.id, 2, 'auto_continue', prev.id, prev.session_id, 'web', 'dev', 'worker', true, 'queued'],
+  );
+  // the caller puts the patch into the final transition
+  store.transition(prev.id, 'succeeded', { result: 'ok', ...prevPatch });
+  assert.equal(prev.continued_by, next.id);
+});
+
+test('createChainRun: an already terminal previous run gets continued_by persisted (AC5)', () => {
+  const snaps = [];
+  const store = createJobStore({ onPersist: (x) => snaps.push(x) });
+  const prev = store.create({ prompt: 'p', branch: 'dev', repoId: 'web' });
+  store.transition(prev.id, 'pulling');
+  store.transition(prev.id, 'failed', { error: 'x' });
+  const { next, prevPatch } = createChainRun(store, prev, { prompt: 'm', reason: 'message', actor: 'ops' });
+  assert.equal(prev.continued_by, next.id);
+  assert.equal(prevPatch.continued_by, next.id);
+  assert.equal(snaps.filter((x) => x.id === prev.id).at(-1).continued_by, next.id);
+  assert.equal(next.handoff, undefined);
+  assert.equal(snaps.filter((x) => x.id === next.id).length, 1); // persisted on create
+});
+
+test('createChainRun: an unknown reason is refused (AC5)', () => {
+  const store = createJobStore();
+  const prev = store.create({ prompt: 'p', branch: 'dev' });
+  assert.throws(() => createChainRun(store, prev, { prompt: 'm', reason: 'bogus', actor: 'x' }), /unknown continue reason/);
 });

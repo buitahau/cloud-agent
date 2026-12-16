@@ -130,7 +130,7 @@ export function createApp(deps) {
       res.status(404).json({ error: 'job not found' });
       return;
     }
-    res.status(200).json(store.toPublic(job));
+    res.status(200).json({ ...store.toPublic(job), ...store.chainView(job) });
   });
 
   repoRouter.post('/:id/cancel', (req, res) => {
