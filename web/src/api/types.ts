@@ -135,6 +135,10 @@ export interface InputRequest {
   blocking: boolean;
   question: string;
   options: string[];
+  /** 'interrupted' for a job a service restart stopped (option 1 is then the primary Resume); null otherwise. */
+  detail: string | null;
+  /** ISO time a later task resumes the request at; null if none. */
+  resume_after: string | null;
   state: 'open' | 'answered' | 'abandoned' | 'superseded';
   /** Who answered or abandoned it. */
   answered_by: string | null;

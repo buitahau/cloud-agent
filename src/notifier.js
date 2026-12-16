@@ -63,6 +63,12 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
   function describe(job, to) {
     const request = requests.getByJob(job.id);
     let global = null;
+    if (request?.detail === 'interrupted') {
+      // A service restart stopped the job (task 007): no result or error text, just the one-click resume.
+      const tail = `job ${job.id} was interrupted by a service restart (resume possible)`;
+      global = { text: `${request.code} ${job.repo_id} ${tail}`, request_id: request.id, options: request.options, meta: { job_id: job.id } };
+      return { global, project: { ...global, text: `${request.code} ${tail}` } };
+    }
     if (request) {
       let detail;
       if (request.reason === 'asked') detail = ` needs your answer: ${request.question}`;
@@ -90,6 +96,24 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
   }
 
   return {
+    /**
+     * Startup (task 007): tell the chat about a job a restart interrupted, once. Only when its interrupted request is
+     * still open (a newer interrupted job of the same project supersedes older ones). Never throws.
+     * @returns {boolean} whether a message was posted
+     */
+    announceInterrupted(job) {
+      try {
+        const request = requests.getByJob(job.id);
+        if (request?.detail !== 'interrupted' || request.state !== 'open') return false;
+        const msgs = describe(job, 'failed');
+        if (msgs.global) for (const c of conversations) post(c, msgs.global);
+        if (msgs.project && repos?.get(job.repo_id)) post(`project:${job.repo_id}`, msgs.project);
+        return Boolean(msgs.project);
+      } catch (err) {
+        logger.error(`[notifier] could not announce interrupted job ${job.id}: ${err?.message ?? err}`);
+        return false;
+      }
+    },
     /** Pass as the job store's onTransition. Never throws. */
     onTransition(job, _from, to) {
       if (to === 'cancelled') {
@@ -98,6 +122,8 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
         return;
       }
       if (to !== 'succeeded' && to !== 'failed' && to !== 'timeout') return;
+      // An interrupted job is announced by announceInterrupted (once the project's newest one is known), not here.
+      try { if (to === 'failed' && requests.getByJob(job.id)?.detail === 'interrupted') return; } catch { /* describe() below reports it */ }
       let msgs;
       try {
         msgs = describe(job, to);

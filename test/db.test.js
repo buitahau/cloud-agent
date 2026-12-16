@@ -258,7 +258,7 @@ test('migration 3 (005 AC1) creates input_requests with CHECKs + one-open index 
     assert.deepEqual(store.verifySecrets(), []);
     assert.deepEqual(db.prepare('PRAGMA table_info(input_requests)').all().map((c) => c.name), [
       'id', 'repo_id', 'job_id', 'session_id', 'cwd', 'prompt', 'reason', 'question', 'options', 'state',
-      'answered_by', 'answer_job_id', 'created_at', 'updated_at',
+      'answered_by', 'answer_job_id', 'created_at', 'updated_at', 'detail', 'resume_after', 'reminded_at', 'reminder_count',
     ]);
     assert.deepEqual(db.prepare('PRAGMA foreign_key_list(input_requests)').all(), []);
     const idx = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'input_requests_open'").get();
@@ -358,8 +358,7 @@ test('migration 6 (custom-workspace-path 001 AC1) adds workspace_path on a copy 
   fs.copyFileSync(original, copy);
   const db = openDb(copy);
   try {
-    assert.deepEqual(migrate(db), { from: 5, to: 6 });
-    assert.equal(SCHEMA_VERSION, 6);
+    assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 6)), { from: 5, to: 6 });
     assert.deepEqual(db.prepare('SELECT workspace_path FROM repos').all().map((r) => r.workspace_path), [null, null]);
     const idx = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='repos_workspace_path'").get();
     assert.match(idx.sql, /UNIQUE INDEX .*\(workspace_path\) WHERE workspace_path IS NOT NULL/);
@@ -374,4 +373,32 @@ test('migration 6 (custom-workspace-path 001 AC1) adds workspace_path on a copy 
     closeDb(db);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('migration 7 (interactive-long-running-jobs 007 AC1) adds detail, resume_after, reminded_at, reminder_count; old rows read detail null', async () => {
+  const { createRequestStore } = await import('../src/requestStore.js');
+  const db = openDb(':memory:');
+  try {
+    migrate(db, MIGRATIONS.slice(0, 6));
+    db.prepare("INSERT INTO repos (id,url,kind,created_at,updated_at) VALUES ('web','https://github.com/o/web.git','https','t','t')").run();
+    db.prepare(`INSERT INTO input_requests (repo_id,job_id,session_id,cwd,prompt,reason,question,options,created_at,updated_at)
+                VALUES ('web','job_1','s1','/ws','p','asked','Q?','[]','t','t')`).run();
+    assert.deepEqual(migrate(db), { from: 6, to: 7 });
+    assert.equal(SCHEMA_VERSION, 7);
+    const cols = Object.fromEntries(db.prepare('PRAGMA table_info(input_requests)').all().map((c) => [c.name, c]));
+    for (const name of ['detail', 'resume_after', 'reminded_at']) {
+      assert.equal(cols[name].type, 'TEXT');
+      assert.equal(cols[name].notnull, 0);
+    }
+    assert.equal(cols.reminder_count.type, 'INTEGER');
+    assert.equal(cols.reminder_count.notnull, 1);
+    assert.equal(cols.reminder_count.dflt_value, '0');
+    const requests = createRequestStore({ db });
+    const old = requests.list()[0];
+    assert.deepEqual([old.detail, old.resume_after, old.reminded_at, old.reminder_count], [null, null, null, 0]);
+    // the CHECK on reason was not rebuilt: it still holds, and `interrupted` is a detail, not a reason
+    const id = requests.insert({ repoId: 'web', jobId: 'job_2', sessionId: 's2', cwd: '/ws', prompt: 'p', reason: 'failed', detail: 'interrupted' });
+    assert.equal(requests.get(id).detail, 'interrupted');
+    assert.throws(() => db.prepare("UPDATE input_requests SET reason = 'interrupted' WHERE id = ?").run(id));
+  } finally { closeDb(db); }
 });

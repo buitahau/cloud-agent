@@ -34,6 +34,7 @@ test('insert -> get returns the open request with code, blocking flag and option
       reason: 'asked', blocking: true, question: 'Q?', options: ['a', 'b'], state: 'open',
       answered_by: null, answer_job_id: null,
       created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z',
+      detail: null, resume_after: null, reminded_at: null, reminder_count: 0,
     });
     assert.equal(requests.get(999), null);
   });

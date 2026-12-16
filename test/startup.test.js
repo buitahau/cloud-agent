@@ -559,3 +559,47 @@ test('custom workspace path: answering a request after the folder origin changed
     fs.rmSync(folders, { recursive: true, force: true });
   }
 });
+
+test('task 007 (interactive-long-running-jobs) AC3, AC3b, AC6: after a kill, the next start turns interrupted jobs into resumable requests and posts one chat line', async () => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'startup-'));
+  const snap = (over) => ({
+    repo_id: 'one', status: 'running', prompt: 'long task', branch: 'main', created_at: '2026-01-01T00:00:00.000Z', started_at: null, finished_at: null,
+    result: null, error: null, claude: null, session_id: 'sess-a', history: [], ...over,
+  });
+  const meta = { session_id: 'sess-a', total_cost_usd: null, num_turns: null, duration_ms: null, subtype: null, is_error: null };
+  const pending = { actor: 'ops', texts: ['use tabs'] };
+  const jobs = [
+    snap({ id: 'job_running_init', claude: meta, cwd: '/ws/one' }),
+    snap({ id: 'job_new_queued', repo_id: 'two', status: 'queued', created_at: '2026-01-01T00:00:01.000Z' }),
+    snap({ id: 'job_done_pending', repo_id: 'two', status: 'cancelled', claude: meta, cwd: '/ws/two', pending_message: pending, created_at: '2026-01-01T00:00:02.000Z' }),
+  ];
+  fs.mkdirSync(path.join(cwd, 'data'), { recursive: true });
+  fs.writeFileSync(path.join(cwd, 'data', 'jobs.jsonl'), `${jobs.map((j) => JSON.stringify(j)).join('\n')}\n`);
+  const s = startService({ JOBS_FILE: './data/jobs.jsonl', CLAUDE_AUTH_PROBE: 'false' }, { cwd });
+  try {
+    await s.waitFor(/Jobs file: .*jobs\.jsonl \(3 jobs loaded, 2 interrupted\)/);
+    await s.waitFor(/Listening/);
+    s.child.kill('SIGTERM');
+    assert.equal((await s.withTimeout(10_000)).code, 0);
+    const db = openDb(path.join(cwd, 'data', 'cloud-agent.db'));
+    try {
+      const requests = createRequestStore({ db });
+      const one = requests.getByJob('job_running_init');
+      assert.deepEqual([one.state, one.detail, one.reason, one.session_id, one.cwd, one.options], ['open', 'interrupted', 'failed', 'sess-a', '/ws/one', ['Continue where you stopped.']]);
+      assert.equal(requests.getByJob('job_new_queued'), null);
+      const two = requests.getByJob('job_done_pending');
+      assert.equal(two.detail, 'interrupted');
+      assert.equal(two.options[0], 'Message from ops while you were working:\nuse tabs\n\nTake this into account and continue the task.');
+      const chat = db.prepare("SELECT conversation_id, text FROM chat_messages WHERE conversation_id LIKE 'project:%' ORDER BY id").all().map((m) => ({ ...m }));
+      assert.deepEqual(chat, [
+        { conversation_id: 'project:one', text: `#${one.id} job job_running_init was interrupted by a service restart (resume possible)` },
+        { conversation_id: 'project:two', text: `#${two.id} job job_done_pending was interrupted by a service restart (resume possible)` },
+      ]);
+    } finally { closeDb(db); }
+    const file = fs.readFileSync(path.join(cwd, 'data', 'jobs.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const byId = Object.fromEntries(file.map((j) => [j.id, j]));
+    assert.deepEqual([byId.job_running_init.status, byId.job_running_init.error], ['failed', 'Service restarted while job was running']);
+    assert.equal(byId.job_new_queued.error, 'Service restarted while job was running');
+    assert.equal(byId.job_done_pending.pending_message, null); // cleared, and written to JOBS_FILE
+  } finally { s.child.kill('SIGKILL'); s.cleanup(); }
+});

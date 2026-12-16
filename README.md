@@ -493,7 +493,14 @@ Run these in `/opt/cloud-agent` on the VPS:
 job history and the clones.
 
 Notes:
-- A deploy or restart stops the service, so jobs that are running at that moment are marked failed. Input requests
+- A deploy or restart stops the service (`stop_grace_period: 30s`; keep it), so jobs that are running, pulling or still
+  queued at that moment are killed and end `failed` ("Service restarted while job was running"), whether it was a
+  graceful stop (SIGTERM) or a crash (SIGKILL). Each one that has a session to resume (claude had started, or it is a
+  resume/chain run, also a queued one) gets an open advisory request with `detail: "interrupted"`, so it is one click
+  from resuming: on the job page or in the project chat, click **Resume** (or send `{"option": 1}` to
+  `POST /admin/api/requests/<id>/answer`). Option 1 is the answer or message the job had not delivered yet, so it is
+  never retyped; without one it is "Continue where you stopped.". A new job that never started claude gets no request.
+  If several jobs of a project were interrupted, only the newest keeps an open request. Input requests also
   survive; an answer whose job had not reached claude can be redone with `fresh-run` (admin API).
 - Claude jobs run *inside the container*. Add any toolchain the target repos need (browsers for e2e tests, python,
   ...) to the `Dockerfile`.
@@ -726,7 +733,8 @@ A finished job also has `attention`: `null`, or `{reason, question, options}` wh
 
 Each job with `attention` is also stored in the database as an **input request** with a short code (`#12`), and the job's
 `request_id` points to it. Requests survive restarts and job eviction; a project has at most one open request (a newer
-one supersedes it). Admins list, answer and abandon them through the admin API (below).
+one supersedes it). Admins list, answer and abandon them through the admin API (below). A request also has `detail`
+(`"interrupted"` for a job a service restart stopped, else `null`) and `resume_after` (reserved for later tasks, `null`).
 
 #### Answering a request
 

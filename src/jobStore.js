@@ -73,6 +73,9 @@ export const TRANSITIONS = Object.freeze({
  * @property {ClaudeMeta|null} claude       extra (additive) field, not in spec §5 example
  * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace  in-place jobs only (porcelain line counts)
  * @property {import('./stuckDetector.js').Attention|null} attention  set with the terminal status if a human is needed
+ * @property {string|null}     cwd          realpath claude runs in; set with the run's `init` event (task 007), null before
+ * @property {{ actor: string, texts: string[] }|null} [pending_message]  a message accepted but not yet handed to a resume
+ *           run (task 018); only read here: hydrate turns a leftover one into a resumable request. Present only on records that carry it.
  * @property {string|null}     session_id   claude session id, assigned at creation (null only for jobs persisted before it existed)
  * @property {string|null}     resume_of    id of the job whose session this one resumes; null for a new run
  * @property {number|null}     fresh_run_of id of the input request this new run answers; null otherwise
@@ -186,9 +189,12 @@ export class IllegalTransitionError extends Error {
  * @property {(q?: { repoId?: string|null, statuses?: string[]|null, limit?: number, before?: string|null }) => { jobs: Job[], next: string|null }} query
  *           Newest first. `before` is a job id cursor (exclusive); `next` is the cursor for the following page.
  * @property {() => Job[]} list    all jobs, creation order
- * @property {(records: object[]) => { loaded: number, interrupted: number }} hydrate
+ * @property {(records: object[], hooks?: { interrupt?: (job: Job, was: JobStatus) => boolean, recoverPending?: (job: Job) => void }) => { loaded: number, interrupted: number }} hydrate
  *           Load persisted snapshots (see snapshot()) at startup. Jobs that were not finished become "failed"
- *           ("Service restarted while job was <status>"). Each gets a stream holding only its result event.
+ *           ("Service restarted while job was running", whatever its status). Each gets a stream holding only its result event.
+ *           With hooks.interrupt (task 007), the unfinished jobs are handed to it after every record is loaded, oldest
+ *           first; it ends the job itself (transition to failed) and returns true, or returns false to get the default.
+ *           hooks.recoverPending(job) is called for each finished job that still has a pending_message.
  * @property {(job: Job) => object} snapshot   JSON-safe copy for persistence (full log included once finished)
  */
 
@@ -235,7 +241,9 @@ export class IllegalTransitionError extends Error {
  * @param {{ error: Function }}  [opts.logger] default console
  * @returns {JobStore}
  */
-const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id', 'cancelled_by', 'continued_by']);
+const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id', 'cancelled_by', 'continued_by', 'cwd', 'pending_message']);
+/** update() writes the job to the persistence file at once when it changes one of these (what a resume needs). */
+const PERSISTED_UPDATE_KEYS = Object.freeze(['cwd', 'claude', 'pending_message']);
 
 export function createJobStore(opts = {}) {
   const now = opts.now ?? (() => new Date());
@@ -307,6 +315,8 @@ export function createJobStore(opts = {}) {
       error: job.error,
       claude: job.claude ? { ...job.claude } : null,
       workspace: job.workspace ? { ...job.workspace } : null,
+      cwd: job.cwd ?? null,
+      ...(job.pending_message !== undefined ? { pending_message: job.pending_message } : {}),
       session_id: job.session_id,
       resume_of: job.resume_of,
       fresh_run_of: job.fresh_run_of,
@@ -383,6 +393,7 @@ export function createJobStore(opts = {}) {
         error: null,
         claude: null,
         workspace: null,
+        cwd: null,
         session_id: sessionId,
         resume_of: resumeOf,
         fresh_run_of: freshRunOf,
@@ -436,6 +447,7 @@ export function createJobStore(opts = {}) {
     update(id, patch) {
       const job = mustGet(id);
       applyPatch(job, patch ?? {});
+      if (patch && PERSISTED_UPDATE_KEYS.some((k) => Object.prototype.hasOwnProperty.call(patch, k))) persist(job);
       return job;
     },
 
@@ -597,9 +609,12 @@ export function createJobStore(opts = {}) {
 
     snapshot,
 
-    hydrate(records) {
+    hydrate(records, hooks = {}) {
       let loaded = 0;
       let interrupted = 0;
+      /** Unfinished jobs and finished jobs with a leftover pending_message, in created_at order (one pass, so the newest wins). */
+      /** @type {Array<{ job: Job, was?: JobStatus, pending?: boolean }>} */
+      const work = [];
       const sorted = [...records]
         .filter((r) => r && typeof r.id === 'string' && !jobs.has(r.id) && STATUS[String(r.status).toUpperCase()] === r.status)
         .sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
@@ -624,6 +639,8 @@ export function createJobStore(opts = {}) {
           error: r.error ?? null,
           claude: r.claude ?? null,
           workspace: r.workspace ?? null,
+          cwd: typeof r.cwd === 'string' ? r.cwd : null,
+          ...(r.pending_message != null || 'pending_message' in r ? { pending_message: r.pending_message ?? null } : {}),
           session_id: r.session_id ?? null,
           resume_of: r.resume_of ?? null,
           fresh_run_of: r.fresh_run_of ?? null,
@@ -652,12 +669,25 @@ export function createJobStore(opts = {}) {
         loaded++;
         if (!TERMINAL_STATUSES.has(job.status)) {
           interrupted++;
-          const was = job.status;
-          // queued/pulling/running -> failed are all legal transitions
-          this.transition(job.id, STATUS.FAILED, { error: `Service restarted while job was ${was}` });
+          // With hooks.interrupt the jobs are ended after the whole file is loaded (it needs the chain of each job).
+          if (hooks.interrupt) work.push({ job, was: job.status });
+          else this.transition(job.id, STATUS.FAILED, { error: 'Service restarted while job was running' }); // same text as the AC3 wording whatever the status; all legal from queued/pulling/running
         } else {
           emit(job.id, 'result', { status: job.status, result: job.result, error: job.error, claude: job.claude ? { ...job.claude } : null });
           onFinished(job.id);
+          if (job.pending_message && hooks.recoverPending) work.push({ job, pending: true });
+        }
+      }
+      // Oldest first, so with several jobs of one project the newest request is the one that stays open.
+      for (const { job, was, pending } of work) {
+        if (pending) {
+          try { hooks.recoverPending(job); } catch (err) { logger.error(`[jobs] could not recover the pending message of ${job.id}:`, err); }
+          continue;
+        }
+        let ended = false;
+        try { ended = hooks.interrupt(job, was) === true; } catch (err) { logger.error(`[jobs] could not interrupt ${job.id}:`, err); }
+        if (!ended && !TERMINAL_STATUSES.has(job.status)) {
+          this.transition(job.id, STATUS.FAILED, { error: 'Service restarted while job was running' });
         }
       }
       // restored jobs only need their result event

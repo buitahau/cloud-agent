@@ -51,7 +51,7 @@ export function createChainRun(store, prev, { prompt, reason, actor, handoff = f
 }
 
 /** Answer size limit of answerRequest(). */
-const MAX_ANSWER_BYTES = 8 * 1024;
+export const MAX_ANSWER_BYTES = 8 * 1024;
 const NOT_OPEN = 'already answered or abandoned';
 /** Prompt size limits of freshRunFromRequest(). */
 const MAX_ORIGINAL_PROMPT_BYTES = 4 * 1024;

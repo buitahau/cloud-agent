@@ -275,7 +275,7 @@ test('hydrate: restores finished jobs, fails interrupted ones, result event repl
   assert.deepEqual(store.readEvents(ok.id).events.map((e) => e.type), ['result']);
   const b = store.get(mid.id);
   assert.equal(b.status, 'failed');
-  assert.equal(b.error, 'Service restarted while job was pulling');
+  assert.equal(b.error, 'Service restarted while job was running');
   assert.equal(store.readEvents(mid.id).events.at(-1).type, 'result');
 });
 

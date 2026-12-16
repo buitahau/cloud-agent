@@ -25,6 +25,10 @@ export const isBlocking = (reason) => BLOCKING_REASONS.includes(reason);
  * @property {boolean} blocking
  * @property {string} question        "" unless reason is `asked`
  * @property {string[]} options
+ * @property {string|null} detail         'interrupted' for a job a service restart stopped; null otherwise
+ * @property {string|null} resume_after   ISO time a later task resumes the request at; null if none
+ * @property {string|null} reminded_at
+ * @property {number} reminder_count
  * @property {'open'|'answered'|'abandoned'|'superseded'} state
  * @property {string|null} answered_by    who answered or abandoned it
  * @property {string|null} answer_job_id
@@ -52,9 +56,10 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
   const q = {
     supersede: db.prepare("UPDATE input_requests SET state='superseded', updated_at=? WHERE repo_id=? AND state='open'"),
     insert: db.prepare(
-      `INSERT INTO input_requests (repo_id,job_id,session_id,cwd,prompt,reason,question,options,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO input_requests (repo_id,job_id,session_id,cwd,prompt,reason,question,options,detail,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
     ),
+    setOptions: db.prepare("UPDATE input_requests SET options=?, updated_at=? WHERE id=? AND state='open'"),
     get: db.prepare('SELECT * FROM input_requests WHERE id = ?'),
     list: db.prepare(
       'SELECT * FROM input_requests WHERE (? IS NULL OR state = ?) AND (? IS NULL OR repo_id = ?) ORDER BY id DESC',
@@ -83,14 +88,14 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
      * Supersede the project's open request (if any) and insert a new open one. Call inside tx() so both happen
      * together.
      * @param {{ repoId: string, jobId: string, sessionId: string, cwd: string, prompt: string,
-     *           reason: InputRequest['reason'], question?: string|null, options?: string[] }} r
+     *           reason: InputRequest['reason'], question?: string|null, options?: string[], detail?: string|null }} r
      * @returns {number} the new id (AUTOINCREMENT, never reused)
      */
-    insert({ repoId, jobId, sessionId, cwd, prompt, reason, question = null, options = [] }) {
+    insert({ repoId, jobId, sessionId, cwd, prompt, reason, question = null, options = [], detail = null }) {
       const t = now();
       q.supersede.run(t, repoId);
       const res = q.insert.run(
-        repoId, jobId, sessionId, cwd, clipBytes(prompt, MAX_PROMPT_BYTES), reason, question ?? '', JSON.stringify(options), t, t,
+        repoId, jobId, sessionId, cwd, clipBytes(prompt, MAX_PROMPT_BYTES), reason, question ?? '', JSON.stringify(options), detail, t, t,
       );
       return Number(res.lastInsertRowid);
     },
@@ -121,6 +126,10 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
      */
     pendingResume(repoId, sinceIso) {
       return q.pendingResume.all(repoId, sinceIso).map((r) => ({ id: Number(r.id), answer_job_id: r.answer_job_id }));
+    },
+    /** Replace an open request's options. @returns {boolean} false if the request was not open (nothing changed) */
+    setOptions(id, options) {
+      return Number(q.setOptions.run(JSON.stringify(options), now(), id).changes) === 1;
     },
     /** @returns {boolean} false if the request was not open (nothing changed) */
     abandon(id, actor) {
