@@ -9,7 +9,8 @@ import { migrate } from './db/migrations.js';
 import { createRepoStore, verifyAndRotateSecrets, checkStoredRepos, findEnvVarsHoldingTokens } from './repoStore.js';
 import { checkClaudeAuth, ClaudeAuthError } from './claudeAuth.js';
 import { checkClaudeFlags, ClaudeFlagsError } from './claudeFlags.js';
-import { createJobStore } from './jobStore.js';
+import { createJobStore, TERMINAL_STATUSES } from './jobStore.js';
+import { createEventLog, wireEventLog } from './eventLog.js';
 import { createRepoRegistry } from './repoRegistry.js';
 import { createJobPersistence } from './jobPersistence.js';
 import { createAdminRouter, adminConfigFrom } from './admin.js';
@@ -180,7 +181,10 @@ export async function main() {
       compactAfterLines: Math.max(2000, config.jobRetentionMax * 2),
     });
   }
+  const eventLog = config.eventsDir ? createEventLog({ dir: config.eventsDir, maxBytes: config.eventsMaxBytes, logger: console }) : null;
+  if (!eventLog) console.warn('WARNING: EVENTS_DIR is empty: the per-job event log is off (long runs keep only the last 2000 events in memory)');
   store = createJobStore({
+    ...(eventLog ? { ...wireEventLog(eventLog), initialSeq: (id) => eventLog.lastSeq(id) } : {}),
     logsTailLines: config.logsTailLines,
     retentionMax: config.jobRetentionMax,
     onPersist: persistence ? (snap) => persistence.append(snap) : undefined,
@@ -197,6 +201,11 @@ export async function main() {
     console.log(`Jobs file: ${config.jobsFile} (${loaded} jobs loaded, ${interrupted} interrupted)`);
   } else {
     console.warn('WARNING: JOBS_FILE is not set: job history and paused job context are lost on restart; input requests still survive');
+  }
+  if (eventLog) {
+    const known = new Set(store.list().map((j) => j.id));
+    void eventLog.sweep(known, { isTerminal: (id) => TERMINAL_STATUSES.has(store.get(id)?.status) })
+      .then(({ deleted, gzipped }) => console.log(`Event log: ${config.eventsDir} (${deleted} orphan files removed, ${gzipped} gzipped)`));
   }
   const chatStore = createChatStore({ db });
   const chat = createChatCore({ chatStore, logger: console });
@@ -314,6 +323,7 @@ export async function main() {
       // One chat line per project for the jobs this stop interrupted: only the newest keeps an open request.
       for (const job of store.list()) if (job.status === 'failed' && !failedBefore.has(job.id)) notifier?.announceInterrupted(job);
       await app.closeStreams(); // terminal events were just emitted; flush them and end SSE connections
+      if (eventLog) await Promise.race([eventLog.close(), new Promise((r) => setTimeout(r, 5000).unref())]); // flush the event files
     } catch (err) {
       console.error('Error during shutdown:', err);
     }

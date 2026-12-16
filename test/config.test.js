@@ -301,9 +301,9 @@ test('protectedPaths lists the service folders; the jobs file dir only when JOBS
   const env = { ...BASE, HOME: '/h/u', DB_FILE: '/var/db/x.db', WORKSPACE_ROOT: '/var/ws', SSH_KEYS_DIR: '/var/keys' };
   const serviceDir = path.resolve(import.meta.dirname, '..');
   const without = loadConfig(env, { cwd });
-  assert.deepEqual(without.protectedPaths.map(([, p]) => p), [serviceDir, cwd, '/var/db', '/var/ws', '/var/keys']);
+  assert.deepEqual(without.protectedPaths.map(([, p]) => p), [serviceDir, cwd, '/var/db', '/var/ws', '/var/keys', '/var/db/events']);
   const withJobs = loadConfig({ ...env, JOBS_FILE: '/var/jobs/j.jsonl' }, { cwd });
-  assert.deepEqual(withJobs.protectedPaths.at(-1), ['the jobs file directory (JOBS_FILE)', '/var/jobs']);
+  assert.deepEqual(withJobs.protectedPaths.find(([l]) => l.includes('JOBS_FILE')), ['the jobs file directory (JOBS_FILE)', '/var/jobs']);
   assert.equal(withJobs.protectedPaths.length, without.protectedPaths.length + 1);
   assert.equal(without.homeDir, '/h/u');
 });
@@ -367,4 +367,37 @@ test('JOB_IDLE_TIMEOUT_SECONDS: 0 = off, N -> ms; negative / non-integer / above
 test('startup config line carries the run limits (AC1)', () => {
   const r = redactConfig(loadConfig(BASE, { cwd }));
   assert.deepEqual([r.jobTimeoutMs, r.jobIdleTimeoutMs, r.claudeMaxTurns], [21_600_000, 1_800_000, 300]);
+});
+
+// ---- persistent event log (interactive-long-running-jobs task 011) ----
+
+test('EVENTS_DIR defaults to <dir of DB_FILE>/events, EVENTS_MAX_MB to 50 MiB; both are overridable', () => {
+  const c = loadConfig({ ...BASE, DB_FILE: '/var/db/x.db', WORKSPACE_ROOT: '/var/ws' }, { cwd });
+  assert.equal(c.eventsDir, '/var/db/events');
+  assert.equal(c.eventsMaxBytes, 50 * 1024 * 1024);
+  assert.ok(c.protectedPaths.some(([, p]) => p === '/var/db/events'));
+  const o = loadConfig({ ...BASE, DB_FILE: '/var/db/x.db', WORKSPACE_ROOT: '/var/ws', EVENTS_DIR: '/var/ev', EVENTS_MAX_MB: '1' }, { cwd });
+  assert.equal(o.eventsDir, '/var/ev');
+  assert.equal(o.eventsMaxBytes, 1024 * 1024);
+});
+
+test('EVENTS_DIR set empty disables the event log (null, not a protected path)', () => {
+  const c = loadConfig({ ...BASE, DB_FILE: '/var/db/x.db', WORKSPACE_ROOT: '/var/ws', EVENTS_DIR: '' }, { cwd });
+  assert.equal(c.eventsDir, null);
+  assert.ok(!c.protectedPaths.some(([l]) => l.includes('EVENTS_DIR')));
+});
+
+test('EVENTS_DIR inside WORKSPACE_ROOT is a startup problem; EVENTS_MAX_MB is range checked', () => {
+  const p = problemsOf({ ...BASE, DB_FILE: '/var/db/x.db', WORKSPACE_ROOT: '/var/ws', EVENTS_DIR: '/var/ws/ev' });
+  assert.ok(p.some((m) => m.includes('EVENTS_DIR must not be inside WORKSPACE_ROOT')), p.join('\n'));
+  for (const bad of ['0', '1025', 'x']) {
+    assert.ok(problemsOf({ ...BASE, EVENTS_MAX_MB: bad }).some((m) => m.includes('EVENTS_MAX_MB')), bad);
+  }
+});
+
+test('an EXISTING_SOURCE_ROOTS entry containing EVENTS_DIR is refused', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'evsrc-'));
+  after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const p = problemsOf({ ...BASE, DB_FILE: '/var/db/x.db', WORKSPACE_ROOT: '/var/ws', EVENTS_DIR: path.join(root, 'ev'), EXISTING_SOURCE_ROOTS: root });
+  assert.ok(p.some((m) => m.includes('EXISTING_SOURCE_ROOTS') && m.includes('EVENTS_DIR')), p.join('\n'));
 });
