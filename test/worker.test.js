@@ -9,6 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import { createWorker, processJob } from '../src/worker.js';
 import { createJobStore } from '../src/jobStore.js';
 import { createGitSync, createNoSync, GitSyncError } from '../src/gitSync.js';
@@ -1375,3 +1376,140 @@ for (const [name, prepare, error, argv] of [
     });
   });
 }
+
+// ---- orphan sweep on every run end (interactive-long-running-jobs task 002 AC6) ----
+
+const procState = (pid) => {
+  try { return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1][0]; } catch { return null; }
+};
+const gone = (pid) => procState(pid) === null || procState(pid) === 'Z';
+
+/** Run `first` then a plain job on the same repo; returns the sleeper pid, both jobs and the worker's job logs. */
+async function sweepScenario(prompt, { over = {} } = {}) {
+  const fx = createGitFixture();
+  const pidfile = path.join(fx.workspaceDir, '..', `sleeper-${crypto.randomUUID()}.pid`);
+  process.env.FAKE_CLAUDE_PIDFILE = pidfile;
+  const deps = realDeps(fx, over);
+  // record whether the sleeper is already gone at the moment the second job's run starts (lock handed off)
+  let goneAtNextRun = null;
+  const realRun = deps.claudeRunner.run.bind(deps.claudeRunner);
+  let calls = 0;
+  const claudeRunner = {
+    ...deps.claudeRunner,
+    run: async (args) => {
+      if (++calls === 2) { try { goneAtNextRun = gone(Number(fs.readFileSync(pidfile, 'utf8'))); } catch { goneAtNextRun = null; } }
+      return realRun(args);
+    },
+  };
+  const worker = createWorker({ ...deps, claudeRunner, killGraceMs: 200 });
+  try {
+    const first = deps.store.create({ prompt, branch: 'main' });
+    const next = deps.store.create({ prompt: 'next', branch: 'main' });
+    worker.enqueue(first.id);
+    worker.enqueue(next.id);
+    await worker.onIdle();
+    const pid = Number(fs.readFileSync(pidfile, 'utf8'));
+    return { first, next, pid, goneAtNextRun, log: deps.store.readLog(first.id).join('\n') };
+  } finally {
+    delete process.env.FAKE_CLAUDE_PIDFILE;
+    try { const pid = Number(fs.readFileSync(pidfile, 'utf8')); process.kill(-pid, 'SIGKILL'); } catch { /* gone */ }
+    fx.cleanup();
+  }
+}
+
+for (const mode of ['open', 'open-orphan']) {
+  test(`AC6/AC3: background=${mode} -> failed, the sleeper is gone before the next job runs, the log names the kill`, async () => {
+    const { first, next, pid, goneAtNextRun, log } = await sweepScenario(`[[fake:background=${mode}]]`);
+    assert.equal(goneAtNextRun, true, 'sleeper was still alive when the next job started');
+    assert.equal(first.status, 'failed');
+    assert.equal(first.error, 'Run ended while a background task was still running');
+    assert.ok(gone(pid), 'sleeper still alive');
+    assert.match(log, /\[sweep\] killing leftover process group \d+ \(pid \d+: sleep\)/);
+    assert.equal(next.status, 'succeeded');
+  });
+}
+
+test('AC6: a success with an agent-started detached process (no task tracked) is swept too', async () => {
+  const { first, pid, log } = await sweepScenario('[[fake:background=orphan]]');
+  assert.equal(first.status, 'succeeded', first.error ?? '');
+  assert.ok(gone(pid));
+  assert.match(log, /\[sweep\] killing/);
+});
+
+test('AC6: a hard timeout sweeps the re-parented sleeper', async () => {
+  const { first, pid, log } = await sweepScenario('[[fake:background=orphan-hang]]', { over: { timeoutMs: 1500 } });
+  assert.equal(first.status, 'timeout');
+  assert.ok(gone(pid));
+  assert.match(log, /\[sweep\] killing/);
+});
+
+test('AC6: a failed result (error mode) with a marked leftover is swept', async () => {
+  const fx = createGitFixture();
+  const deps = realDeps(fx);
+  const claudeRunner = {
+    async run({ runId, log }) {
+      // an agent-started detached process, then a failed result
+      const sh = spawn('sh', ['-c', 'setsid sleep 600 & echo $! > "$PF"; exit'], { stdio: 'ignore', env: { ...process.env, CLOUD_AGENT_RUN_ID: runId, PF: path.join(fx.workspaceDir, '..', 'failed.pid') } });
+      await new Promise((r) => sh.on('exit', r));
+      await new Promise((r) => setTimeout(r, 100));
+      return { outcome: 'failed', result: null, error: 'boom', meta: null };
+    },
+  };
+  const worker = createWorker({ ...deps, claudeRunner, killGraceMs: 200 });
+  try {
+    const job = deps.store.create({ prompt: 'x', branch: 'main' });
+    worker.enqueue(job.id);
+    await worker.onIdle();
+    assert.equal(job.status, 'failed');
+    assert.ok(gone(Number(fs.readFileSync(path.join(fx.workspaceDir, '..', 'failed.pid'), 'utf8'))));
+    assert.ok(deps.store.readLog(job.id).some((l) => l.startsWith('[sweep]')));
+  } finally { fx.cleanup(); }
+});
+
+test('AC6: a run that ends asked (NEEDS_INPUT) with a marked leftover is swept', async () => {
+  const fx = createGitFixture();
+  const deps = realDeps(fx);
+  const pidf = path.join(fx.workspaceDir, '..', 'asked.pid');
+  const claudeRunner = {
+    async run({ runId }) {
+      const sh = spawn('sh', ['-c', 'setsid sleep 600 & echo $! > "$PF"; exit'], { stdio: 'ignore', env: { ...process.env, CLOUD_AGENT_RUN_ID: runId, PF: pidf } });
+      await new Promise((r) => sh.on('exit', r));
+      await new Promise((r) => setTimeout(r, 100));
+      return { outcome: 'succeeded', result: 'NEEDS_INPUT: ok?', error: null, meta: null };
+    },
+  };
+  const worker = createWorker({ ...deps, claudeRunner, killGraceMs: 200 });
+  try {
+    const job = deps.store.create({ prompt: 'x', branch: 'main' });
+    worker.enqueue(job.id);
+    await worker.onIdle();
+    assert.equal(job.attention?.reason, 'asked');
+    assert.ok(gone(Number(fs.readFileSync(pidf, 'utf8'))));
+    assert.ok(deps.store.readLog(job.id).some((l) => l.startsWith('[sweep]')));
+  } finally { fx.cleanup(); }
+});
+
+test('AC6: worker.shutdown() aborting a running job sweeps its leftovers before it resolves', async () => {
+  const fx = createGitFixture();
+  const pidf = path.join(fx.workspaceDir, '..', 'shutdown.pid');
+  const started = deferred();
+  const deps = realDeps(fx);
+  const claudeRunner = {
+    async run({ runId, signal }) {
+      const sh = spawn('sh', ['-c', 'setsid sleep 600 & echo $! > "$PF"; exit'], { stdio: 'ignore', env: { ...process.env, CLOUD_AGENT_RUN_ID: runId, PF: pidf } });
+      await new Promise((r) => sh.on('exit', r));
+      started.resolve();
+      await new Promise((r) => signal.addEventListener('abort', r, { once: true }));
+      return { outcome: 'failed', result: null, error: 'Aborted: service shutting down', meta: null };
+    },
+  };
+  const worker = createWorker({ ...deps, claudeRunner, killGraceMs: 200 });
+  try {
+    const job = deps.store.create({ prompt: 'x', branch: 'main' });
+    worker.enqueue(job.id);
+    await started.promise;
+    await worker.shutdown();
+    assert.ok(gone(Number(fs.readFileSync(pidf, 'utf8'))));
+    assert.equal(job.status, 'failed');
+  } finally { fx.cleanup(); }
+});

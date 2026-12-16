@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runProcess, killGroup } from '../src/lib/processRunner.js';
+import { spawn } from 'node:child_process';
+import { runProcess, killGroup, killGroups, markedGroups } from '../src/lib/processRunner.js';
 import { FAKE_CLAUDE } from '../test-support/gitFixture.js';
 
 const isAlive = (pid) => {
@@ -124,4 +125,29 @@ test('output beyond maxCaptureBytes is dropped and truncated=true', async () => 
 test('killGroup never throws (bad / gone pids)', () => {
   assert.doesNotThrow(() => killGroup(999999999, 'SIGTERM'));
   assert.doesNotThrow(() => killGroup(/** @type {any} */ (undefined), 'SIGTERM'));
+});
+
+// ---- orphan sweep helpers (interactive-long-running-jobs task 002 AC6) ----
+
+const stateOf = (pid) => {
+  try { return fs.readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ')[1][0]; } catch { return null; }
+};
+
+test('markedGroups finds an orphaned process carrying the marker and ignores one with another run id', async () => {
+  const mk = (id) => spawn('sh', ['-c', 'setsid sleep 600 & exit'], {
+    stdio: 'ignore', env: { ...process.env, CLOUD_AGENT_RUN_ID: id },
+  });
+  const a = mk('run-a-xyz'); const b = mk('run-b-xyz');
+  await Promise.all([a, b].map((c) => new Promise((r) => c.on('exit', r))));
+  await new Promise((r) => setTimeout(r, 200));
+  const groups = markedGroups('CLOUD_AGENT_RUN_ID=run-a-xyz');
+  try {
+    assert.equal(groups.length, 1);
+    assert.deepEqual(markedGroups('CLOUD_AGENT_RUN_ID=run-a-xy'), [], 'a prefix of the id must not match');
+    assert.equal(markedGroups('CLOUD_AGENT_RUN_ID=run-b-xyz').length, 1);
+    assert.ok(!groups.includes(process.pid));
+  } finally {
+    killGroups(groups, 'SIGKILL');
+    killGroups(markedGroups('CLOUD_AGENT_RUN_ID=run-b-xyz'), 'SIGKILL');
+  }
 });

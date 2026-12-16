@@ -7,6 +7,8 @@
 import { runProcess } from './lib/processRunner.js';
 import { withoutSecrets } from './lib/secretEnv.js';
 import { PROTOCOL, PROTOCOL_VERSION } from './protocol.js';
+import { detectAttention } from './stuckDetector.js';
+import { RUN_ID_ENV } from './lib/sweep.js';
 
 /** Env vars removed from the child env (see buildClaudeEnv). */
 export const STRIPPED_ENV_VARS = Object.freeze([
@@ -56,8 +58,9 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * @typedef {Object} ClaudeRunner
  * @property {(p: { prompt: string, cwd: string, log?: (line: string) => void,
  *                  onEvent?: (type: string, data: object) => void, signal?: AbortSignal,
- *                  sessionId?: string|null, resumeSessionId?: string|null }) => Promise<ClaudeOutcome>} run
- *           sessionId starts a new session with that id; resumeSessionId continues one (it wins). Never rejects.
+ *                  sessionId?: string|null, resumeSessionId?: string|null, runId?: string|null }) => Promise<ClaudeOutcome>} run
+ *           sessionId starts a new session with that id; resumeSessionId continues one (it wins). runId (the job id)
+ *           is exported to claude as CLOUD_AGENT_RUN_ID for the orphan sweep. Never rejects.
  */
 
 /**
@@ -66,7 +69,7 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * run({ prompt, cwd, log, signal, sessionId, resumeSessionId }):
  *  1. log("[claude] $ <claudeBin> <args joined by space>")  (prompt is NOT in args; see buildClaudeArgs.
  *     The protocol text is abbreviated to "<needs-input protocol vN>" in this line.)
- *  2. r = await run({ cmd: claudeBin, args: buildClaudeArgs(...), cwd, env: buildClaudeEnv(baseEnv, secretEnvNames),
+ *  2. r = await run({ cmd: claudeBin, args: buildClaudeArgs(...), cwd, env: buildClaudeEnv(baseEnv, secretEnvNames, runId),
  *                     stdin: prompt, timeoutMs, killGraceMs, signal, lineStdout: true,
  *                     onLine: stderr -> log(`[claude:stderr] ${l}`); stdout -> JSON.parse, onEvent(...toEvents) })
  *  3. parsed = the `result` line seen while streaming (immune to the capture cap) ?? parseClaudeJson(r.stdout)
@@ -90,18 +93,21 @@ export function createClaudeRunner(opts) {
   } = opts;
 
   return {
-    async run({ prompt, cwd, log = () => {}, onEvent = () => {}, signal, sessionId = null, resumeSessionId = null }) {
+    async run({ prompt, cwd, log = () => {}, onEvent = () => {}, signal, sessionId = null, resumeSessionId = null, runId = null }) {
       const safeLog = (line) => { try { log(line); } catch { /* never throw from logging */ } };
       /** @type {ClaudeJsonResult|null} */
       let streamResult = null;
       /** session id from the init event: all we know about a run that is killed before its result line */
       let initSessionId = null;
+      /** background tasks the run reports as open (task_id -> description), see trackBackground */
+      const openTasks = new Map();
       const onStdoutLine = (line) => {
         const trimmed = line.trim();
         if (!trimmed.startsWith('{')) return;
         let obj;
         try { obj = JSON.parse(trimmed); } catch { return; }
         if (isResult(obj)) streamResult = obj;
+        try { trackBackground(obj, openTasks); } catch { /* unknown shape: ignore */ }
         let events = [];
         try { events = toEvents(obj); } catch { /* unknown shape: ignore */ }
         for (const [type, data] of events) {
@@ -117,7 +123,7 @@ export function createClaudeRunner(opts) {
           cmd: claudeBin,
           args,
           cwd,
-          env: buildClaudeEnv(baseEnv, secretEnvNames),
+          env: buildClaudeEnv(baseEnv, secretEnvNames, runId),
           stdin: prompt,
           timeoutMs,
           killGraceMs,
@@ -136,6 +142,14 @@ export function createClaudeRunner(opts) {
           + ` cost_usd=${parsed?.total_cost_usd ?? '-'} duration_ms=${parsed?.duration_ms ?? r.durationMs}`,
         );
         const out = classifyClaudeRun(r, parsed, timeoutMs);
+        if (openTasks.size) {
+          for (const [id, desc] of openTasks) safeLog(`[claude] background task still running at the end of the run: ${id}${desc ? ` (${desc})` : ''}`);
+          // Marker wins (stays 'asked'); otherwise a "success" with an open background task was cut off.
+          if (out.outcome === 'succeeded' && detectAttention(out)?.reason !== 'asked') {
+            out.outcome = 'failed';
+            out.error = BACKGROUND_CUT_ERROR;
+          }
+        }
         if (initSessionId && !out.meta?.session_id) out.meta = { ...(out.meta ?? toMeta({})), session_id: initSessionId };
         return out;
       } catch (err) {
@@ -175,11 +189,13 @@ export function buildClaudeArgs(p) {
  * secretEnvNames) and minus STRIPPED_ENV_VARS (so the ~/.claude subscription login is used). Never mutates baseEnv.
  * @param {NodeJS.ProcessEnv} baseEnv
  * @param {Iterable<string>} [secretEnvNames=[]]  env vars holding a stored repo token (any name)
+ * @param {string|null} [runId]  job id, set as CLOUD_AGENT_RUN_ID (visible in /proc to the same OS user)
  * @returns {NodeJS.ProcessEnv}
  */
-export function buildClaudeEnv(baseEnv, secretEnvNames = []) {
+export function buildClaudeEnv(baseEnv, secretEnvNames = [], runId = null) {
   const env = withoutSecrets(baseEnv, secretEnvNames);
   for (const k of STRIPPED_ENV_VARS) delete env[k];
+  if (runId) env[RUN_ID_ENV] = String(runId); // not a secret; marks every process of the run for the orphan sweep
   return env;
 }
 
@@ -233,6 +249,7 @@ export function parseClaudeJson(stdout) {
  * @returns {ClaudeOutcome}
  */
 const MAX_ERROR_LENGTH = 2000;
+export const BACKGROUND_CUT_ERROR = 'Run ended while a background task was still running';
 const lastNonEmptyLine = (text) => {
   const lines = String(text ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   return lines.length ? lines[lines.length - 1] : null;
@@ -339,4 +356,20 @@ export function toEvents(obj) {
     }
   }
   return out;
+}
+
+/**
+ * Keep `open` (task_id -> description) in step with the background tasks the stream reports (contract item 15).
+ * Only `system/background_tasks_changed` is the source of truth: it carries the full list of background tasks (empty
+ * when all are done). `task_started` is also emitted for ordinary foreground tool calls (item 11) and workflow
+ * subtasks end through `task_updated`, so neither is used to decide whether a background task is open.
+ * @param {any} obj
+ * @param {Map<string, string>} open
+ */
+export function trackBackground(obj, open) {
+  if (obj === null || typeof obj !== 'object' || obj.type !== 'system') return;
+  if (obj.subtype === 'background_tasks_changed' && Array.isArray(obj.tasks)) {
+    open.clear();
+    for (const t of obj.tasks) if (t?.task_id) open.set(String(t.task_id), String(t.description ?? t.workflow_name ?? ''));
+  }
 }

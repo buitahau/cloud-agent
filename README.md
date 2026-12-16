@@ -682,7 +682,17 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 
 Each job carries `session_id` (the Claude session id, assigned when the job is created), `actor` (`api` for this route),
 and `resume_of` / `fresh_run_of` / `request_id` (`null` for an ordinary new run). Every new run also gets a short system-prompt addition
-(`src/protocol.js`) telling the agent to end with `NEEDS_INPUT: <question>` instead of guessing a decision.
+(`src/protocol.js`, version 2, shown as `<needs-input protocol v2>` in the job log) telling the agent to end with
+`NEEDS_INPUT: <question>` instead of guessing a decision, to commit to git often on long tasks (never push unless the task says so),
+and that a turn starting with `Message from <actor> while you were working:` is a user message to take into account. A resume run
+does not send it again (the session keeps it, also across compaction).
+
+Background tasks and leftovers: `claude -p` waits for background workflows by itself (so a `/implement-ticket` run stays `running`
+until the workflow ends). If a run still ends `success` while a background task is reported open, the job is `failed` with
+"Run ended while a background task was still running" and can be resumed. On every run end (any outcome) the service kills every
+process group carrying the run's marker `CLOUD_AGENT_RUN_ID=<job id>` (set in claude's environment and inherited by everything the
+agent starts, so a `nohup ... &` never outlives its run; the job log lists what was killed). The marker is not a secret, but it is
+visible in `/proc/<pid>/environ` to the same OS user.
 
 A finished job also has `attention`: `null`, or `{reason, question, options}` when a human is needed. `reason` is `asked`
 (the final text ends with `NEEDS_INPUT:`, optionally followed by an `OPTIONS: a | b` line; the job still `succeeded`),
@@ -809,6 +819,9 @@ Their extra knobs (ports, prompts, `E2E_ARTIFACTS` for screenshots) are listed a
 E2E knobs (env): `E2E_REPO=<id>` (default: the first repo in the database), `E2E_BRANCHES=main,dev`,
 `E2E_MARKER_CONTENT=<text>` (T5: push `MARKER.txt` with that content to the repo's `defaultBranch` first), `E2E_T7_EXPECT=<regex>`, `E2E_T8_PROMPT=<prompt that triggers a repo skill/command>`
 and `E2E_T8_EXPECT=<regex>` (T8 is skipped unless `E2E_T8_PROMPT` is set), `E2E_JOB_WAIT_SECONDS=1800`.
+
+`E2E_BACKGROUND_PROMPT=<prompt>` (task 002 E2E-1) starts a ~2-minute background workflow in the test repo that writes a marker file at the end;
+the job must stay `running` until the file exists and then end `succeeded`.
 
 `E2E_NEEDS_INPUT_PROMPT=<prompt>` is the prompt of the needs-input scenarios; it must make the agent end with a question
 and two options. Default (two lines after the first sentence):
