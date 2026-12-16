@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { validateRunAgentBody } from './lib/validate.js';
 import { abandonRequest } from './requestStore.js';
 import { clipBytes } from './lib/clip.js';
-import { STATUS } from './jobStore.js';
+import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 
 /** The 409 / job error text while a project has an unanswered request. */
 export const waitsForAnswer = (requestId) => `project waits for an answer to #${requestId}`;
@@ -208,6 +208,46 @@ function queueAnswerJob(deps, { request, actor, ip, action, details, job: input,
     throw err; // the app's error handler answers 500
   }
   logger.info(`[audit] ${actor}${ip ? ` (${ip})` : ''} ${action} ${request.repo_id} ${JSON.stringify(details)}`);
+  return { ok: true, job };
+}
+
+/**
+ * Cancel one job (task 005). A queued job is `cancelled` at once; a pulling or running one is killed and ends
+ * `cancelled` shortly after (the answer still shows its current status). Idempotent while the kill is in progress.
+ * Audited `job.cancel` with `{ job, from }`.
+ *
+ * @param {Object} deps
+ * @param {import('./jobStore.js').JobStore} deps.store
+ * @param {Pick<import('./worker.js').Worker, 'cancel'>} deps.worker
+ * @param {import('./requestStore.js').RequestStore} [deps.requests]   omitted = no audit row
+ * @param {{ info: Function, error: Function }} [deps.logger=console]
+ * @param {Object} input
+ * @param {string} input.id
+ * @param {string} [input.repoId]   when given, a job of another repo is "not found"
+ * @param {string} input.actor      "api" or the admin user
+ * @param {string|null} [input.ip]
+ * @returns {{ ok: true, job: import('./jobStore.js').Job } | { ok: false, status: number, body: { error: string } }}
+ */
+export function cancelJob(deps, { id, repoId, actor, ip = null }) {
+  const { store, worker, requests } = deps;
+  const logger = deps.logger ?? console;
+  const job = store.get(id);
+  if (!job || (repoId !== undefined && job.repo_id !== repoId)) return refuse(404, 'job not found');
+  const finished = () => refuse(409, 'job already finished');
+  if (TERMINAL_STATUSES.has(job.status)) return finished();
+  const from = job.status;
+  const outcome = worker.cancel(id, actor);
+  if (!outcome) return finished();
+  // A repeat while the kill is in progress answers 202 but leaves no second audit row: this call started nothing.
+  if (requests && outcome !== 'pending') {
+    // The cancel is done: a failed audit write is logged, not reported as a failed cancel.
+    try {
+      requests.insertAudit({ actor, ip, action: 'job.cancel', repoId: job.repo_id, details: { job: id, from } });
+      logger.info(`[audit] ${actor}${ip ? ` (${ip})` : ''} job.cancel ${job.repo_id} ${JSON.stringify({ job: id, from })}`);
+    } catch (err) {
+      logger.error(`[jobs] could not audit job.cancel for ${id}:`, err);
+    }
+  }
   return { ok: true, job };
 }
 

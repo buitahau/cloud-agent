@@ -92,6 +92,11 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
   return {
     /** Pass as the job store's onTransition. Never throws. */
     onTransition(job, _from, to) {
+      if (to === 'cancelled') {
+        // Project chat only. No cancelled_by = an internal interrupt, which is not a user cancel: no line.
+        if (job.cancelled_by && repos?.get(job.repo_id)) post(`project:${job.repo_id}`, { text: `job ${job.id} cancelled by ${job.cancelled_by}`, meta: { job_id: job.id } });
+        return;
+      }
       if (to !== 'succeeded' && to !== 'failed' && to !== 'timeout') return;
       let msgs;
       try {

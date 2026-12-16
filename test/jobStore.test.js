@@ -1,7 +1,7 @@
 // Covers: job record shape (spec §5) and status transitions (spec §6). Supports T2, T3, T9, T10.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createJobStore, TRANSITIONS, IllegalTransitionError, JobNotFoundError } from '../src/jobStore.js';
+import { createJobStore, STATUS, TERMINAL_STATUSES, TRANSITIONS, IllegalTransitionError, JobNotFoundError } from '../src/jobStore.js';
 
 function clock() {
   let t = Date.parse('2026-11-25T10:00:00.000Z');
@@ -26,7 +26,7 @@ test('toPublic returns exactly the spec keys (+ logs_tail, claude) in order', ()
   const store = createJobStore();
   const pub = store.toPublic(store.create({ prompt: 'p', branch: 'main' }));
   assert.deepEqual(Object.keys(pub),
-    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'request_id', 'actor', 'attention']);
+    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'request_id', 'actor', 'cancelled_by', 'attention']);
   assert.equal(pub.logs_tail, '');
   assert.equal(pub.claude, null);
   assert.doesNotThrow(() => JSON.stringify(pub));
@@ -374,4 +374,46 @@ test('a throwing or rejecting onTransition listener is logged and does not break
   await new Promise((r) => setImmediate(r));
   assert.equal(logged.length, 2);
   assert.match(logged[0][0], /onTransition listener failed/);
+});
+
+// ---- cancelled (interactive-long-running-jobs task 005 AC1) ----------------------------------------------------
+
+test('cancelled is terminal and reachable from queued, pulling and running only', () => {
+  assert.equal(STATUS.CANCELLED, 'cancelled');
+  assert.ok(TERMINAL_STATUSES.has('cancelled'));
+  assert.deepEqual(TRANSITIONS.cancelled, []);
+  for (const path of [[], ['pulling'], ['pulling', 'running']]) {
+    const store = createJobStore();
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    for (const s of path) store.transition(job.id, s);
+    store.transition(job.id, 'cancelled', { error: 'Cancelled by ops', cancelled_by: 'ops' });
+    assert.deepEqual([job.status, job.error, job.cancelled_by], ['cancelled', 'Cancelled by ops', 'ops']);
+    assert.ok(job.finished_at);
+    assert.throws(() => store.transition(job.id, 'failed'), /illegal transition/);
+  }
+  const store = createJobStore();
+  const done = store.create({ prompt: 'p', branch: 'main' });
+  for (const s of ['pulling', 'running', 'succeeded']) store.transition(done.id, s);
+  assert.throws(() => store.transition(done.id, 'cancelled'), /illegal transition/);
+});
+
+test('cancelled_by is null by default, public, in the summary and survives snapshot + hydrate as a finished job', () => {
+  const src = createJobStore();
+  const plain = src.create({ prompt: 'p', branch: 'main' });
+  assert.equal(plain.cancelled_by, null);
+  const job = src.create({ prompt: 'q', branch: 'main', repoId: 'web' });
+  src.transition(job.id, 'pulling');
+  src.appendLog(job.id, 'line');
+  src.transition(job.id, 'cancelled', { error: 'Cancelled by ops', cancelled_by: 'ops' });
+  assert.equal(src.toPublic(job).cancelled_by, 'ops');
+  assert.equal(src.toSummary(job).cancelled_by, 'ops');
+
+  const store = createJobStore();
+  const r = store.hydrate(JSON.parse(JSON.stringify([src.snapshot(job)])));
+  assert.deepEqual(r, { loaded: 1, interrupted: 0 });
+  const back = store.get(job.id);
+  assert.deepEqual([back.status, back.cancelled_by, back.error], ['cancelled', 'ops', 'Cancelled by ops']);
+  assert.deepEqual(store.readEvents(job.id).events.map((e) => [e.type, e.data.status]), [['result', 'cancelled']]);
+  assert.ok(store.readLog(job.id).includes('line'));
+  assert.equal(store.query({ statuses: ['cancelled'] }).jobs.length, 1);
 });

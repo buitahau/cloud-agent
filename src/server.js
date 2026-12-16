@@ -6,7 +6,7 @@
 import express from 'express';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { validateJobListQuery } from './lib/validate.js';
-import { submitJob } from './jobs.js';
+import { submitJob, cancelJob } from './jobs.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 
 /**
@@ -54,6 +54,7 @@ export function formatSse(evt) {
  *    - GET  /<repo>/run-agent?status=&limit=&before=   -> 200 { jobs: JobSummary[], next: string|null }
  *    - GET  /<repo>/run-agent/:id      -> 200 store.toPublic(job); 404 { error: 'job not found' } if unknown OR the
  *                                         job belongs to another repo
+ *    - POST /<repo>/run-agent/:id/cancel -> 202 { id, status }; 409 { error: 'job already finished' }; 404 unknown job / other repo
  *    - GET  /<repo>/run-agent/:id/events   Server-Sent Events (see createSseHandler)
  *  - 404 fallthrough -> 404 { error: 'not found' }
  *  - error handler: invalid JSON -> 400, too large -> 413, otherwise 500 { error: 'internal error' }
@@ -130,6 +131,15 @@ export function createApp(deps) {
       return;
     }
     res.status(200).json(store.toPublic(job));
+  });
+
+  repoRouter.post('/:id/cancel', (req, res) => {
+    const out = cancelJob({ store, worker, requests: deps.requests, logger }, { id: req.params.id, repoId: req.params.repo, actor: 'api', ip: req.ip ?? null });
+    if (!out.ok) {
+      res.status(out.status).json(out.body);
+      return;
+    }
+    res.status(202).json({ id: out.job.id, status: out.job.status });
   });
 
   repoRouter.get('/:id/events', sse);

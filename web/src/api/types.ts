@@ -1,9 +1,9 @@
 // Hand-written mirrors of the admin API shapes. Source of truth: JSDoc in src/jobStore.js, src/repoRegistry.js and
 // src/repoStore.js (audit), and the handlers in src/admin.js. Keep in sync when those change.
 
-export const JOB_STATUSES = ['queued', 'pulling', 'running', 'succeeded', 'failed', 'timeout'] as const;
+export const JOB_STATUSES = ['queued', 'pulling', 'running', 'succeeded', 'failed', 'timeout', 'cancelled'] as const;
 export type JobStatus = (typeof JOB_STATUSES)[number];
-export const TERMINAL: readonly JobStatus[] = ['succeeded', 'failed', 'timeout'];
+export const TERMINAL: readonly JobStatus[] = ['succeeded', 'failed', 'timeout', 'cancelled'];
 export type StatusCounts = Record<JobStatus, number>;
 
 export type RepoHealth = 'ok' | 'syncing' | 'sync_error' | 'never_synced';
@@ -103,6 +103,7 @@ export interface JobSummary {
   num_turns: number | null;
   resume_of: string | null;
   request_id: number | null;
+  cancelled_by: string | null;
   /** This job opened an input request that is still open. */
   needs_input: boolean;
 }
@@ -196,6 +197,7 @@ export interface JobDetail {
   resume_of: string | null;
   fresh_run_of: number | null;
   request_id: number | null;
+  cancelled_by: string | null;
   /** The request this job opened, whatever its state. */
   input_request: InputRequest | null;
   resumed_by: string | null;

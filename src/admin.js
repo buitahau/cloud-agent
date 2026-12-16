@@ -32,7 +32,7 @@ import { ChatError } from './chat/core.js';
 import { parseConversation } from './chat/conversations.js';
 import { MAX_LIST_LIMIT as CHAT_MAX_LIMIT } from './chatStore.js';
 import { readStatusFile } from './lib/statusFile.js';
-import { submitJob, answerRequest, freshRunFromRequest, freshRunPromptPrefix } from './jobs.js';
+import { submitJob, cancelJob, answerRequest, freshRunFromRequest, freshRunPromptPrefix } from './jobs.js';
 
 /** Prompt size limit of POST /admin/api/repos/:id/run. */
 const MAX_ADMIN_PROMPT_BYTES = 8 * 1024;
@@ -250,6 +250,15 @@ export function createAdminRouter(deps) {
         }
         res.status(204).end();
       } catch (err) { fail(err, res, next); }
+    });
+
+    api.post('/jobs/:id/cancel', (req, res) => {
+      const out = cancelJob({ store, worker, requests, logger }, { id: req.params.id, ...ctx(req) });
+      if (!out.ok) {
+        res.status(out.status).json(out.body);
+        return;
+      }
+      res.status(202).json({ id: out.job.id, status: out.job.status });
     });
 
     api.post('/repos/:id/run', (req, res) => {

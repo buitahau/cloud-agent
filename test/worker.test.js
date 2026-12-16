@@ -1513,3 +1513,214 @@ test('AC6: worker.shutdown() aborting a running job sweeps its leftovers before 
     assert.equal(job.status, 'failed');
   } finally { fx.cleanup(); }
 });
+
+// ---- cancel (interactive-long-running-jobs task 005 AC1-AC3) ----
+
+const waitFor = async (cond, ms = 10_000) => {
+  const end = Date.now() + ms;
+  while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 20));
+  assert.ok(cond(), 'condition not met in time');
+};
+
+test('cancel: a queued job leaves the FIFO and is cancelled at once; it never starts (AC2)', async () => {
+  const store = createJobStore();
+  const first = deferred();
+  const started = [];
+  const worker = createWorker({
+    store, gitSync: { sync: () => Promise.resolve({ commit: 'abc' }) }, workspaceDir: '/ws', logger: silent,
+    claudeRunner: { run: ({ prompt }) => { started.push(prompt); return prompt === 'a' ? first.promise : Promise.resolve(okOutcome()); } },
+  });
+  const a = store.create({ prompt: 'a', branch: 'main' });
+  const b = store.create({ prompt: 'b', branch: 'main' });
+  worker.enqueue(a.id);
+  worker.enqueue(b.id);
+  await tick(); await tick();
+  assert.equal(worker.queueLength(), 1);
+  assert.equal(worker.cancel(b.id, 'ops'), 'cancelled');
+  assert.deepEqual([b.status, b.error, b.cancelled_by], ['cancelled', 'Cancelled by ops', 'ops']);
+  assert.equal(worker.queueLength(), 0);
+  assert.equal(worker.cancel(b.id, 'ops'), false); // finished now
+  first.resolve(okOutcome());
+  await worker.onIdle();
+  assert.deepEqual(started, ['a']);
+  assert.equal(a.status, 'succeeded');
+});
+
+test('cancel: unknown and finished jobs are not cancellable (AC2)', async () => {
+  const store = createJobStore();
+  const worker = createWorker({
+    store, gitSync: { sync: async () => ({ commit: 'abc' }) }, workspaceDir: '/ws', logger: silent,
+    claudeRunner: { run: async () => okOutcome() },
+  });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  worker.enqueue(job.id);
+  await worker.onIdle();
+  assert.equal(worker.cancel(job.id, 'ops'), false);
+  assert.equal(worker.cancel('job_missing', 'ops'), false);
+  assert.equal(job.status, 'succeeded');
+});
+
+test('cancel: a running job (fake sleep=30) is killed, ends cancelled (not failed), and the next job of the project starts (AC2, AC3)', async () => {
+  const fx = createGitFixture();
+  const pidfile = path.join(fx.workspaceDir, '..', `cancel-${crypto.randomUUID()}.pid`);
+  process.env.FAKE_CLAUDE_PIDFILE = pidfile;
+  try {
+    const deps = realDeps(fx, { timeoutMs: 60_000 });
+    const requests = undefined;
+    const worker = createWorker({ ...deps, requests, killGraceMs: 200 });
+    const running = deps.store.create({ prompt: '[[fake:sleep=30]]', branch: 'main' });
+    const next = deps.store.create({ prompt: 'next', branch: 'main' });
+    worker.enqueue(running.id);
+    worker.enqueue(next.id);
+    await waitFor(() => running.status === 'running' && fs.existsSync(pidfile));
+    const [, sleeperPid] = fs.readFileSync(pidfile, 'utf8').trim().split(' ').map(Number);
+    assert.ok(!gone(sleeperPid));
+
+    const t0 = Date.now();
+    assert.equal(worker.cancel(running.id, 'ops'), 'cancelled');
+    assert.equal(worker.cancel(running.id, 'someone-else'), 'pending'); // idempotent while the kill is in progress
+    await waitFor(() => running.status !== 'running');
+    assert.ok(Date.now() - t0 < 5000);
+    assert.deepEqual([running.status, running.error, running.cancelled_by], ['cancelled', 'Cancelled by ops', 'ops']);
+    assert.ok(gone(sleeperPid), 'the sleeper survived the cancel');
+    await worker.onIdle();
+    assert.equal(next.status, 'succeeded'); // the repo lock was released
+  } finally {
+    delete process.env.FAKE_CLAUDE_PIDFILE;
+    fx.cleanup();
+  }
+});
+
+test('cancel: a cancel landing after claude exited keeps the run result and cost (review)', async () => {
+  const store = createJobStore();
+  let cancelNow;
+  const gitSync = { sync: async () => ({ commit: 'abc' }), inPlace: true, checkFolder: () => '/ws', dirtyCount: async () => { cancelNow(); return 0; } };
+  const meta = { session_id: 's', total_cost_usd: 0.42, num_turns: 3 };
+  const worker = createWorker({ store, gitSync, workspaceDir: '/ws', logger: silent,
+    claudeRunner: { run: async () => ({ outcome: 'succeeded', result: 'done', error: null, meta }) } });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  cancelNow = () => worker.cancel(job.id, 'ops');
+  worker.enqueue(job.id);
+  await worker.onIdle();
+  assert.deepEqual([job.status, job.cancelled_by, job.result, job.claude?.total_cost_usd], ['cancelled', 'ops', 'done', 0.42]);
+});
+
+test('cancel: while pulling, the git step is aborted and the job ends cancelled (AC2)', async () => {
+  const store = createJobStore();
+  let claudeStarted = false;
+  const gitSync = { sync: (_branch, _log, signal) => new Promise((_res, rej) => signal.addEventListener('abort', () => rej(new GitSyncError('fetch', 'aborted')))) };
+  const worker = createWorker({ store, gitSync, workspaceDir: '/ws', logger: silent, claudeRunner: { run: async () => { claudeStarted = true; return okOutcome(); } } });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  worker.enqueue(job.id);
+  await waitFor(() => job.status === 'pulling');
+  worker.cancel(job.id, 'api');
+  await worker.onIdle();
+  assert.deepEqual([job.status, job.error, job.cancelled_by, claudeStarted], ['cancelled', 'Cancelled by api', 'api', false]);
+});
+
+test('cancel: a cancel that lands right after the git step still stops before claude starts (AC2)', async () => {
+  const store = createJobStore();
+  let claudeStarted = false;
+  let cancelNow;
+  const gitSync = { sync: async () => { cancelNow(); return { commit: 'abc' }; } };
+  const worker = createWorker({ store, gitSync, workspaceDir: '/ws', logger: silent, claudeRunner: { run: async () => { claudeStarted = true; return okOutcome(); } } });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  cancelNow = () => worker.cancel(job.id, 'ops');
+  worker.enqueue(job.id);
+  await worker.onIdle();
+  assert.deepEqual([job.status, job.commit, claudeStarted], ['cancelled', 'abc', false]);
+});
+
+test('cancel: with background=open-orphan the re-parented sleeper is gone before the next same-project job starts (AC2)', async () => {
+  const fx = createGitFixture();
+  const pidfile = path.join(fx.workspaceDir, '..', `cancel-orphan-${crypto.randomUUID()}.pid`);
+  process.env.FAKE_CLAUDE_PIDFILE = pidfile;
+  const deps = realDeps(fx, { timeoutMs: 60_000 });
+  let goneAtNextRun = null;
+  const realRun = deps.claudeRunner.run.bind(deps.claudeRunner);
+  let calls = 0;
+  const claudeRunner = {
+    ...deps.claudeRunner,
+    run: async (args) => {
+      if (++calls === 2) { try { goneAtNextRun = gone(Number(fs.readFileSync(pidfile, 'utf8'))); } catch { goneAtNextRun = null; } }
+      return realRun(args);
+    },
+  };
+  const worker = createWorker({ ...deps, claudeRunner, killGraceMs: 200 });
+  try {
+    // hang after the orphan is started, so the run is still going when the cancel arrives
+    const first = deps.store.create({ prompt: '[[fake:background=orphan-hang]]', branch: 'main' });
+    const next = deps.store.create({ prompt: 'next', branch: 'main' });
+    worker.enqueue(first.id);
+    worker.enqueue(next.id);
+    await waitFor(() => first.status === 'running' && fs.existsSync(pidfile) && fs.readFileSync(pidfile, 'utf8').trim() !== '');
+    await new Promise((r) => setTimeout(r, 300));
+    worker.cancel(first.id, 'ops');
+    await worker.onIdle();
+    const pid = Number(fs.readFileSync(pidfile, 'utf8'));
+    assert.equal(first.status, 'cancelled');
+    assert.equal(goneAtNextRun, true, 'sleeper was alive when the next job started');
+    assert.ok(gone(pid));
+    assert.equal(next.status, 'succeeded');
+  } finally {
+    delete process.env.FAKE_CLAUDE_PIDFILE;
+    try { process.kill(-Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL'); } catch { /* gone */ }
+    fx.cleanup();
+  }
+});
+
+test('cancel: a cancelled run creates no input request, even when claude reported a session; an open request stays (AC3)', async () => {
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const requests = createRequestStore({ db });
+    const store = createJobStore();
+    const other = store.create({ prompt: 'old', branch: 'main', repoId: 'other' });
+    const openId = requests.insert({ repoId: 'other', jobId: other.id, sessionId: other.session_id, cwd: '/x', prompt: 'old', reason: 'failed' });
+    const run = deferred();
+    const worker = createWorker({
+      store, requests, gitSync: { sync: async () => ({ commit: 'abc' }) }, workspaceDir: '/ws', logger: silent,
+      repos: new Map([['web', { gitSync: { sync: async () => ({ commit: 'abc' }) }, workspaceDir: '/ws' }]]),
+      claudeRunner: { run: () => run.promise },
+    });
+    const job = store.create({ prompt: 'p', branch: 'main', repoId: 'web' });
+    worker.enqueue(job.id);
+    await waitFor(() => job.status === 'running');
+    worker.cancel(job.id, 'ops');
+    // the run ends with a timeout-like outcome that would normally open a request
+    run.resolve({ outcome: 'timeout', result: null, error: 'Timed out', meta: { session_id: job.session_id, total_cost_usd: 0, num_turns: 1, duration_ms: 1, subtype: null, is_error: null } });
+    await worker.onIdle();
+    assert.equal(job.status, 'cancelled');
+    assert.equal(job.request_id, null);
+    assert.equal(job.attention, null);
+    assert.equal(requests.getByJob(job.id), null);
+    assert.equal(requests.get(openId).state, 'open');
+  } finally { closeDb(db); }
+});
+
+test('cancel: during shutdown a cancelled job is still cancelled, not failed (AC2)', async () => {
+  const store = createJobStore();
+  const worker = createWorker({
+    store, gitSync: { sync: async () => ({ commit: 'abc' }) }, workspaceDir: '/ws', logger: silent,
+    claudeRunner: { run: ({ signal }) => new Promise((res) => signal.addEventListener('abort', () => res({ outcome: 'failed', result: null, error: 'Aborted: service shutting down', meta: null }))) },
+  });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  worker.enqueue(job.id);
+  await waitFor(() => job.status === 'running');
+  worker.cancel(job.id, 'ops');
+  await worker.shutdown();
+  assert.deepEqual([job.status, job.error], ['cancelled', 'Cancelled by ops']);
+});
+
+test('a shutdown abort without a cancel still fails the job (no regression)', async () => {
+  const store = createJobStore();
+  const worker = createWorker({
+    store, gitSync: { sync: async () => ({ commit: 'abc' }) }, workspaceDir: '/ws', logger: silent,
+    claudeRunner: { run: ({ signal }) => new Promise((res) => signal.addEventListener('abort', () => res({ outcome: 'failed', result: null, error: 'Aborted: service shutting down', meta: null }))) },
+  });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  worker.enqueue(job.id);
+  await waitFor(() => job.status === 'running');
+  await worker.shutdown();
+  assert.deepEqual([job.status, job.cancelled_by], ['failed', null]);
+});

@@ -92,7 +92,7 @@ curl -s -X POST localhost:8080/$REPO/run-agent \
 curl -s -H "x-api-key: $API_KEY" localhost:8080/$REPO/run-agent/<id>
 ```
 
-Repeat the second call until `status` is `succeeded`, `failed` or `timeout`. The answer is in `result`, and `error`
+Repeat the second call until `status` is `succeeded`, `failed`, `timeout` or `cancelled`. The answer is in `result`, and `error`
 says why a job failed. More options (branch, live progress) are under [API](#api).
 
 ### 7. Day to day
@@ -521,7 +521,7 @@ write-only: the dashboard shows only `…<last 4>`.
 bookmarked and shared. Admins can read every job's prompt, result and log. Basic auth sends the password with every
 request, so put TLS (a reverse proxy) in front of anything that isn't localhost. The dashboard's JSON API is
 under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit=&before=`, `jobs/<id>`,
-`jobs/<id>/events`, `audit?repo=&limit=&before=`). Job rows there add `needs_input`; `jobs/<id>` adds `input_request`
+`jobs/<id>/events`, `audit?repo=&limit=&before=`; `POST jobs/<id>/cancel` cancels a job like the API route above, answers `202 {id, status}` / 409 / 404, and needs `X-Admin-Request: 1`). Job rows there add `needs_input`; `jobs/<id>` adds `input_request`
 (the request that job opened, else `null`) and `resumed_by`.
 
 `GET /admin/api/digest[?project=<id>]` (404 for an unknown project) returns `{view, global, projects}`. `global` has
@@ -583,7 +583,7 @@ through the proxy alone (compose binds 127.0.0.1).
   request (409 otherwise); the old folder is left as it is. Switching between default, custom and in-place is refused:
   delete the repo and add it again.
 - Every change writes an audit row (`repo.create|repo.update|repo.enable|repo.disable|repo.delete|token.set`; also `job.create` for every submitted
-  job, without the prompt, `job.resume` for every answer, without its text, and `request.abandon`) and an
+  job, without the prompt, `job.cancel` for every cancel (with `{job, from}`; the project chat gets "job <id> cancelled by <actor>"), `job.resume` for every answer, without its text, and `request.abandon`) and an
   `[audit]` log line; tokens show only as `set …a1b2`.
 
 curl examples (keep the token out of argv and history):
@@ -679,6 +679,7 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 | `GET` | `/<repo>/run-agent?status=&limit=&before=` | `{jobs:[summary…], next}`, newest first; `next` is the `before` cursor of the next page |
 | `GET` | `/<repo>/run-agent/{id}` | the job (404 if it belongs to another repo) |
 | `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE) |
+| `POST` | `/<repo>/run-agent/{id}/cancel` | cancel the job → `202 {id, status}`; `409 {"error":"job already finished"}` if it is finished; 404 for an unknown job or one of another repo. A queued job is `cancelled` at once; a pulling or running job has its process group killed and ends `cancelled` within seconds (until then `status` is still `pulling`/`running`, and a second cancel answers 202 again). Its `error` is `Cancelled by api`, `cancelled_by` is `api`. A cancelled run opens no input request |
 
 Each job carries `session_id` (the Claude session id, assigned when the job is created), `actor` (`api` for this route),
 and `resume_of` / `fresh_run_of` / `request_id` (`null` for an ordinary new run). Every new run also gets a short system-prompt addition
@@ -751,7 +752,7 @@ curl -s -X POST localhost:8080/$REPO/run-agent \
   -H "x-api-key: $API_KEY" -H 'content-type: application/json' \
   -d '{"prompt":"say hello","branch":"main"}'
 
-# poll: status is queued | pulling | running | succeeded | failed | timeout
+# poll: status is queued | pulling | running | succeeded | failed | timeout | cancelled
 curl -s -H "x-api-key: $API_KEY" localhost:8080/$REPO/run-agent/$ID | jq '{status,repo_id,commit,result,error}'
 
 # full log tail of a job

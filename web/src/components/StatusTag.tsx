@@ -47,6 +47,7 @@ const STATUS_ICON: Record<JobStatus, React.ReactNode> = {
   succeeded: <CheckCircleFilled />,
   failed: <CloseCircleFilled />,
   timeout: <FieldTimeOutlined />,
+  cancelled: <StopOutlined />,
 };
 
 const STATUS_HINT: Record<JobStatus, string> = {
@@ -56,6 +57,7 @@ const STATUS_HINT: Record<JobStatus, string> = {
   succeeded: 'Finished successfully',
   failed: 'Finished with an error',
   timeout: 'Stopped after hitting the time limit',
+  cancelled: 'Cancelled by a user',
 };
 
 const HEALTH_ICON: Record<RepoHealth, React.ReactNode> = {
