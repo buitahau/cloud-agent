@@ -283,6 +283,33 @@ All three apply to the claude step only (git sync has its own `GIT_TIMEOUT_SECON
 Both timeouts end the job `timeout`, which opens an advisory request, so the run can be resumed. Startup prints the
 values in its `Config:` line.
 
+### Project event stream (SSE)
+
+`GET /<repo>/events` (`x-api-key`) and `GET /admin/api/repos/<id>/stream` (admin Basic auth) stream small events of one
+project so clients need not poll. There is **no replay**: on every (re)connect, refetch the state you show. A disabled
+project still streams; an unknown one gives `404`, a missing or wrong key `401`.
+
+On connect the stream sends `retry: 3000` and `hello {at}`, then a `: ping` comment every 15 s. Every frame's data is
+under 2 kB (the `question` is clipped to 1 kB).
+
+| Event | Data |
+|---|---|
+| `job.status` | `{job_id, status, from}` on every transition; a run that hands off to a chain run adds `continued_by` |
+| `job.finished` | `{job_id, status, error_preview}`; not sent for a run that hands off to a chain run (the chain's last run sends it) |
+| `request.opened` | `{request_id, code, job_id, reason, detail, question, options}` |
+| `request.closed` | `{request_id, state}` (`answered`, `abandoned`, `superseded`) |
+| `message.delivered` | `{job_id, next_job_id}` |
+| `chat.message` | `{conversation_id, id}`; admin stream only, project chats only |
+
+`SSE_MAX_STREAMS` (default `20`) caps the open SSE streams (job and project streams together) per client: the admin
+user, or the API key. All `x-api-key` clients share one key, so for the public API the cap is service-wide. The next
+stream gets `429 {"error":"too many open streams"}`; closing one frees a place. Slow readers (over 1 MB buffered) are
+dropped; the client reconnects.
+
+```bash
+curl -N -H "x-api-key: $API_KEY" localhost:8080/$REPO/events
+```
+
 ### Concurrency and job history
 
 - `MAX_CONCURRENT_JOBS` (default `1`) caps jobs running at once across all repos. A repo never runs two jobs at
@@ -472,10 +499,13 @@ The port is bound to `127.0.0.1:8080` only, so put a reverse proxy with TLS in f
 ```
 agent.example.com {
     reverse_proxy 127.0.0.1:8080 {
-        flush_interval -1      # stream SSE (/<repo>/run-agent/<id>/events) without buffering
+        flush_interval -1      # stream SSE (/<repo>/run-agent/<id>/events, /<repo>/events, /admin/api/repos/<id>/stream) without buffering
     }
 }
 ```
+
+With nginx use `proxy_buffering off;` (and a long `proxy_read_timeout`) for `/admin/api/*/stream`, `/*/events` and
+`/*/run-agent/*/events`; the service already sends `X-Accel-Buffering: no`.
 
 The API (`x-api-key`) and the dashboard (`https://agent.example.com/admin/`, Basic auth) are then reachable over
 HTTPS.
@@ -712,6 +742,7 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 | `GET` | `/<repo>/run-agent?status=&limit=&before=` | `{jobs:[summary…], next}`, newest first; `next` is the `before` cursor of the next page |
 | `GET` | `/<repo>/run-agent/{id}` | the job (404 if it belongs to another repo) |
 | `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE) |
+| `GET` | `/<repo>/events` | project event stream (SSE), see "Project event stream" below |
 | `POST` | `/<repo>/run-agent/{id}/cancel` | cancel the job → `202 {id, status}`; `409 {"error":"job already finished"}` if it is finished; 404 for an unknown job or one of another repo. A queued job is `cancelled` at once; a pulling or running job has its process group killed and ends `cancelled` within seconds (until then `status` is still `pulling`/`running`, and a second cancel answers 202 again). Its `error` is `Cancelled by api`, `cancelled_by` is `api`. A cancelled run opens no input request |
 
 Each job carries `session_id` (the Claude session id, assigned when the job is created), `actor` (`api` for this route),

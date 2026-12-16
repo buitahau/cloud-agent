@@ -5,6 +5,7 @@
 
 import { tx } from './db.js';
 import { clipBytes } from './lib/clip.js';
+import { requestOpenedData } from './projectEvents.js';
 
 const MAX_PROMPT_BYTES = 4096;
 const BLOCKING_REASONS = Object.freeze(['asked', 'max_turns']);
@@ -51,8 +52,10 @@ function toRequest(row) {
  * @param {(entry: { actor: string, action: string, repoId?: string|null, ip?: string|null, details?: object }) => void} [opts.insertAudit]
  *        repoStore.insertAudit (same database); needed by abandonRequest()
  * @param {() => string} [opts.now]
+ * @param {((repoId: string, type: 'request.opened'|'request.closed', data: object) => void)|null} [opts.onEvent]
+ *        project event hook (task 014); called after each change, errors are swallowed
  */
-export function createRequestStore({ db, insertAudit, now = () => new Date().toISOString() }) {
+export function createRequestStore({ db, insertAudit, now = () => new Date().toISOString(), onEvent = null }) {
   const q = {
     supersede: db.prepare("UPDATE input_requests SET state='superseded', updated_at=? WHERE repo_id=? AND state='open'"),
     insert: db.prepare(
@@ -77,6 +80,18 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
       "UPDATE input_requests SET answered_by=?, answer_job_id=?, updated_at=? WHERE id=? AND state='answered' AND answer_job_id=?",
     ),
   };
+  /** Events raised inside tx() wait here until it commits (a rolled-back write must not be announced). */
+  let pending = null;
+  const emit = (repoId, type, data) => {
+    if (!onEvent) return;
+    if (pending) { pending.push([repoId, type, data]); return; }
+    try { onEvent(repoId, type, data); } catch { /* an event hook never breaks a store write */ }
+  };
+  const closed = (id, state) => {
+    if (!onEvent) return;
+    const row = q.get.get(id);
+    if (row) emit(row.repo_id, 'request.closed', { request_id: id, state });
+  };
   const list = ({ state = null, repoId = null } = {}) => q.list.all(state, state, repoId, repoId).map(toRequest);
   const openAny = (repoId) => {
     const row = q.openAny.get(repoId);
@@ -93,11 +108,17 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
      */
     insert({ repoId, jobId, sessionId, cwd, prompt, reason, question = null, options = [], detail = null }) {
       const t = now();
+      const previous = onEvent ? q.openAny.get(repoId) : null;
       q.supersede.run(t, repoId);
       const res = q.insert.run(
         repoId, jobId, sessionId, cwd, clipBytes(prompt, MAX_PROMPT_BYTES), reason, question ?? '', JSON.stringify(options), detail, t, t,
       );
-      return Number(res.lastInsertRowid);
+      const id = Number(res.lastInsertRowid);
+      if (onEvent) {
+        if (previous) emit(repoId, 'request.closed', { request_id: Number(previous.id), state: 'superseded' });
+        emit(repoId, 'request.opened', requestOpenedData(toRequest(q.get.get(id))));
+      }
+      return id;
     },
     /** @param {number} id @returns {InputRequest|null} */
     get(id) {
@@ -133,11 +154,15 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
     },
     /** @returns {boolean} false if the request was not open (nothing changed) */
     abandon(id, actor) {
-      return Number(q.abandon.run(actor, now(), id).changes) === 1;
+      const ok = Number(q.abandon.run(actor, now(), id).changes) === 1;
+      if (ok) closed(id, 'abandoned');
+      return ok;
     },
     /** @returns {boolean} false if the request was not open (nothing changed) */
     markAnswered(id, { actor, answerJobId = null }) {
-      return Number(q.answer.run(actor, answerJobId, now(), id).changes) === 1;
+      const ok = Number(q.answer.run(actor, answerJobId, now(), id).changes) === 1;
+      if (ok) closed(id, 'answered');
+      return ok;
     },
     /**
      * Point an answered request at a new answer job (a fresh run after the previous one never started claude).
@@ -153,7 +178,18 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
      * @returns {T}
      */
     tx(fn) {
-      return tx(db, fn);
+      if (pending) return tx(db, fn); // nested: tx() throws; keep the outer buffer
+      pending = [];
+      let out;
+      let events;
+      try {
+        out = tx(db, fn);
+        events = pending;
+      } finally {
+        pending = null;
+      }
+      for (const [repoId, type, data] of events) emit(repoId, type, data); // committed: announce
+      return out;
     },
   };
 }

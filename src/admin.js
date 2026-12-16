@@ -96,8 +96,9 @@ export function createAdminRouter(deps) {
     };
   };
 
-  return (makeSse) => {
-    const sse = makeSse((req) => store.get(req.params.id));
+  return (makeSse, makeProjectStream) => {
+    const adminIdentity = () => `admin:${config.adminUser}`;
+    const sse = makeSse((req) => store.get(req.params.id), adminIdentity);
     const router = express.Router();
     router.use(securityHeaders);
     router.use(basicAuth(config.adminUser, config.adminPassword));
@@ -204,6 +205,12 @@ export function createAdminRouter(deps) {
       res.removeHeader('Cache-Control'); // SSE sets its own
       next();
     }, sse);
+
+    // Project event stream (task 014): same events as GET /<repo>/events plus chat.message.
+    if (makeProjectStream) api.get('/repos/:repo/stream', (req, res, next) => {
+      res.removeHeader('Cache-Control'); // SSE sets its own
+      next();
+    }, makeProjectStream({ admin: true, identity: adminIdentity }));
 
     // ---- repo writes (CSRF-checked above) ----
     /** @param {import('express').Request} req @returns {import('./repoRegistry.js').MutationContext} */

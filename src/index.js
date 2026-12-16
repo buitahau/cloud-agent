@@ -28,6 +28,7 @@ import { createProjectAgentHandler } from './chat/projectAgent.js';
 import { createOrchestrator } from './orchestrator.js';
 import { buildDigest } from './digest.js';
 import { readStatusFile } from './lib/statusFile.js';
+import { createProjectEvents, publishJobTransition, chatAppendPublisher } from './projectEvents.js';
 import { createApp, startServer } from './server.js';
 
 /**
@@ -181,6 +182,7 @@ export async function main() {
       compactAfterLines: Math.max(2000, config.jobRetentionMax * 2),
     });
   }
+  const projectEvents = createProjectEvents({ logger: console });
   const eventLog = config.eventsDir ? createEventLog({ dir: config.eventsDir, maxBytes: config.eventsMaxBytes, logger: console }) : null;
   if (!eventLog) console.warn('WARNING: EVENTS_DIR is empty: the per-job event log is off (long runs keep only the last 2000 events in memory)');
   store = createJobStore({
@@ -189,9 +191,12 @@ export async function main() {
     retentionMax: config.jobRetentionMax,
     onPersist: persistence ? (snap) => persistence.append(snap) : undefined,
     // The notifier is attached after hydrate(), so jobs interrupted by a restart do not notify (live transitions only).
-    onTransition: (job, from, to) => notifier?.onTransition(job, from, to),
+    onTransition: (job, from, to) => {
+      publishJobTransition(projectEvents, job, from, to);
+      return notifier?.onTransition(job, from, to);
+    },
   });
-  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit }); // before hydrate: interrupted jobs get requests
+  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit, onEvent: (repoId, type, data) => projectEvents.publish(repoId, type, data) }); // before hydrate: interrupted jobs get requests
   /** Jobs a restart stopped (task 007); announced in the chat once the notifier exists. */
   const interruptedJobs = [];
   if (persistence) {
@@ -207,7 +212,10 @@ export async function main() {
     void eventLog.sweep(known, { isTerminal: (id) => TERMINAL_STATUSES.has(store.get(id)?.status) })
       .then(({ deleted, gzipped }) => console.log(`Event log: ${config.eventsDir} (${deleted} orphan files removed, ${gzipped} gzipped)`));
   }
-  const chatStore = createChatStore({ db });
+  const chatStore = createChatStore({
+    db,
+    onAppend: chatAppendPublisher(projectEvents), // project chats only; the global web chat keeps its own polling
+  });
   const chat = createChatCore({ chatStore, logger: console });
   const stopChatPruning = startChatPruning({ chatStore, logger: console }); // now and every 24 h
   const repos = createRepoRegistry({
@@ -297,7 +305,7 @@ export async function main() {
   chat.addHandler((ctx) => orchestrator.handler(ctx));
   const recovered = orchestrator.recoverPending();
   if (recovered > 0) console.warn(`[orchestrator] ${recovered} chat message(s) lost their reply in a restart; marked failed`);
-  const app = createApp({ config, store, worker, repos, requests, adminRouter });
+  const app = createApp({ config, store, worker, repos, requests, adminRouter, events: projectEvents });
   const ids = repos.ids();
   if (ids.length === 0) {
     console.warn(`WARNING: no repos configured (empty database); add one in the admin dashboard, with POST /admin/api/repos${adminRouter ? '' : ' (set ADMIN_PASSWORD to enable them)'}, or import a repos.json with: node src/cli.js import <file> (then restart)`);
