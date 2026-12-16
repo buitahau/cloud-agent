@@ -52,6 +52,8 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {number}      maxConcurrentJobs    MAX_CONCURRENT_JOBS (default 1, 1..32). Never more than one job per repo.
  * @property {string|null} jobsFile             JOBS_FILE resolved to an absolute path; null = in-memory only
  * @property {number}      jobRetentionMax      JOB_RETENTION_MAX (default 1000): finished jobs kept
+ * @property {string|null}  eventsDir            EVENTS_DIR (default <dir of dbFile>/events), absolute; null when set empty = event log off
+ * @property {number}      eventsMaxBytes       EVENTS_MAX_MB (default 50, 1..1024) * 1 MiB: size cap of one job's event file
  * @property {string}      orchestratorModel    ORCHESTRATOR_MODEL (default "sonnet")
  * @property {number}      orchestratorTimeoutMs ORCHESTRATOR_TIMEOUT_SECONDS (default 120, 10..600) * 1000
  * @property {number}      orchestratorDailyTurns ORCHESTRATOR_DAILY_TURNS (default 200), integer >= 0 (0 = LLM lane off)
@@ -172,6 +174,8 @@ export function loadConfig(env, opts = {}) {
   const jobsFileRaw = get('JOBS_FILE');
   const jobsFile = jobsFileRaw === null ? null : path.resolve(cwd, jobsFileRaw);
 
+  const eventsMaxMb = int('EVENTS_MAX_MB', 50, 1, 1024);
+
   const adminUser = get('ADMIN_USER') ?? 'admin';
   if (adminUser.includes(':')) problems.push('ADMIN_USER must not contain ":"');
   const adminPassword = get('ADMIN_PASSWORD');
@@ -187,6 +191,12 @@ export function loadConfig(env, opts = {}) {
     problems.push(`WORKSPACE_ROOT must not be the service directory or one of its parents (${workspaceRoot})`);
   }
   if (isSameOrInside(dbFile, workspaceRoot)) problems.push(`DB_FILE must not be inside WORKSPACE_ROOT (${dbFile})`);
+  // EVENTS_DIR set to an empty value turns the event log off; unset means the default next to the database.
+  const eventsDirRaw = get('EVENTS_DIR');
+  const eventsDir = eventsDirRaw === null
+    ? (typeof env.EVENTS_DIR === 'string' ? null : path.join(path.dirname(dbFile), 'events'))
+    : path.resolve(cwd, eventsDirRaw);
+  if (eventsDir !== null && isSameOrInside(eventsDir, workspaceRoot)) problems.push(`EVENTS_DIR must not be inside WORKSPACE_ROOT (${eventsDir})`);
   const allowLocalRepos = bool('ALLOW_LOCAL_REPOS', false);
   const trustProxy = bool('TRUST_PROXY', false);
   const sshKeysDir = path.resolve(cwd, expandHome(get('SSH_KEYS_DIR') ?? '/run/ssh-keys'));
@@ -200,6 +210,7 @@ export function loadConfig(env, opts = {}) {
     ['SSH_KEYS_DIR', sshKeysDir],
   ];
   if (jobsFile !== null) protectedPaths.push(['the jobs file directory (JOBS_FILE)', path.dirname(jobsFile)]);
+  if (eventsDir !== null) protectedPaths.push(['the event log directory (EVENTS_DIR)', eventsDir]);
   const homeDir = path.resolve(get('HOME') ?? os.homedir());
   /** @type {[string, string][]} */
   const homeDenied = ['.claude', '.ssh', '.config'].map((d) => [`$HOME/${d}`, path.join(homeDir, d)]);
@@ -251,6 +262,8 @@ export function loadConfig(env, opts = {}) {
     orchestratorDir: path.join(path.dirname(dbFile), 'orchestrator'),
     jobsFile,
     jobRetentionMax,
+    eventsDir,
+    eventsMaxBytes: eventsMaxMb * 1024 * 1024,
     adminUser,
     adminPassword,
   });

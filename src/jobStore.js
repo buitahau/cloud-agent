@@ -238,6 +238,11 @@ export class IllegalTransitionError extends Error {
  * @param {(snapshot: object) => void} [opts.onPersist]  called on create and on every status change
  * @param {(job: Job, from: JobStatus, to: JobStatus) => void} [opts.onTransition]  called after every successful
  *                                            transition; a throwing listener is logged and ignored
+ * @param {(id: string, evt: JobEvent) => void} [opts.onEvent]  called for every event emitted for a job (not for the
+ *                                            result event hydrate() restores for already finished jobs); a throwing hook is logged and ignored
+ * @param {(id: string) => number} [opts.initialSeq]  last seq already persisted for an interrupted job, so hydrate()
+ *                                            continues the sequence instead of restarting at 1
+ * @param {(id: string) => void} [opts.onEvict]  called when a finished job is dropped by retention
  * @param {{ error: Function }}  [opts.logger] default console
  * @returns {JobStore}
  */
@@ -255,6 +260,9 @@ export function createJobStore(opts = {}) {
   const eventRetentionJobs = opts.eventRetentionJobs ?? 50;
   const onPersist = opts.onPersist ?? null;
   const onTransition = opts.onTransition ?? null;
+  const onEvent = opts.onEvent ?? null;
+  const onEvict = opts.onEvict ?? null;
+  const initialSeq = opts.initialSeq ?? null;
   const logger = opts.logger ?? console;
   let lastSeq = 0;
   /** ids of finished jobs, oldest finish first */
@@ -262,7 +270,7 @@ export function createJobStore(opts = {}) {
   /** @type {Map<string, { events: JobEvent[], nextSeq: number, subs: Set<(e: JobEvent) => void> }>} */
   const streams = new Map();
 
-  const emit = (id, type, data = {}) => {
+  const emit = (id, type, data = {}, { record = true } = {}) => {
     const st = streams.get(id);
     if (!st) return null;
     /** @type {JobEvent} */
@@ -271,6 +279,9 @@ export function createJobStore(opts = {}) {
     st.events.push(evt);
     st.lastEventAt = evt.at;
     if (st.events.length > eventCapacity) st.events.shift();
+    if (onEvent && record) {
+      try { onEvent(id, evt); } catch (err) { logger.error(`[jobs] onEvent hook failed for ${id}:`, err); }
+    }
     for (const fn of [...st.subs]) {
       try { fn(evt); } catch { /* a bad subscriber must never break the job */ }
     }
@@ -349,6 +360,9 @@ export function createJobStore(opts = {}) {
       const old = /** @type {string} */ (finishedOrder.shift());
       jobs.delete(old);
       streams.delete(old);
+      if (onEvict) {
+        try { onEvict(old); } catch (err) { logger.error(`[jobs] onEvict hook failed for ${old}:`, err); }
+      }
     }
   };
   const ms = (a, b) => (a && b ? Date.parse(b) - Date.parse(a) : null);
@@ -669,11 +683,15 @@ export function createJobStore(opts = {}) {
         loaded++;
         if (!TERMINAL_STATUSES.has(job.status)) {
           interrupted++;
+          if (initialSeq) {
+            try { streams.get(job.id).nextSeq = (Number(initialSeq(job.id)) || 0) + 1; } catch { /* keep 1 */ }
+          }
           // With hooks.interrupt the jobs are ended after the whole file is loaded (it needs the chain of each job).
           if (hooks.interrupt) work.push({ job, was: job.status });
           else this.transition(job.id, STATUS.FAILED, { error: 'Service restarted while job was running' }); // same text as the AC3 wording whatever the status; all legal from queued/pulling/running
         } else {
-          emit(job.id, 'result', { status: job.status, result: job.result, error: job.error, claude: job.claude ? { ...job.claude } : null });
+          // record: false, the event log already holds this job's events from before the restart
+          emit(job.id, 'result', { status: job.status, result: job.result, error: job.error, claude: job.claude ? { ...job.claude } : null }, { record: false });
           onFinished(job.id);
           if (job.pending_message && hooks.recoverPending) work.push({ job, pending: true });
         }

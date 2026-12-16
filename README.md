@@ -291,8 +291,18 @@ values in its `Config:` line.
 - `JOBS_FILE=./data/jobs.jsonl` keeps job history across restarts (append-only JSONL, compacted automatically).
   Without it the service warns at startup; input requests are in the database and survive either way.
   Jobs that were queued/running when the service stopped come back as `failed` ("Service restarted while job
-  was running"). Unset = in memory only. The live event timeline is not saved; status, result and log are.
+  was running"). Unset = in memory only. Status, result and log are saved here; the event timeline goes to the
+  event log below.
 - `JOB_RETENTION_MAX` (default `1000`) finished jobs are kept; older ones are dropped. Queued/running jobs never are.
+- Event log: every event of a job (status, log lines, assistant text, tool calls and results, result) is appended as
+  one JSON line `{seq, type, at, data}` to `EVENTS_DIR/<job id>.ndjson` (default `<dir of DB_FILE>/events`, directory
+  mode 700, files mode 600; in Docker this is inside the `data` volume). When the job ends the file is gzipped to
+  `<job id>.ndjson.gz` in the background; when the job leaves retention (`JOB_RETENTION_MAX`) the file is deleted, and
+  at startup files of unknown jobs are deleted. `EVENTS_MAX_MB` (default `50`, 1-1024) caps one job's file: past it a
+  single `truncated` event is written and only the terminal events follow (live streaming is not affected).
+  Disk use is roughly 1-5 MB per long job once gzipped, so budget for `JOB_RETENTION_MAX` jobs. `EVENTS_DIR=` (set
+  empty) turns the log off with a startup warning. The directory must not be inside `WORKSPACE_ROOT` or an
+  `EXISTING_SOURCE_ROOTS` entry. A write error (disk full) is logged once per job and never fails the job.
 
 ### Master key, backups, rotation
 

@@ -550,3 +550,50 @@ test('create({handoff}) marks the run internal and keeps it out of the snapshot 
   assert.equal(a.handoff, undefined);
   assert.equal('handoff' in store.snapshot(h), false);
 });
+
+// ---- onEvent / onEvict hooks (interactive-long-running-jobs task 011) ----
+
+test('onEvent fires for every emitted event in seq order; a throwing hook is ignored', () => {
+  const seen = [];
+  const errors = [];
+  const store = createJobStore({ onEvent: (id, e) => { seen.push([id, e.seq, e.type]); throw new Error('boom'); }, logger: { error: (...a) => errors.push(a) } });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  store.appendEvent(job.id, 'init', {});
+  store.appendLog(job.id, 'hi');
+  store.transition(job.id, 'pulling');
+  assert.deepEqual(seen.map((s) => s[2]), ['init', 'log', 'status']);
+  assert.ok(seen.every((s, i) => s[1] === i + 1));
+  assert.equal(errors.length, 3);
+});
+
+test('onEvent also sees the terminal status and result events', () => {
+  const types = [];
+  const store = createJobStore({ onEvent: (_id, e) => types.push(e.type === 'status' ? `status:${e.data.status}` : e.type) });
+  const job = store.create({ prompt: 'p', branch: 'main' });
+  store.transition(job.id, 'failed', { error: 'x' });
+  assert.deepEqual(types.filter((t) => t !== 'log'), ['status:failed', 'result']);
+});
+
+test('onEvict is called with the id of a finished job dropped by retention, never for a running one', () => {
+  const evicted = [];
+  const store = createJobStore({ retentionMax: 1, onEvict: (id) => evicted.push(id) });
+  const running = store.create({ prompt: 'r', branch: 'main' });
+  const a = store.create({ prompt: 'a', branch: 'main' });
+  const b = store.create({ prompt: 'b', branch: 'main' });
+  store.transition(a.id, 'failed', { error: 'x' });
+  assert.deepEqual(evicted, []);
+  store.transition(b.id, 'failed', { error: 'x' });
+  assert.deepEqual(evicted, [a.id]);
+  assert.equal(store.get(running.id).status, 'queued');
+});
+
+test('hydrate does not call onEvent for the result event restored for a finished job', () => {
+  const seen = [];
+  const src = createJobStore();
+  const j = src.create({ prompt: 'p', branch: 'main' });
+  src.transition(j.id, 'failed', { error: 'x' });
+  const store = createJobStore({ onEvent: (id, e) => seen.push(e.type) });
+  store.hydrate([src.snapshot(j)]);
+  assert.deepEqual(seen, []);
+  assert.equal(store.readEvents(j.id).events.length, 1);
+});
