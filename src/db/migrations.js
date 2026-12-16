@@ -98,6 +98,15 @@ CREATE INDEX chat_messages_conv ON chat_messages(conversation_id, id);
 ALTER TABLE repos ADD COLUMN workspace_path TEXT;
 CREATE UNIQUE INDEX repos_workspace_path ON repos(workspace_path) WHERE workspace_path IS NOT NULL;
 `,
+  // 7: request detail and reminders (docs/features/interactive-long-running-jobs.md). detail: 'interrupted' marks a job a
+  // service restart stopped (task 007); resume_after, reminded_at and reminder_count are used by later tasks. Plain ALTER,
+  // no CHECK rebuild (ADR-0001): `reason` keeps its values.
+  `
+ALTER TABLE input_requests ADD COLUMN detail TEXT;
+ALTER TABLE input_requests ADD COLUMN resume_after TEXT;
+ALTER TABLE input_requests ADD COLUMN reminded_at TEXT;
+ALTER TABLE input_requests ADD COLUMN reminder_count INTEGER NOT NULL DEFAULT 0;
+`,
 ]);
 
 /** Schema version this code expects (= number of migrations). */

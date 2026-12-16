@@ -1,9 +1,10 @@
 import { useState } from 'react';
-import { Button, Input, Space, Tag, theme, Typography } from 'antd';
+import { Button, Input, Space, Tag, theme, Tooltip, Typography } from 'antd';
 import { Link } from 'react-router';
 import { enc, errorMessage } from '../../api/client';
 import type { OpenRequest } from '../../api/types';
 import { abandonCommand, answerCommand, optionCommand } from '../../lib/chat';
+import { CLIPPED_WARNING, INTERRUPTED_LABEL, pendingClipped, resumeOption } from '../../lib/attention';
 
 /**
  * An input request in the chat. `request` is the current state from the requests query (undefined while loading or
@@ -24,6 +25,7 @@ export function RequestCard({ id, request, loading = false, fallbackOptions = []
   const state = request?.state ?? null;
   const open = state === 'open';
   const options = request?.options ?? fallbackOptions;
+  const resume = request ? resumeOption(request) : null;
 
   const send = async (cmd: string, clear = false) => {
     setBusy(true);
@@ -44,6 +46,7 @@ export function RequestCard({ id, request, loading = false, fallbackOptions = []
         {request && <strong>{request.repo_id}</strong>}
         <Typography.Text code>#{id}</Typography.Text>
         {request && <Tag>{request.reason}</Tag>}
+        {resume && <Tag color="orange" data-testid={`request-detail-${id}`}>{INTERRUPTED_LABEL}</Tag>}
         {state && state !== 'open' && <Tag color="default" data-testid={`request-state-${id}`}>{state}</Tag>}
       </Space>
       {!request && <Typography.Text type="secondary" data-testid={`request-status-${id}`} style={{ display: 'block' }}>{loading ? 'loading…' : 'request not found'}</Typography.Text>}
@@ -53,12 +56,21 @@ export function RequestCard({ id, request, loading = false, fallbackOptions = []
           {options.length > 0 && (
             <Space size={8} wrap style={{ marginBottom: 6 }}>
               {options.map((o, i) => (
-                <Button key={i} size="small" disabled={busy} data-testid={`request-option-${id}-${i + 1}`} onClick={() => void send(optionCommand(id, i + 1))}>
-                  {i + 1}. {o}
-                </Button>
+                resume && i === 0 ? (
+                  <Tooltip key={i} title={<span style={{ whiteSpace: 'pre-wrap' }}>{o}</span>}>
+                    <Button size="small" type="primary" disabled={busy} data-testid={`request-option-${id}-1`} onClick={() => void send(optionCommand(id, 1))}>
+                      Resume
+                    </Button>
+                  </Tooltip>
+                ) : (
+                  <Button key={i} size="small" disabled={busy} data-testid={`request-option-${id}-${i + 1}`} onClick={() => void send(optionCommand(id, i + 1))}>
+                    {i + 1}. {o}
+                  </Button>
+                )
               ))}
             </Space>
           )}
+          {request && pendingClipped(request) && <Typography.Text type="warning" role="status" style={{ display: 'block', marginBottom: 6 }} data-testid={`request-clipped-${id}`}>{CLIPPED_WARNING}</Typography.Text>}
           <Space.Compact style={{ width: '100%' }}>
             <Input aria-label={`Answer to #${id}`} data-testid={`request-answer-${id}`} value={text} placeholder="Your answer" onChange={(e) => setText(e.target.value)} onPressEnter={() => text.trim() && void send(answerCommand(id, text), true)} />
             <Button disabled={busy || !text.trim()} data-testid={`request-send-${id}`} onClick={() => void send(answerCommand(id, text), true)}>Answer</Button>

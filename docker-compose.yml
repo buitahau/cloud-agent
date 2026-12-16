@@ -34,7 +34,7 @@ services:
       #   docker compose run --rm cloud-agent git config --global --add safe.directory /srv/projects/web
       # Legacy in-place projects also need EXISTING_SOURCE_ROOTS=/srv/projects in .env.
       # - /srv/projects:/srv/projects
-    stop_grace_period: 30s        # time for graceful shutdown (running claude jobs are killed and marked failed)
+    stop_grace_period: 30s        # time for graceful shutdown (running claude jobs are killed, marked failed and offered as interrupted requests; keep 30s)
 
 volumes:
   claude-home:

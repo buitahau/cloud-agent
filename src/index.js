@@ -16,6 +16,7 @@ import { createAdminRouter, adminConfigFrom } from './admin.js';
 import { createClaudeRunner } from './claudeRunner.js';
 import { createWorker } from './worker.js';
 import { createRequestStore, abandonRequest } from './requestStore.js';
+import { hydrateWithRestarts } from './interrupted.js';
 import { answerRequest, submitJob } from './jobs.js';
 import { createChatStore, startChatPruning } from './chatStore.js';
 import { createChatCore } from './chat/core.js';
@@ -186,14 +187,17 @@ export async function main() {
     // The notifier is attached after hydrate(), so jobs interrupted by a restart do not notify (live transitions only).
     onTransition: (job, from, to) => notifier?.onTransition(job, from, to),
   });
+  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit }); // before hydrate: interrupted jobs get requests
+  /** Jobs a restart stopped (task 007); announced in the chat once the notifier exists. */
+  const interruptedJobs = [];
   if (persistence) {
-    const { loaded, interrupted } = store.hydrate(persistence.load());
+    const { loaded, interrupted, interruptedJobs: found } = hydrateWithRestarts({ store, requests, logger: console }, persistence.load());
+    interruptedJobs.push(...found);
     persistence.compact(store.list().map((j) => store.snapshot(j)));
     console.log(`Jobs file: ${config.jobsFile} (${loaded} jobs loaded, ${interrupted} interrupted)`);
   } else {
     console.warn('WARNING: JOBS_FILE is not set: job history and paused job context are lost on restart; input requests still survive');
   }
-  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit });
   const chatStore = createChatStore({ db });
   const chat = createChatCore({ chatStore, logger: console });
   const stopChatPruning = startChatPruning({ chatStore, logger: console }); // now and every 24 h
@@ -212,6 +216,7 @@ export async function main() {
     homeDenied: config.homeDenied,
   });
   notifier = createNotifier({ chat, requests, repos, logger: console }); // after hydrate(): live transitions only
+  for (const job of interruptedJobs) notifier.announceInterrupted(job); // the one exception: once per interrupted job that can be resumed
   const runner = createClaudeRunner({
     claudeBin: config.claudeBin,
     permissionMode: config.claudePermissionMode,
@@ -304,7 +309,10 @@ export async function main() {
     orchestrator?.shutdown();
     server.close();
     try {
+      const failedBefore = new Set(store.list().filter((j) => j.status === 'failed').map((j) => j.id));
       await worker.shutdown(`Service shutting down (${sig})`);
+      // One chat line per project for the jobs this stop interrupted: only the newest keeps an open request.
+      for (const job of store.list()) if (job.status === 'failed' && !failedBefore.has(job.id)) notifier?.announceInterrupted(job);
       await app.closeStreams(); // terminal events were just emitted; flush them and end SSE connections
     } catch (err) {
       console.error('Error during shutdown:', err);

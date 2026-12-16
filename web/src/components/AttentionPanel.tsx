@@ -1,11 +1,11 @@
-import { Alert, App, Button, Input, Space, Tag } from 'antd';
+import { Alert, App, Button, Input, Space, Tag, Tooltip } from 'antd';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { ApiError } from '../api/client';
 import { useAbandonRequest, useAnswerRequest, useFreshRun } from '../api/queries';
 import type { AnswerBody, InputRequest } from '../api/types';
 import { shortId } from '../lib/format';
-import { closedSummary, FRESH_RUN_WARNING, outgoing, REASON_LABEL, replyLabel } from '../lib/attention';
+import { CLIPPED_WARNING, closedSummary, FRESH_RUN_WARNING, INTERRUPTED_LABEL, outgoing, pendingClipped, REASON_LABEL, replyLabel, resumeOption } from '../lib/attention';
 import { ApiErrorAlert } from './QueryError';
 import { Panel, TimeAgo } from './ui';
 
@@ -23,6 +23,7 @@ export function AttentionPanel({ request: r, resumedBy }: { request: InputReques
   const offerFresh = answer.error instanceof ApiError && answer.error.fallback === 'fresh-run';
   const open = r.state === 'open';
   const empty = text.trim() === '';
+  const resume = resumeOption(r);
 
   const reset = () => { answer.reset(); fresh.reset(); abandon.reset(); };
   // Failures are shown from the mutation's `error`; resolving here lets the dialog close.
@@ -73,6 +74,7 @@ export function AttentionPanel({ request: r, resumedBy }: { request: InputReques
           <span>{open ? 'Needs input' : 'Input request'}</span>
           <span className="mono" data-testid="request-code">{r.code}</span>
           <Tag color={open ? 'warning' : 'default'} data-testid="attention-reason">{REASON_LABEL[r.reason]}</Tag>
+          {resume && <Tag color="orange" data-testid="attention-detail">{INTERRUPTED_LABEL}</Tag>}
         </Space>
       }
       style={{ marginBottom: 16 }}
@@ -97,10 +99,21 @@ export function AttentionPanel({ request: r, resumedBy }: { request: InputReques
           {r.options.length > 0 && (
             <Space wrap style={{ marginBottom: 12 }} role="group" aria-label="Answer options">
               {r.options.map((o, i) => (
-                <Button key={i} disabled={busy} onClick={() => pickOption(o, i + 1)} style={{ height: 'auto', whiteSpace: 'normal' }}>{o}</Button>
+                resume && i === 0 ? (
+                  // One click, no typing: sends the pending text (or "Continue where you stopped.") as `{ option: 1 }`.
+                  <Tooltip key={i} title={<span style={{ whiteSpace: 'pre-wrap' }}>{o}</span>}>
+                    <Button type="primary" disabled={busy} loading={answer.isPending} data-testid="resume-button"
+                      onClick={() => { reset(); void settle(answer.mutateAsync({ option: 1 })); }}>
+                      Resume
+                    </Button>
+                  </Tooltip>
+                ) : (
+                  <Button key={i} disabled={busy} onClick={() => pickOption(o, i + 1)} style={{ height: 'auto', whiteSpace: 'normal' }}>{o}</Button>
+                )
               ))}
             </Space>
           )}
+          {pendingClipped(r) && <Alert type="warning" showIcon style={{ marginBottom: 12 }} title={CLIPPED_WARNING} data-testid="clipped-warning" />}
           <label htmlFor="attention-reply" style={{ display: 'block', marginBottom: 6 }}>Your reply</label>
           <Input.TextArea id="attention-reply" value={text} autoSize={{ minRows: 3, maxRows: 12 }} onChange={(e) => setText(e.target.value)} />
           <Space wrap style={{ marginTop: 12 }}>

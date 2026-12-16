@@ -8,6 +8,7 @@ import { detectAttention } from './stuckDetector.js';
 import { abandonRequest } from './requestStore.js';
 import { waitsForAnswer } from './jobs.js';
 import { sweepRunProcesses } from './lib/sweep.js';
+import { interruptJob, INTERRUPTED_ERROR } from './interrupted.js';
 
 /**
  * @typedef {Object} Worker
@@ -26,9 +27,11 @@ import { sweepRunProcesses } from './lib/sweep.js';
  *           (unknown or already finished).
  * @property {() => void} poke   schedule a pump now (e.g. after a repo is disabled, so its queued jobs fail right away)
  * @property {(reason?: string) => Promise<void>} shutdown
- *           Stop accepting work: mark every still-queued job failed (error = reason ?? 'Service shutting down'),
- *           abort every running job's AbortController (claude/git process group gets killed by runProcess),
- *           then await onIdle(). After shutdown, enqueue() marks the job failed immediately.
+ *           Stop accepting work: abort every running job's AbortController (claude/git process group gets killed by
+ *           runProcess), wait for them, then end every job it stopped. A job with a session (claude reported init, or a
+ *           resume/chain run, also a queued one) ends failed "Service restarted while job was running" with an open
+ *           `interrupted` request (task 007); a new job that never reached init ends failed with `reason` (default
+ *           'Service shutting down'), queued ones without a request. After shutdown, enqueue() ends the job at once the same way.
  */
 
 /**
@@ -95,6 +98,17 @@ export function createWorker(deps) {
     const waiters = idleWaiters;
     idleWaiters = [];
     for (const w of waiters) w();
+  };
+
+  /** Shutdown: a queued job ends like one a restart found unfinished (request included when it has a session). */
+  const interruptQueued = (id, reason) => {
+    try {
+      const job = store.get(id);
+      if (job && job.status === STATUS.QUEUED) interruptJob({ store, requests: deps.requests, logger }, job);
+    } catch (err) {
+      logger.error(`[worker] could not interrupt job ${id}:`, err);
+      failQueued(id, reason);
+    }
   };
 
   const failQueued = (id, reason) => {
@@ -205,7 +219,7 @@ export function createWorker(deps) {
   return {
     enqueue(id) {
       if (stopped) {
-        failQueued(id, shutdownReason);
+        interruptQueued(id, shutdownReason);
         return;
       }
       queue.push(id);
@@ -250,10 +264,12 @@ export function createWorker(deps) {
       stopped = true;
       shutdownReason = reason ?? 'Service shutting down';
       const pending = queue.splice(0, queue.length);
-      for (const id of pending) failQueued(id, shutdownReason);
       for (const r of running.values()) r.abort.abort();
       notifyIdle();
       await this.onIdle();
+      // After the running jobs ended: with several interrupted jobs in one project, the newest keeps the open request.
+      const created = (id) => String(store.get(id)?.created_at ?? '');
+      for (const id of [...pending].sort((a, b) => created(a).localeCompare(created(b)))) interruptQueued(id, shutdownReason);
     },
   };
 }
@@ -295,6 +311,13 @@ export async function processJob(deps, id, signal, cancelledBy = () => null) {
   const logger = deps.logger ?? console;
   const log = (line) => store.appendLog(id, line);
   const onEvent = (type, data) => store.appendEvent(id, type, data);
+  /** The service is stopping (the abort was not a cancel): the job ends like one a restart found unfinished. */
+  const endForShutdown = () => {
+    if (endIfCancelled()) return;
+    const job = store.get(id);
+    if (!job || TERMINAL_STATUSES.has(job.status)) return;
+    interruptJob(deps, job);
+  };
   /** Ends the job as cancelled when someone cancelled it; false when it was not. */
   const endIfCancelled = (extra = {}) => {
     const actor = cancelledBy();
@@ -313,7 +336,7 @@ export async function processJob(deps, id, signal, cancelledBy = () => null) {
       return;
     }
     if (signal?.aborted) {
-      if (!endIfCancelled()) store.transition(id, STATUS.FAILED, { error: 'Service shutting down' });
+      endForShutdown();
       return;
     }
 
@@ -335,25 +358,38 @@ export async function processJob(deps, id, signal, cancelledBy = () => null) {
       }
     } catch (err) {
       if (endIfCancelled()) return;
-      const error = signal?.aborted ? 'Service shutting down' : (err?.name === 'GitSyncError'
-        ? err.message
-        : `Internal error: ${err?.message ?? err}`);
-      if (err?.name !== 'GitSyncError' && !signal?.aborted) logger.error(`[worker] job ${id} git step:`, err);
+      if (signal?.aborted) {
+        endForShutdown();
+        return;
+      }
+      const error = err?.name === 'GitSyncError' ? err.message : `Internal error: ${err?.message ?? err}`;
+      if (err?.name !== 'GitSyncError') logger.error(`[worker] job ${id} git step:`, err);
       store.transition(id, STATUS.FAILED, { error });
       return;
     }
     store.update(id, inPlace ? { commit, workspace: { in_place: true, dirty_before: dirtyBefore, dirty_after: null } } : { commit });
     if (signal?.aborted) {
-      if (!endIfCancelled()) store.transition(id, STATUS.FAILED, { error: 'Service shutting down' });
+      endForShutdown();
       return;
     }
 
     store.transition(id, STATUS.RUNNING);
     const usedCwd = realpath(cwd); // resolved before the run: the agent could move or replace the folder
+    // The run's init event: what a resume needs (folder and session) is stored and written to JOBS_FILE at once, so a
+    // kill during the run still leaves it behind (task 007).
+    const onRunEvent = (type, data) => {
+      onEvent(type, data);
+      if (type !== 'init' || !data?.session_id) return;
+      try {
+        store.update(id, { cwd: usedCwd, claude: { session_id: data.session_id, total_cost_usd: null, num_turns: null, duration_ms: null, subtype: null, is_error: null } });
+      } catch (err) {
+        logger.error(`[worker] job ${id} could not store its session:`, err);
+      }
+    };
     let out;
     try {
       const session = resume ? { resumeSessionId: job.session_id } : { sessionId: job.session_id };
-      out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent, signal, runId: id, ...session });
+      out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent: onRunEvent, signal, runId: id, ...session });
     } finally {
       // Every end path: nothing the agent started outlives its run, before the job leaves running and the lock is freed.
       await sweepRunProcesses(job, { log, killGraceMs: deps.killGraceMs });
@@ -366,6 +402,12 @@ export async function processJob(deps, id, signal, cancelledBy = () => null) {
     // A cancelled run opens no input request, even when claude reported a session; an open request is left alone.
     // Keep what the run produced (cost, turns, result): only the status and error change.
     if (endIfCancelled({ result: out.result, claude: out.meta })) return;
+    // Killed because the service is stopping (not cancelled, and not finished on its own): resumable after the restart.
+    if (signal?.aborted && out.outcome !== 'succeeded') {
+      const current = store.get(id);
+      interruptJob(deps, current, { patch: { result: out.result, claude: out.meta ?? current.claude } });
+      return;
+    }
     const reported = out.meta?.session_id;
     if (reported && reported !== job.session_id) {
       const msg = `session id mismatch: expected ${job.session_id}, claude reported ${reported}`;

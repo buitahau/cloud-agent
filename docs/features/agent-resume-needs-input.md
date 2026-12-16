@@ -136,6 +136,7 @@ E2E setup: the needs-input prompt is `E2E_NEEDS_INPUT_PROMPT`; resume results ar
 - `createJobStore` gains `onTransition(job, from, to)` alongside `onPersist`.
 - New modules: `src/protocol.js`, `src/stuckDetector.js`, `src/requestStore.js`, `src/jobs.js` (`submitJob`, `answerRequest`, `freshRunFromRequest`).
 - Docs: `docs/architecture/claude-cli-contract.md`, Dockerfile pin, README.
+- Later extension: `input_requests.detail` (`'interrupted'` for a job stopped by a service restart, resumable with one click; reason stays `failed`), `resume_after`, `reminded_at`, `reminder_count` (migration 7). See [task 007 of interactive-long-running-jobs](../tasks/interactive-long-running-jobs/007-interrupted-jobs-become-resumable-requests.md).
 
 ## Open questions
 - Q1: How do your agents get stuck today, and do they already write questions somewhere (a file, a TODO, a final message)? **Recommended default:** introduce the `NEEDS_INPUT:` marker protocol. Assumption: marker protocol.
