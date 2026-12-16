@@ -744,6 +744,9 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 | `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE) |
 | `GET` | `/<repo>/events` | project event stream (SSE), see "Project event stream" below |
 | `POST` | `/<repo>/run-agent/{id}/cancel` | cancel the job → `202 {id, status}`; `409 {"error":"job already finished"}` if it is finished; 404 for an unknown job or one of another repo. A queued job is `cancelled` at once; a pulling or running job has its process group killed and ends `cancelled` within seconds (until then `status` is still `pulling`/`running`, and a second cancel answers 202 again). Its `error` is `Cancelled by api`, `cancelled_by` is `api`. A cancelled run opens no input request |
+| `GET` | `/<repo>/requests?state=` | input requests of the repo, `{requests:[…]}` newest first, at most 100; `state` = `open`, `answered`, `abandoned` or `superseded` (default all; other value 400). Each has `id, code, job_id, reason, detail, question, options, state, created_at, updated_at, resume_after`, never the folder or the session id |
+| `GET` | `/<repo>/requests/{id}` | one request; 404 `{"error":"request not found"}` for an unknown id or one of another repo |
+| `POST` | `/<repo>/requests/{id}/answer` | body `{text}` or `{option}` (1-based) → `202 {id, status}` of the resume job (actor `api`, audited `job.resume`); 400 / 404 / 409 as in the admin route, with `"fallback":"fresh-run"` when the session cannot be resumed. The API key is explicit intent, so a `deploy` project's request is answered directly, without the confirmation card the chat needs (like `POST /<repo>/run-agent`). Abandon and fresh-run stay admin-only |
 
 Each job carries `session_id` (the Claude session id, assigned when the job is created), `actor` (`api` for this route),
 and `resume_of` / `fresh_run_of` / `request_id` (`null` for an ordinary new run). Every new run also gets a short system-prompt addition

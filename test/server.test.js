@@ -1315,7 +1315,7 @@ async function withRun(fn, { enqueue, insertAudit, workspaceRoot = '/tmp/cloud-a
       return 'cancelled';
     },
   };
-  const list = [...REPOS, { ...REPOS[0], id: 'off', enabled: false }];
+  const list = [...REPOS, { ...REPOS[0], id: 'off', enabled: false }, { ...REPOS[0], id: 'prod', projectType: 'deploy' }];
   const registry = createRepoRegistry({
     repoStore: { list: () => list, getToken: () => null, tokenInfo: () => null }, workspaceRoot, gitTimeoutMs: 1000,
   });
@@ -1507,6 +1507,141 @@ test('admin answer: auth + CSRF, 202 {job_id}, 400 on a bad option, 404 unknown,
       assert.equal(store.list().length, 1);
     }, { workspaceRoot: dir });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// ---- public requests API (task 020) ----------------------------------------------------------------------------
+
+const KEYED = { 'x-api-key': KEY };
+const sendKey = (base, p, body, headers = KEYED) => fetch(`${base}${p}`, {
+  method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+});
+const PUBLIC_KEYS = ['code', 'created_at', 'detail', 'id', 'job_id', 'options', 'question', 'reason', 'resume_after', 'state', 'updated_at'];
+
+test('public requests: list filters by state, is newest first, scoped to the repo, whitelists fields (AC1)', async () => {
+  await withRun(async ({ base, requests }) => {
+    const a = addRequest(requests, { jobId: 'job_a' });
+    const b = addRequest(requests, { jobId: 'job_b' }); // supersedes a
+    const other = addRequest(requests, { repoId: 'api', jobId: 'job_c' });
+    requests.markAnswered(b, { actor: 'ops', answerJobId: 'job_x' });
+    const c = addRequest(requests, { jobId: 'job_d' });
+    const list = async (qs = '') => (await (await get(base, `/web/requests${qs}`)).json()).requests;
+
+    assert.deepEqual((await list()).map((r) => r.id), [c, b, a]);
+    assert.deepEqual((await list('?state=open')).map((r) => r.id), [c]);
+    assert.deepEqual((await list('?state=answered')).map((r) => r.id), [b]);
+    assert.deepEqual((await list('?state=superseded')).map((r) => r.id), [a]);
+    assert.deepEqual(await list('?state=abandoned'), []);
+        assert.deepEqual((await (await get(base, '/api/requests')).json()).requests.map((r) => r.id), [other]);
+    assert.equal((await get(base, '/web/requests?state=nope')).status, 400);
+
+    const [first] = await list('?state=open');
+    assert.deepEqual(Object.keys(first).sort(), PUBLIC_KEYS);
+    assert.equal(first.code, `#${c}`);
+    assert.deepEqual(first.options, ['a', 'b']);
+    assert.ok(!JSON.stringify(first).includes('/ws'));
+  });
+});
+
+test('public requests: the list holds at most 100 requests (AC1)', async () => {
+  await withRun(async ({ base, requests }) => {
+    for (let i = 0; i < 105; i += 1) addRequest(requests, { jobId: `job_${i}` });
+    const { requests: list } = await (await get(base, '/web/requests')).json();
+    assert.equal(list.length, 100);
+    assert.ok(list[0].id > list[99].id);
+  });
+});
+
+test('public requests: GET one; another repo\'s request and an unknown id are 404 (AC2)', async () => {
+  await withRun(async ({ base, requests }) => {
+    const id = addRequest(requests);
+    const other = addRequest(requests, { repoId: 'api', jobId: 'job_o' });
+    const res = await get(base, `/web/requests/${id}`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.deepEqual(Object.keys(body).sort(), PUBLIC_KEYS);
+    assert.equal(body.id, id);
+    for (const p of [`/web/requests/${other}`, '/web/requests/9999', '/web/requests/abc', '/web/requests/0']) {
+      const r = await get(base, p);
+      assert.equal(r.status, 404, p);
+      assert.deepEqual(await r.json(), { error: 'request not found' });
+    }
+    assert.equal((await sendKey(base, `/web/requests/${other}/answer`, { option: 1 })).status, 404);
+    assert.equal(requests.get(other).state, 'open');
+  });
+});
+
+test('public requests: answer by option or text -> 202 {id, status}, actor api, audited job.resume (AC3)', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pub-answer-')));
+  try {
+    fs.mkdirSync(path.join(dir, 'web'));
+    await withRun(async ({ base, store, calls, requests, audit }) => {
+      const cwd = path.join(dir, 'web');
+      const id = addRequest(requests, { cwd });
+      const p = `/web/requests/${id}/answer`;
+      assert.equal((await sendKey(base, p, { option: 3 })).status, 400);
+      assert.deepEqual([requests.get(id).state, calls], ['open', []]);
+
+      const res = await sendKey(base, p, { option: 2 });
+      assert.equal(res.status, 202);
+      const body = await res.json();
+      assert.deepEqual(Object.keys(body), ['id', 'status']);
+      assert.deepEqual([body.id, body.status], [calls[0], 'queued']);
+      assert.deepEqual([store.get(body.id).prompt, store.get(body.id).actor], ['b', 'api']);
+      assert.deepEqual([requests.get(id).state, requests.get(id).answered_by], ['answered', 'api']);
+      assert.deepEqual(audit().map((e) => [e.action, e.actor]), [['job.resume', 'api']]);
+
+      const again = await sendKey(base, p, { text: 'x' });
+      assert.equal(again.status, 409);
+      assert.deepEqual(await again.json(), { error: 'already answered or abandoned' });
+
+      const t = addRequest(requests, { cwd, jobId: 'job_t' });
+      const byText = await sendKey(base, `/web/requests/${t}/answer`, { text: 'free text' });
+      assert.equal(byText.status, 202);
+      assert.equal(store.get((await byText.json()).id).prompt, 'free text');
+    }, { workspaceRoot: dir });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('public requests: a workspace that moved answers 409 with fallback fresh-run (AC3)', async () => {
+  await withRun(async ({ base, calls, requests }) => {
+    const id = addRequest(requests, { cwd: '/gone' });
+    const res = await sendKey(base, `/web/requests/${id}/answer`, { option: 1 });
+    assert.equal(res.status, 409);
+    assert.equal((await res.json()).fallback, 'fresh-run');
+    assert.deepEqual([requests.get(id).state, calls], ['open', []]);
+  });
+});
+
+test('public requests: a deploy project\'s request is answered without a card (AC4)', async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pub-deploy-')));
+  try {
+    fs.mkdirSync(path.join(dir, 'prod'));
+    await withRun(async ({ base, calls, requests, audit }) => {
+      const id = addRequest(requests, { repoId: 'prod', cwd: path.join(dir, 'prod') });
+      const res = await sendKey(base, `/prod/requests/${id}/answer`, { option: 1 });
+      assert.equal(res.status, 202);
+      assert.deepEqual(calls, [(await res.json()).id]);
+      assert.deepEqual([requests.get(id).state, audit().map((e) => e.actor)], ['answered', ['api']]);
+    }, { workspaceRoot: dir });
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('public requests: 401 without or with a wrong key, 404 for an unknown repo (AC5)', async () => {
+  await withRun(async ({ base, calls, requests }) => {
+    const id = addRequest(requests);
+    for (const headers of [{}, { 'x-api-key': 'wrong' }]) {
+      assert.equal((await get(base, '/web/requests', headers)).status, 401);
+      assert.equal((await get(base, `/web/requests/${id}`, headers)).status, 401);
+      assert.equal((await sendKey(base, `/web/requests/${id}/answer`, { option: 1 }, headers)).status, 401);
+    }
+    for (const p of ['/nope/requests', '/nope/requests/1']) {
+      const r = await get(base, p);
+      assert.equal(r.status, 404, p);
+      assert.deepEqual(await r.json(), { error: 'repo not found' });
+    }
+    assert.equal((await sendKey(base, '/nope/requests/1/answer', { option: 1 })).status, 404);
+    assert.deepEqual([requests.get(id).state, calls], ['open', []]);
+  });
 });
 
 // ---- fresh run with context (task 008 AC1) ---------------------------------------------------------------------
