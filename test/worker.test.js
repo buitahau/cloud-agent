@@ -22,7 +22,7 @@ import { openDb, closeDb } from '../src/db.js';
 import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
 import { createRequestStore } from '../src/requestStore.js';
-import { freshRunFromRequest } from '../src/jobs.js';
+import { freshRunFromRequest, createChainRun } from '../src/jobs.js';
 
 const silent = { info() {}, warn() {}, error() {} };
 const tick = () => new Promise((r) => setImmediate(r));
@@ -1930,4 +1930,219 @@ test('task 007 AC4: the requests exist before shutdown() resolves and are the sa
     assert.equal(late.status, 'failed');
     assert.equal(requests.openAny('web').options[0], 'late answer');
   });
+});
+
+// ---- interactive-long-running-jobs task 009: auto-continue when a run hits the turn limit ----
+
+const maxTurnsOutcome = () => ({
+  outcome: 'failed', result: null, error: 'Reached maximum number of turns (50)',
+  meta: { session_id: 's', total_cost_usd: 0, num_turns: 50, duration_ms: 1, subtype: 'error_max_turns', is_error: true },
+});
+
+/** A worker whose claude stub is `script(call)`; records prompts, git syncs, audit rows and every terminal transition. */
+async function autoContinueSetup({ limit, script, repos }, fn) {
+  const db = openDb(':memory:');
+  migrate(db);
+  try {
+    const audits = [];
+    const requests = createRequestStore({ db, insertAudit: (e) => audits.push(e) });
+    const transitions = [];
+    const store = createJobStore({ onTransition: (j, _f, to) => transitions.push({ id: j.id, to, continued_by: j.continued_by }) });
+    const prompts = [];
+    const syncs = [];
+    const claudeRunner = { run: (a) => { prompts.push(a.prompt); return script(prompts.length, a); } };
+    const worker = createWorker({
+      store, requests, claudeRunner, logger: silent, autoContinueOnMaxTurns: limit,
+      repos: repos ?? new Map([['p', { gitSync: { sync: async (b) => { syncs.push(b); return { commit: 'c' }; } }, workspaceDir: '/ws' }]]),
+    });
+    const submit = (prompt) => { const j = store.create({ prompt, branch: 'main', repoId: 'p' }); worker.enqueue(j.id); return j; };
+    await fn({ store, requests, worker, transitions, prompts, syncs, audits, submit });
+  } finally { closeDb(db); }
+}
+
+test('task 009 AC1: a turn-limit stop starts a chain run on the same session, no request, no sync, audited by system', async () => {
+  await autoContinueSetup({ limit: 2, script: (n) => Promise.resolve(n === 1 ? maxTurnsOutcome() : okOutcome('finished')) }, async ({ store, requests, worker, prompts, syncs, audits, submit }) => {
+    const root = submit('big task');
+    await worker.onIdle();
+    const [a, b] = store.chain(root.id);
+    assert.deepEqual(prompts, ['big task', 'Continue where you stopped.']);
+    assert.deepEqual(syncs, ['main']); // only the first run synced
+    assert.equal(a.status, 'failed');
+    assert.equal(a.continued_by, b.id);
+    assert.equal(a.attention, null);
+    assert.deepEqual([b.continue_reason, b.resume_of, b.session_id, b.run_index, b.status, b.commit], ['auto_continue', a.id, a.session_id, 2, 'succeeded', null]);
+    assert.deepEqual(requests.list(), []);
+    assert.equal(audits.length, 1);
+    assert.deepEqual([audits[0].actor, audits[0].action, audits[0].repoId], ['system', 'job.auto_continue', 'p']);
+    assert.deepEqual(audits[0].details, { job: a.id, next: b.id, run: 2, auto_continue: '1/2' });
+  });
+});
+
+test('task 009 AC1/AC4: the repo lock is kept across the handoff; a queued job of the project waits for the chain run', async () => {
+  const gate = deferred();
+  await autoContinueSetup({ limit: 2, script: (n) => (n === 1 ? Promise.resolve(maxTurnsOutcome()) : n === 2 ? gate.promise.then(() => okOutcome()) : Promise.resolve(okOutcome())) }, async ({ store, worker, prompts, submit }) => {
+    const a = submit('A');
+    const b = submit('B');
+    for (let i = 0; i < 30 && prompts.length < 2; i++) await tick();
+    assert.deepEqual(prompts, ['A', 'Continue where you stopped.']);
+    for (let i = 0; i < 10; i++) await tick();
+    worker.poke();
+    for (let i = 0; i < 10; i++) await tick();
+    assert.equal(b.status, 'queued'); // the lock is still held
+    assert.equal(worker.stats().running.length, 1); // no extra slot
+    assert.deepEqual(worker.runningJobIds(), [a.continued_by]);
+    gate.resolve();
+    await worker.onIdle();
+    assert.deepEqual(prompts, ['A', 'Continue where you stopped.', 'B']);
+    assert.equal(b.status, 'succeeded');
+    assert.equal(store.get(a.continued_by).status, 'succeeded');
+  });
+});
+
+test('task 009 AC4: pump() while the handoff run is queued does not start it twice', async () => {
+  await withRequests(async (requests) => {
+    const store = createJobStore();
+    const worker = createWorker({ store, requests, logger: silent, autoContinueOnMaxTurns: 1, workspaceDir: '/ws', gitSync: { sync: async () => ({ commit: 'c' }) },
+      claudeRunner: { run: async () => okOutcome() } });
+    const root = store.create({ prompt: 'p', branch: 'main' });
+    const { next } = createChainRun(store, root, { prompt: 'x', reason: 'auto_continue', actor: 'system', handoff: true });
+    worker.enqueue(next.id); // as if it sat in the FIFO
+    worker.poke();
+    for (let i = 0; i < 10; i++) await tick();
+    assert.equal(next.status, 'queued');
+    assert.deepEqual(worker.runningJobIds(), []);
+  });
+});
+
+test('task 009 AC2: after the allowed auto-continues the next turn-limit stop opens the blocking request', async () => {
+  await autoContinueSetup({ limit: 2, script: () => Promise.resolve(maxTurnsOutcome()) }, async ({ store, requests, worker, prompts, audits, submit }) => {
+    const root = submit('big');
+    await worker.onIdle();
+    const runs = store.chain(root.id);
+    assert.equal(runs.length, 3);
+    assert.deepEqual(runs.map((r) => r.continue_reason), [null, 'auto_continue', 'auto_continue']);
+    assert.deepEqual(prompts, ['big', 'Continue where you stopped.', 'Continue where you stopped.']);
+    assert.equal(audits.length, 2);
+    const last = runs[2];
+    assert.equal(last.continued_by, null);
+    assert.equal(last.attention.reason, 'max_turns');
+    const open = requests.openBlocking('p');
+    assert.deepEqual([open.job_id, open.reason], [last.id, 'max_turns']);
+    assert.equal(runs[0].request_id ?? null, null);
+  });
+});
+
+test('task 009: a repo disabled during the run does not auto-continue; the blocking request opens', async () => {
+  const repo = { config: { enabled: true }, gitSync: { sync: async () => ({ commit: 'c' }) }, workspaceDir: '/ws' };
+  await autoContinueSetup({ limit: 2, repos: new Map([['p', repo]]), script: () => { repo.config.enabled = false; return Promise.resolve(maxTurnsOutcome()); } }, async ({ store, requests, worker, prompts, audits, submit }) => {
+    const root = submit('big');
+    await worker.onIdle();
+    assert.deepEqual(prompts, ['big']);
+    assert.equal(store.chain(root.id).length, 1);
+    assert.equal(root.continued_by, null);
+    assert.equal(requests.openBlocking('p').job_id, root.id);
+    assert.deepEqual(audits, []);
+  });
+});
+
+test('task 009 AC4: a shutdown between the handoff transition and the chain start interrupts the chain run', async () => {
+  let worker;
+  const db = openDb(':memory:');
+  migrate(db);
+  try {
+    const requests = createRequestStore({ db, insertAudit: () => {} });
+    const store = createJobStore({ onTransition: (j, _f, to) => { if (to === 'failed' && j.continued_by) worker.shutdown(); } });
+    worker = createWorker({ store, requests, logger: silent, autoContinueOnMaxTurns: 1, workspaceDir: os.tmpdir(), gitSync: { sync: async () => ({ commit: 'c' }) },
+      claudeRunner: { run: async ({ onEvent }) => { onEvent('init', { session_id: 's', model: 'm', tools: [] }); return maxTurnsOutcome(); } } });
+    const root = store.create({ prompt: 'p', branch: 'main' });
+    worker.enqueue(root.id);
+    await worker.onIdle();
+    const [, next] = store.chain(root.id);
+    assert.equal(next.status, 'failed');
+    assert.match(next.error, /Service restarted while job was running/);
+    const open = requests.openAny('default');
+    assert.deepEqual([open.job_id, open.detail, open.options], [next.id, 'interrupted', ['Continue where you stopped.']]);
+    assert.deepEqual(worker.runningJobIds(), []);
+  } finally { closeDb(db); }
+});
+
+test('task 009 AC3: AUTO_CONTINUE_ON_MAX_TURNS=0 keeps the blocking request and starts no chain run', async () => {
+  await autoContinueSetup({ limit: 0, script: () => Promise.resolve(maxTurnsOutcome()) }, async ({ store, requests, worker, prompts, audits, submit }) => {
+    const root = submit('big');
+    await worker.onIdle();
+    assert.deepEqual(prompts, ['big']);
+    assert.equal(store.chain(root.id).length, 1);
+    assert.equal(root.continued_by, null);
+    assert.equal(root.attention.reason, 'max_turns');
+    assert.equal(requests.openBlocking('p').job_id, root.id);
+    assert.deepEqual(audits, []);
+  });
+});
+
+test('task 009 AC5: continued_by is in the stopped run\'s terminal transition, never added later', async () => {
+  await autoContinueSetup({ limit: 1, script: (n) => Promise.resolve(n === 1 ? maxTurnsOutcome() : okOutcome()) }, async ({ store, worker, transitions, submit }) => {
+    const root = submit('p');
+    await worker.onIdle();
+    const next = store.get(root.continued_by);
+    const terminal = transitions.filter((t) => t.id === root.id && t.to === 'failed');
+    assert.equal(terminal.length, 1);
+    assert.equal(terminal[0].continued_by, next.id);
+  });
+});
+
+test('task 009 AC4: a cancel of the chain run works like for any run', async () => {
+  const gate = deferred();
+  await autoContinueSetup({
+    limit: 2,
+    script: (n, a) => (n === 1 ? Promise.resolve(maxTurnsOutcome())
+      : new Promise((res) => { a.signal.addEventListener('abort', () => res({ outcome: 'failed', result: null, error: 'Aborted', meta: null })); gate.promise.then(() => res(okOutcome())); })),
+  }, async ({ store, worker, prompts, submit }) => {
+    const root = submit('p');
+    for (let i = 0; i < 30 && prompts.length < 2; i++) await tick();
+    for (let i = 0; i < 5; i++) await tick();
+    assert.equal(worker.cancel(root.continued_by, 'admin'), 'cancelled');
+    await worker.onIdle();
+    const next = store.get(root.continued_by);
+    assert.deepEqual([next.status, next.cancelled_by], ['cancelled', 'admin']);
+    gate.resolve();
+  });
+});
+
+test('task 009 AC4: a shutdown during the handoff run ends it failed "Service restarted ..." with an interrupted request', async () => {
+  await autoContinueSetup({
+    limit: 2,
+    script: (n, a) => (n === 1 ? Promise.resolve(maxTurnsOutcome()) : initThenAbort('sess-chain').run(a)),
+  }, async ({ store, requests, worker, prompts, submit }) => {
+    const root = submit('p');
+    for (let i = 0; i < 30 && prompts.length < 2; i++) await tick();
+    for (let i = 0; i < 5; i++) await tick();
+    await worker.shutdown('Service shutting down (SIGTERM)');
+    const next = store.get(root.continued_by);
+    assert.deepEqual([next.status, next.error], ['failed', 'Service restarted while job was running']);
+    const open = requests.openAny('p');
+    assert.deepEqual([open.job_id, open.detail, open.options], [next.id, 'interrupted', ['Continue where you stopped.']]);
+  });
+});
+
+test('task 009 feature AC26: the auto-continue run\'s env strips the Anthropic/OAuth variables', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ac-env-'));
+  const rec = path.join(dir, 'rec.jsonl');
+  try {
+    const store = createJobStore();
+    const claudeRunner = createClaudeRunner({
+      claudeBin: FAKE_CLAUDE, permissionMode: 'bypassPermissions', maxTurns: 5, timeoutMs: 10_000, killGraceMs: 200,
+      baseEnv: { ...process.env, FAKE_CLAUDE_RECORD: rec, ANTHROPIC_API_KEY: 'x', ANTHROPIC_AUTH_TOKEN: 'y', CLAUDE_CODE_OAUTH_TOKEN: 'z' },
+    });
+    const worker = createWorker({ store, claudeRunner, logger: silent, autoContinueOnMaxTurns: 1, workspaceDir: dir, gitSync: { sync: async () => ({ commit: 'c' }) } });
+    const root = store.create({ prompt: '[[fake:max_turns]]', branch: 'main' });
+    worker.enqueue(root.id);
+    await worker.onIdle();
+    const next = store.get(root.continued_by);
+    assert.equal(next.status, 'succeeded');
+    const entries = fs.readFileSync(rec, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(entries.length, 2);
+    assert.equal(entries[1].stdin, 'Continue where you stopped.');
+    assert.deepEqual(entries[1].env, { CLAUDE_CODE_OAUTH_TOKEN: null, ANTHROPIC_API_KEY: null, CLAUDECODE: null });
+    assert.ok(!entries[1].envKeys.includes('ANTHROPIC_AUTH_TOKEN'));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

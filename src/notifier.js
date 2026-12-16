@@ -45,9 +45,11 @@ const VERB = Object.freeze({ failed: 'failed', timeout: 'timed out' });
  * @param {Pick<import('./requestStore.js').RequestStore, 'getByJob'>} deps.requests
  * @param {string[]} [deps.conversations=['web']]   the global conversations that get the existing events
  * @param {{ get: (id: string) => unknown }} [deps.repos]   when given, `project:<id>` conversations get the messages too (skipped when the repo is gone)
+ * @param {Pick<import('./jobStore.js').JobStore, 'get'|'chain'>} [deps.store]   to word the auto-continue line (task 009)
+ * @param {number} [deps.autoContinueMax]   AUTO_CONTINUE_ON_MAX_TURNS, shown as the N of "auto-continue k/N"
  * @param {{ error: Function }} [deps.logger=console]
  */
-export function createNotifier({ chat, requests, conversations = ['web'], repos, logger = console }) {
+export function createNotifier({ chat, requests, conversations = ['web'], repos, store, autoContinueMax, logger = console }) {
   const post = (conversationId, msg) => {
     try {
       chat.post(conversationId, { role: 'system', author: AUTHOR, ...msg });
@@ -95,6 +97,23 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
     return { global: null, project: null };
   }
 
+  /** Posts the "continuing as run n" line and returns true when `job` ended by handing off to an auto-continue run. */
+  function autoContinueLine(job) {
+    try {
+      const next = job.continued_by && store?.get(job.continued_by);
+      if (!next || next.continue_reason !== 'auto_continue') return false;
+      const k = store.chain(next.id).filter((j) => j.continue_reason === 'auto_continue' && j.run_index <= next.run_index).length;
+      const of = autoContinueMax ? `${k}/${autoContinueMax}` : String(k);
+      if (repos?.get(job.repo_id)) {
+        post(`project:${job.repo_id}`, { text: `job ${job.id} hit the turn limit; continuing as run ${next.run_index} (auto-continue ${of})`, meta: { job_id: job.id } });
+      }
+      return true;
+    } catch (err) {
+      logger.error(`[notifier] could not describe auto-continue of ${job.id}: ${err?.message ?? err}`);
+      return false;
+    }
+  }
+
   return {
     /**
      * Startup (task 007): tell the chat about a job a restart interrupted, once. Only when its interrupted request is
@@ -122,6 +141,8 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
         return;
       }
       if (to !== 'succeeded' && to !== 'failed' && to !== 'timeout') return;
+      // A turn-limit stop that continues by itself (task 009): no result or failure message, one line in the project chat.
+      if (to === 'failed' && autoContinueLine(job)) return;
       // An interrupted job is announced by announceInterrupted (once the project's newest one is known), not here.
       try { if (to === 'failed' && requests.getByJob(job.id)?.detail === 'interrupted') return; } catch { /* describe() below reports it */ }
       let msgs;
