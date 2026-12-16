@@ -127,7 +127,7 @@ stateDiagram-v2
     pulling --> failed: git error / shutdown
     running --> succeeded: claude exit 0, is_error=false
     running --> failed: claude error / unparseable / aborted
-    running --> timeout: JOB_TIMEOUT_SECONDS exceeded
+    running --> timeout: JOB_TIMEOUT_SECONDS exceeded or no stdout for JOB_IDLE_TIMEOUT_SECONDS
     succeeded --> [*]
     failed --> [*]
     timeout --> [*]
@@ -246,5 +246,5 @@ the job's `project:<id>` conversation (skipped when the repo is gone); deleting 
 See `.env.example`. Repos and their encrypted tokens live in `DB_FILE` (admin API/dashboard, or
 `node src/cli.js import`); `MASTER_KEY`, `WORKSPACE_ROOT`, `EXISTING_SOURCE_ROOTS`, `SSH_KEYS_DIR`, `ALLOW_LOCAL_REPOS`,
 `MAX_CONCURRENT_JOBS`, `JOBS_FILE`, `JOB_RETENTION_MAX`, `ADMIN_USER` / `ADMIN_PASSWORD`,
-`CLAUDE_PERMISSION_MODE`, `CLAUDE_MAX_TURNS`, `JOB_TIMEOUT_SECONDS`, `PORT`, `API_KEY`,
+`CLAUDE_PERMISSION_MODE`, `CLAUDE_MAX_TURNS`, `JOB_TIMEOUT_SECONDS`, `JOB_IDLE_TIMEOUT_SECONDS`, `PORT`, `API_KEY`,
 `ORCHESTRATOR_MODEL`, `ORCHESTRATOR_TIMEOUT_SECONDS`, `ORCHESTRATOR_DAILY_TURNS`.

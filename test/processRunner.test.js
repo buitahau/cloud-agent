@@ -91,6 +91,29 @@ test('T10: timeout kills process group — grandchild from [[fake:sleep=30]] is 
   }
 });
 
+test('idle timeout: kills the whole tree (fake claude + grandchild) (AC2)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-'));
+  const pidfile = path.join(dir, 'pids');
+  try {
+    const r = await runProcess({
+      cmd: FAKE_CLAUDE, args: ['-p'], stdin: '[[fake:sleep=30]]',
+      idleTimeoutMs: 300, killGraceMs: 200, env: { ...process.env, FAKE_CLAUDE_PIDFILE: pidfile },
+    });
+    assert.equal(r.idleTimedOut, true);
+    const [selfPid, grandPid] = fs.readFileSync(pidfile, 'utf8').trim().split(' ').map(Number);
+    assert.equal(await waitDead(selfPid), true, 'fake claude still alive');
+    assert.equal(await waitDead(grandPid), true, 'grandchild still alive');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('idle timeout: SIGTERM-ignoring child gets SIGKILL after killGraceMs (AC2)', async () => {
+  const r = await runProcess({ cmd: 'sh', args: ['-c', 'trap "" TERM; sleep 30'], idleTimeoutMs: 200, killGraceMs: 300 });
+  assert.equal(r.idleTimedOut, true);
+  assert.equal(r.signal, 'SIGKILL');
+});
+
 test('SIGTERM-ignoring child gets SIGKILL after killGraceMs', async () => {
   const t0 = Date.now();
   const r = await runProcess({ cmd: 'sh', args: ['-c', 'trap "" TERM; sleep 30'], timeoutMs: 200, killGraceMs: 300 });
@@ -150,4 +173,38 @@ test('markedGroups finds an orphaned process carrying the marker and ignores one
     killGroups(groups, 'SIGKILL');
     killGroups(markedGroups('CLOUD_AGENT_RUN_ID=run-b-xyz'), 'SIGKILL');
   }
+});
+
+test('idle timeout: silent stdout kills the group, sets idleTimedOut + timedOut (AC2)', async () => {
+  const t0 = Date.now();
+  const r = await runProcess({ cmd: FAKE_CLAUDE, args: ['-p'], stdin: '[[fake:idle=30]]', idleTimeoutMs: 400, killGraceMs: 200 });
+  assert.equal(r.idleTimedOut, true);
+  assert.equal(r.timedOut, true);
+  assert.equal(r.aborted, false);
+  assert.ok(Date.now() - t0 < 5000);
+});
+
+test('idle timeout: every stdout chunk resets the timer (AC2)', async () => {
+  // prints a line every 100 ms for ~1.5 s with a 600 ms idle timeout -> never idle
+  const r = await runProcess({ cmd: FAKE_CLAUDE, args: ['-p'], stdin: '[[fake:long=15]]', idleTimeoutMs: 600, killGraceMs: 200 });
+  assert.equal(r.idleTimedOut, false);
+  assert.equal(r.timedOut, false);
+  assert.equal(r.code, 0);
+});
+
+test('idle timeout: stderr output does not reset the timer (AC2)', async () => {
+  const r = await runProcess({
+    cmd: 'sh', args: ['-c', 'for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do echo e >&2; sleep 0.1; done'],
+    idleTimeoutMs: 500, killGraceMs: 200,
+  });
+  assert.equal(r.idleTimedOut, true);
+});
+
+test('idle timeout 0 disables it; the hard cap alone reports timedOut without idleTimedOut (AC2/AC3)', async () => {
+  const off = await runProcess({ cmd: FAKE_CLAUDE, args: ['-p'], stdin: '[[fake:idle=1]]', idleTimeoutMs: 0, killGraceMs: 200 });
+  assert.equal(off.idleTimedOut, false);
+  assert.equal(off.code, 0);
+  const cap = await runProcess({ cmd: 'sleep', args: ['30'], timeoutMs: 200, idleTimeoutMs: 5000, killGraceMs: 200 });
+  assert.equal(cap.timedOut, true);
+  assert.equal(cap.idleTimedOut, false);
 });

@@ -47,7 +47,8 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * @property {string}      claudeBin
  * @property {string}      permissionMode
  * @property {number}      maxTurns
- * @property {number}      timeoutMs              JOB_TIMEOUT_SECONDS * 1000; applies to the claude step only
+ * @property {number}      timeoutMs              JOB_TIMEOUT_SECONDS * 1000 (hard cap); applies to the claude step only
+ * @property {number}      [idleTimeoutMs]        JOB_IDLE_TIMEOUT_SECONDS * 1000; 0/undefined = off; claude step only
  * @property {number}      [killGraceMs]          passed to run (tests use small values)
  * @property {import('./lib/processRunner.js').RunFn} [run=runProcess]
  * @property {NodeJS.ProcessEnv} [baseEnv=process.env]
@@ -75,7 +76,7 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  *  3. parsed = the `result` line seen while streaming (immune to the capture cap) ?? parseClaudeJson(r.stdout)
  *  4. if !parsed && r.stdout.trim(): log last 20 lines of r.stdout prefixed "[claude:stdout] "
  *  5. log summary: "[claude] exit=<code|signal> subtype=<..> turns=<..> cost_usd=<..> duration_ms=<..>"
- *  6. return classifyClaudeRun(r, parsed, timeoutMs); meta.session_id falls back to the init event's
+ *  6. return classifyClaudeRun(r, parsed, timeoutMs, idleTimeoutMs); meta.session_id falls back to the init event's
  *
  * @param {ClaudeRunnerOptions} opts
  * @returns {ClaudeRunner}
@@ -86,6 +87,7 @@ export function createClaudeRunner(opts) {
     permissionMode,
     maxTurns,
     timeoutMs,
+    idleTimeoutMs = 0,
     killGraceMs,
     run = runProcess,
     baseEnv = process.env,
@@ -126,6 +128,7 @@ export function createClaudeRunner(opts) {
           env: buildClaudeEnv(baseEnv, secretEnvNames, runId),
           stdin: prompt,
           timeoutMs,
+          idleTimeoutMs,
           killGraceMs,
           signal,
           lineStdout: true,
@@ -141,7 +144,7 @@ export function createClaudeRunner(opts) {
           `[claude] exit=${exit} subtype=${parsed?.subtype ?? '-'} turns=${parsed?.num_turns ?? '-'}`
           + ` cost_usd=${parsed?.total_cost_usd ?? '-'} duration_ms=${parsed?.duration_ms ?? r.durationMs}`,
         );
-        const out = classifyClaudeRun(r, parsed, timeoutMs);
+        const out = classifyClaudeRun(r, parsed, timeoutMs, idleTimeoutMs);
         if (openTasks.size) {
           for (const [id, desc] of openTasks) safeLog(`[claude] background task still running at the end of the run: ${id}${desc ? ` (${desc})` : ''}`);
           // Marker wins (stays 'asked'); otherwise a "success" with an open background task was cut off.
@@ -164,7 +167,8 @@ export function createClaudeRunner(opts) {
  * Argument vector. The prompt is delivered on STDIN (not argv): avoids argv size limits and prompts that
  * start with "-" being parsed as flags. `claude -p` reads the prompt from stdin when no positional is given.
  *
- * Always: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permissionMode, '--max-turns', String(maxTurns)]
+ * Always: ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', permissionMode]
+ * then '--max-turns', String(maxTurns) unless maxTurns is 0 (no limit)
  * then, for a resume run (resumeSessionId): '--resume', id   (no protocol: the session snapshot already holds it)
  * or, for a new run (sessionId):           '--session-id', id, '--append-system-prompt', PROTOCOL
  * Never -c/--continue: it would pick whatever session was last used in the folder.
@@ -177,8 +181,9 @@ export function createClaudeRunner(opts) {
 export function buildClaudeArgs(p) {
   const args = [
     '-p', '--output-format', 'stream-json', '--verbose',
-    '--permission-mode', p.permissionMode, '--max-turns', String(p.maxTurns),
+    '--permission-mode', p.permissionMode,
   ];
+  if (p.maxTurns !== 0) args.push('--max-turns', String(p.maxTurns)); // 0 = no limit
   if (p.resumeSessionId) args.push('--resume', p.resumeSessionId);
   else if (p.sessionId) args.push('--session-id', p.sessionId, '--append-system-prompt', PROTOCOL);
   return args;
@@ -234,6 +239,7 @@ export function parseClaudeJson(stdout) {
 
 /**
  * Decide the outcome. Order matters:
+ *  0. r.idleTimedOut                 -> 'timeout', error `No output for ${idleTimeoutMs/1000}s; claude process killed`
  *  1. r.timedOut                     -> 'timeout', error `Timed out after ${timeoutMs/1000}s; claude process killed`
  *  2. r.aborted                      -> 'failed',  error 'Aborted: service shutting down'
  *  3. r.spawnError                   -> 'failed',  error `Failed to start claude: ${r.spawnError.message}`
@@ -246,6 +252,7 @@ export function parseClaudeJson(stdout) {
  * @param {import('./lib/processRunner.js').RunResult} r
  * @param {ClaudeJsonResult|null} parsed
  * @param {number} timeoutMs
+ * @param {number} idleTimeoutMs required when r.idleTimedOut may be set; used for the message when r.idleTimedOut
  * @returns {ClaudeOutcome}
  */
 const MAX_ERROR_LENGTH = 2000;
@@ -255,11 +262,12 @@ const lastNonEmptyLine = (text) => {
   return lines.length ? lines[lines.length - 1] : null;
 };
 
-export function classifyClaudeRun(r, parsed, timeoutMs) {
+export function classifyClaudeRun(r, parsed, timeoutMs, idleTimeoutMs = 0) {
   const result = parsed?.result ?? null;
   const meta = toMeta(parsed);
   const fail = (outcome, error) => ({ outcome, result, error, meta });
 
+  if (r.idleTimedOut) return fail('timeout', `No output for ${idleTimeoutMs / 1000}s; claude process killed`);
   if (r.timedOut) return fail('timeout', `Timed out after ${timeoutMs / 1000}s; claude process killed`);
   if (r.aborted) return fail('failed', 'Aborted: service shutting down');
   if (r.spawnError) return fail('failed', `Failed to start claude: ${r.spawnError.message}`);

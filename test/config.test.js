@@ -30,8 +30,9 @@ test('minimal valid env (API_KEY + MASTER_KEY) -> defaults applied', () => {
   assert.equal(c.apiKey, 'k');
   assert.equal(c.claudeBin, 'claude');
   assert.equal(c.claudePermissionMode, 'bypassPermissions');
-  assert.equal(c.claudeMaxTurns, 50);
-  assert.equal(c.jobTimeoutMs, 1_800_000);
+  assert.equal(c.claudeMaxTurns, 300);
+  assert.equal(c.jobTimeoutMs, 21_600_000);
+  assert.equal(c.jobIdleTimeoutMs, 1_800_000);
   assert.equal(c.gitTimeoutMs, 300_000);
   assert.equal(c.logsTailLines, 50);
   assert.equal(c.port, 8080);
@@ -335,4 +336,35 @@ test('EXISTING_SOURCE_ROOTS may not overlap the jobs file directory', () => {
   fs.mkdirSync(jobsDir, { recursive: true });
   const env = { ...BASE, HOME: '/nonexistent-home', EXISTING_SOURCE_ROOTS: jobsDir, JOBS_FILE: path.join(jobsDir, 'j.jsonl') };
   assert.ok(problemsOf(env).some((p) => /inside the jobs file directory \(JOBS_FILE\)/.test(p)));
+});
+
+test('CLAUDE_MAX_TURNS=0 is allowed (no limit); negative and non-integer are problems (AC4)', () => {
+  assert.equal(loadConfig({ ...BASE, CLAUDE_MAX_TURNS: '0' }, { cwd }).claudeMaxTurns, 0);
+  for (const v of ['-1', '1.5', 'abc']) {
+    const problems = problemsOf({ ...BASE, CLAUDE_MAX_TURNS: v });
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /CLAUDE_MAX_TURNS/);
+  }
+});
+
+test('JOB_IDLE_TIMEOUT_SECONDS: 0 = off, N -> ms; negative / non-integer / above the hard cap are problems (AC4)', () => {
+  assert.equal(loadConfig({ ...BASE, JOB_IDLE_TIMEOUT_SECONDS: '0' }, { cwd }).jobIdleTimeoutMs, 0);
+  assert.equal(loadConfig({ ...BASE, JOB_IDLE_TIMEOUT_SECONDS: '60' }, { cwd }).jobIdleTimeoutMs, 60_000);
+  for (const v of ['-1', '1.5', 'abc']) {
+    const problems = problemsOf({ ...BASE, JOB_IDLE_TIMEOUT_SECONDS: v });
+    assert.equal(problems.length, 1);
+    assert.match(problems[0], /JOB_IDLE_TIMEOUT_SECONDS/);
+  }
+  const over = problemsOf({ ...BASE, JOB_TIMEOUT_SECONDS: '100', JOB_IDLE_TIMEOUT_SECONDS: '101' });
+  assert.equal(over.length, 1);
+  assert.match(over[0], /JOB_IDLE_TIMEOUT_SECONDS.*JOB_TIMEOUT_SECONDS/);
+  // unset idle with a small hard cap: the default is clamped to the cap, not a problem
+  assert.equal(loadConfig({ ...BASE, JOB_TIMEOUT_SECONDS: '10' }, { cwd }).jobIdleTimeoutMs, 10_000);
+  // problems are listed together with the others
+  assert.equal(problemsOf({ ...BASE, JOB_TIMEOUT_SECONDS: '10', JOB_IDLE_TIMEOUT_SECONDS: '20', CLAUDE_MAX_TURNS: '-2' }).length, 2);
+});
+
+test('startup config line carries the run limits (AC1)', () => {
+  const r = redactConfig(loadConfig(BASE, { cwd }));
+  assert.deepEqual([r.jobTimeoutMs, r.jobIdleTimeoutMs, r.claudeMaxTurns], [21_600_000, 1_800_000, 300]);
 });

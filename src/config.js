@@ -41,9 +41,10 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {string}      sshKeysDir           SSH_KEYS_DIR (default "/run/ssh-keys", ~-expanded): ssh keys must live inside it
  * @property {string}      claudeBin            CLAUDE_BIN (default "claude")
  * @property {string}      claudePermissionMode CLAUDE_PERMISSION_MODE (default "bypassPermissions"), one of PERMISSION_MODES
- * @property {number}      claudeMaxTurns       CLAUDE_MAX_TURNS (default 50), integer >= 1
+ * @property {number}      claudeMaxTurns       CLAUDE_MAX_TURNS (default 300), integer >= 0 (0 = no limit)
  * @property {boolean}     claudeAuthProbe      CLAUDE_AUTH_PROBE (default true); accepts true/false/1/0/yes/no (case-insensitive)
- * @property {number}      jobTimeoutMs         JOB_TIMEOUT_SECONDS (default 1800) * 1000, integer seconds >= 1
+ * @property {number}      jobTimeoutMs         JOB_TIMEOUT_SECONDS (default 21600) * 1000, hard cap, integer seconds >= 1
+ * @property {number}      jobIdleTimeoutMs     JOB_IDLE_TIMEOUT_SECONDS (default 1800) * 1000, 0 = off, must be <= the hard cap
  * @property {number}      gitTimeoutMs         GIT_TIMEOUT_SECONDS (default 300) * 1000, integer seconds >= 1
  * @property {number}      logsTailLines        LOGS_TAIL_LINES (default 50), integer >= 1
  * @property {number}      port                 PORT (default 8080), integer 0..65535 (0 = ephemeral, used by tests)
@@ -152,8 +153,12 @@ export function loadConfig(env, opts = {}) {
     problems.push(`CLAUDE_PERMISSION_MODE must be one of ${PERMISSION_MODES.join(', ')} (got "${claudePermissionMode}")`);
   }
 
-  const claudeMaxTurns = int('CLAUDE_MAX_TURNS', 50, 1);
-  const jobTimeoutSeconds = int('JOB_TIMEOUT_SECONDS', 1800, 1);
+  const claudeMaxTurns = int('CLAUDE_MAX_TURNS', 300, 0);
+  const jobTimeoutSeconds = int('JOB_TIMEOUT_SECONDS', 21600, 1);
+  const jobIdleTimeoutSeconds = int('JOB_IDLE_TIMEOUT_SECONDS', Math.min(1800, jobTimeoutSeconds), 0); // unset: the default never exceeds a small hard cap
+  if (jobIdleTimeoutSeconds > jobTimeoutSeconds) {
+    problems.push(`JOB_IDLE_TIMEOUT_SECONDS (${jobIdleTimeoutSeconds}) must not exceed JOB_TIMEOUT_SECONDS (${jobTimeoutSeconds})`);
+  }
   const gitTimeoutSeconds = int('GIT_TIMEOUT_SECONDS', 300, 1);
   const logsTailLines = int('LOGS_TAIL_LINES', 50, 1);
   const port = int('PORT', 8080, 0, 65535);
@@ -234,6 +239,7 @@ export function loadConfig(env, opts = {}) {
     claudeMaxTurns,
     claudeAuthProbe,
     jobTimeoutMs: jobTimeoutSeconds * 1000,
+    jobIdleTimeoutMs: jobIdleTimeoutSeconds * 1000,
     gitTimeoutMs: gitTimeoutSeconds * 1000,
     logsTailLines,
     port,

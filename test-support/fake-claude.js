@@ -23,6 +23,8 @@
 //   stderr           3 lines on stderr ("fake stderr line 1..3"), then success
 //   sleep=<sec>      spawns a grandchild `sleep <sec>` (same process group), writes "<selfPid> <grandchildPid>"
 //                    to $FAKE_CLAUDE_PIDFILE if set, waits for it, then success. Used for T10 tree-kill.
+//   idle=<sec>       prints the init line, then nothing for <sec> s, then success (idle-timeout tests)
+//   long=<n>         n assistant lines, 100 ms apart, then success (long run that keeps streaming)
 //   junk             creates junk.txt, junkdir/a.txt, node_modules/keep.txt in cwd and modifies a tracked
 //                    file README.md (appends a line) if present, then success. Used for T12.
 //   pwd              result = process.cwd()
@@ -219,6 +221,22 @@ async function runPrint() {
     case 'stderr':
       process.stderr.write('fake stderr line 1\nfake stderr line 2\nfake stderr line 3\n');
       return emit({ result: `echo: ${prompt}` }, 0);
+    case 'idle': {
+      line(streamLines(prompt)[0]);
+      await sleepMs(Number(arg || '1') * 1000);
+      emit.skipPrelude = true;
+      return emit({ result: `idled ${arg}s` }, 0);
+    }
+    case 'long': {
+      const n = Number(arg || '5');
+      line(streamLines(prompt)[0]);
+      for (let i = 1; i <= n; i++) {
+        line({ type: 'assistant', message: { content: [{ type: 'text', text: `step ${i}` }] } });
+        await sleepMs(100);
+      }
+      emit.skipPrelude = true;
+      return emit({ result: `long ${n}` }, 0);
+    }
     case 'junk': {
       const cwd = process.cwd();
       fs.writeFileSync(path.join(cwd, 'junk.txt'), 'junk\n');

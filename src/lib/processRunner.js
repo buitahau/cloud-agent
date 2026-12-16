@@ -25,6 +25,8 @@ export const POST_KILL_RESOLVE_MS = 2000;
  *                                          ended immediately (child sees EOF; never leave stdin open — claude -p
  *                                          waits on an open stdin).
  * @property {number}   [timeoutMs]         0/undefined = no timeout. On expiry: kill process GROUP, timedOut=true.
+ * @property {number}   [idleTimeoutMs]     0/undefined = off. Kill the group (like timeoutMs) when stdout stays silent this long;
+ *                                          every stdout chunk resets it, stderr does not. Sets idleTimedOut and timedOut.
  * @property {number}   [killGraceMs]       default DEFAULT_KILL_GRACE_MS
  * @property {AbortSignal} [signal]         abort -> kill process group the same way as a timeout, aborted=true
  * @property {(line: string, stream: 'stdout'|'stderr') => void} [onLine]  called per complete line (and the
@@ -40,7 +42,8 @@ export const POST_KILL_RESOLVE_MS = 2000;
  * @property {string|null}  signal      terminating signal name, if any
  * @property {string}       stdout      captured (possibly truncated) utf8
  * @property {string}       stderr      captured (possibly truncated) utf8
- * @property {boolean}      timedOut
+ * @property {boolean}      timedOut     hard cap or idle timeout reached
+ * @property {boolean}      idleTimedOut true when the kill came from idleTimeoutMs (timedOut is then also true)
  * @property {boolean}      aborted
  * @property {boolean}      truncated   true if stdout or stderr hit maxCaptureBytes
  * @property {Error|null}   spawnError  e.g. ENOENT when the binary doesn't exist
@@ -86,6 +89,7 @@ export async function runProcess(opts) {
     env = process.env,
     stdin,
     timeoutMs = 0,
+    idleTimeoutMs = 0,
     killGraceMs = DEFAULT_KILL_GRACE_MS,
     signal,
     onLine,
@@ -99,10 +103,12 @@ export async function runProcess(opts) {
     let stderr = '';
     let truncated = false;
     let timedOut = false;
+    let idleTimedOut = false;
     let aborted = false;
     let settled = false;
     let exited = false;
     /** @type {NodeJS.Timeout|null} */ let timeoutTimer = null;
+    /** @type {NodeJS.Timeout|null} */ let idleTimer = null;
     /** @type {NodeJS.Timeout|null} */ let killTimer = null;
     /** @type {NodeJS.Timeout|null} */ let resolveTimer = null;
     /** @type {import('node:child_process').ChildProcess|null} */ let child = null;
@@ -115,8 +121,8 @@ export async function runProcess(opts) {
     const errSplitter = new LineSplitter((l) => safeLine(l, 'stderr'));
 
     const clearTimers = () => {
-      for (const t of [timeoutTimer, killTimer, resolveTimer]) if (t) clearTimeout(t);
-      timeoutTimer = killTimer = resolveTimer = null;
+      for (const t of [timeoutTimer, idleTimer, killTimer, resolveTimer]) if (t) clearTimeout(t);
+      timeoutTimer = idleTimer = killTimer = resolveTimer = null;
     };
     const onAbort = () => startKill('abort');
 
@@ -133,6 +139,7 @@ export async function runProcess(opts) {
         stdout,
         stderr,
         timedOut,
+        idleTimedOut,
         aborted,
         truncated,
         spawnError,
@@ -144,7 +151,9 @@ export async function runProcess(opts) {
     function startKill(reason) {
       if (killing || settled || !child || child.pid === undefined) return;
       killing = true;
-      if (reason === 'timeout') timedOut = true; else aborted = true;
+      if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      if (reason === 'timeout') timedOut = true;
+      else if (reason === 'idle') { timedOut = true; idleTimedOut = true; } else aborted = true;
       killGroup(child.pid, 'SIGTERM');
       killTimer = setTimeout(() => {
         killGroup(/** @type {number} */ (child?.pid), 'SIGKILL');
@@ -182,7 +191,13 @@ export async function runProcess(opts) {
 
     child.stdout?.setEncoding('utf8');
     child.stderr?.setEncoding('utf8');
+    const armIdle = () => {
+      if (!(idleTimeoutMs > 0) || killing || settled) return;
+      if (idleTimer) clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => startKill('idle'), idleTimeoutMs);
+    };
     child.stdout?.on('data', (chunk) => {
+      armIdle();
       capture('stdout', chunk);
       if (lineStdout) outSplitter.write(chunk);
     });
@@ -210,6 +225,7 @@ export async function runProcess(opts) {
     if (timeoutMs && timeoutMs > 0) {
       timeoutTimer = setTimeout(() => startKill('timeout'), timeoutMs);
     }
+    armIdle();
     if (signal) {
       if (signal.aborted) startKill('abort');
       else signal.addEventListener('abort', onAbort, { once: true });
