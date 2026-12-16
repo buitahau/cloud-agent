@@ -232,7 +232,7 @@ export async function main() {
     homeDir: config.homeDir,
     homeDenied: config.homeDenied,
   });
-  notifier = createNotifier({ chat, requests, repos, logger: console }); // after hydrate(): live transitions only
+  notifier = createNotifier({ chat, requests, repos, store, autoContinueMax: config.autoContinueOnMaxTurns, logger: console }); // after hydrate(): live transitions only
   for (const job of interruptedJobs) notifier.announceInterrupted(job); // the one exception: once per interrupted job that can be resumed
   const runner = createClaudeRunner({
     claudeBin: config.claudeBin,
@@ -242,7 +242,7 @@ export async function main() {
     idleTimeoutMs: config.jobIdleTimeoutMs,
     secretEnvNames,
   });
-  const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs });
+  const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs, autoContinueOnMaxTurns: config.autoContinueOnMaxTurns });
   const cancel = (input) => cancelJob({ store, worker, requests, logger: console }, input);
   const chatActions = createChatActions({
     chatStore, chat, repos, requests,

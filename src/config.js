@@ -42,6 +42,7 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {string}      claudeBin            CLAUDE_BIN (default "claude")
  * @property {string}      claudePermissionMode CLAUDE_PERMISSION_MODE (default "bypassPermissions"), one of PERMISSION_MODES
  * @property {number}      claudeMaxTurns       CLAUDE_MAX_TURNS (default 300), integer >= 0 (0 = no limit)
+ * @property {number}      autoContinueOnMaxTurns  AUTO_CONTINUE_ON_MAX_TURNS (default 2), integer 0-20 (0 = off)
  * @property {boolean}     claudeAuthProbe      CLAUDE_AUTH_PROBE (default true); accepts true/false/1/0/yes/no (case-insensitive)
  * @property {number}      jobTimeoutMs         JOB_TIMEOUT_SECONDS (default 21600) * 1000, hard cap, integer seconds >= 1
  * @property {number}      jobIdleTimeoutMs     JOB_IDLE_TIMEOUT_SECONDS (default 1800) * 1000, 0 = off, must be <= the hard cap
@@ -157,6 +158,7 @@ export function loadConfig(env, opts = {}) {
   }
 
   const claudeMaxTurns = int('CLAUDE_MAX_TURNS', 300, 0);
+  const autoContinueOnMaxTurns = int('AUTO_CONTINUE_ON_MAX_TURNS', 2, 0, 20);
   const jobTimeoutSeconds = int('JOB_TIMEOUT_SECONDS', 21600, 1);
   const jobIdleTimeoutSeconds = int('JOB_IDLE_TIMEOUT_SECONDS', Math.min(1800, jobTimeoutSeconds), 0); // unset: the default never exceeds a small hard cap
   if (jobIdleTimeoutSeconds > jobTimeoutSeconds) {
@@ -250,6 +252,7 @@ export function loadConfig(env, opts = {}) {
     claudeBin: get('CLAUDE_BIN') ?? 'claude',
     claudePermissionMode,
     claudeMaxTurns,
+    autoContinueOnMaxTurns,
     claudeAuthProbe,
     jobTimeoutMs: jobTimeoutSeconds * 1000,
     jobIdleTimeoutMs: jobIdleTimeoutSeconds * 1000,

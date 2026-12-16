@@ -11,7 +11,7 @@ import { createNotifier } from '../src/notifier.js';
 
 const quiet = { error() {}, info() {} };
 
-function setup(fn, { conversations, post, repos } = {}) {
+function setup(fn, { conversations, post, repos, autoContinueMax } = {}) {
   const db = openDb(':memory:');
   try {
     migrate(db);
@@ -19,8 +19,9 @@ function setup(fn, { conversations, post, repos } = {}) {
     const chat = createChatCore({ chatStore, logger: quiet });
     if (post) chat.post = post;
     const requests = createRequestStore({ db });
-    const notifier = createNotifier({ chat, requests, conversations, repos, logger: quiet });
-    const store = createJobStore({ onTransition: (j, f, t) => notifier.onTransition(j, f, t), logger: quiet });
+    let store;
+    const notifier = createNotifier({ chat, requests, conversations, repos, autoContinueMax, store: { get: (id) => store.get(id), chain: (id) => store.chain(id) }, logger: quiet });
+    store = createJobStore({ onTransition: (j, f, t) => notifier.onTransition(j, f, t), logger: quiet });
     const messages = (conv = 'web') => chatStore.listAfter(conv);
     return fn({ store, requests, messages, chatStore, notifier });
   } finally {
@@ -313,3 +314,21 @@ test('task 005 AC5: no line for a cancel without an actor (internal interrupt) o
   assert.deepEqual(messages('project:project-a'), []);
   assert.deepEqual(messages('project:gone'), []);
 }, { repos: REPOS_OF('project-a') }));
+
+test('task 009 AC5: an auto-continued turn-limit stop posts only the continuing line in the project chat', () => setup(({ store, messages }) => {
+  const a = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const next = store.create({ prompt: 'Continue where you stopped.', branch: 'main', repoId: 'project-a', sessionId: a.session_id, resumeOf: a.id, chainOf: a, continueReason: 'auto_continue', handoff: true });
+  finish(store, a, 'failed', { error: 'Reached maximum number of turns (50)', continued_by: next.id });
+  assert.deepEqual(messages('web'), []);
+  const [m, ...rest] = messages('project:project-a');
+  assert.equal(rest.length, 0);
+  assert.equal(m.text, `job ${a.id} hit the turn limit; continuing as run 2 (auto-continue 1/2)`);
+  assert.equal(m.role, 'system');
+}, { repos: { get: () => ({}) }, autoContinueMax: 2 }));
+
+test('task 009 AC5: the last stop of a chain (no continued_by) still posts the request card', () => setup(({ store, requests, messages }) => {
+  const a = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const rid = mkRequest(requests, a, 'max_turns');
+  finish(store, a, 'failed', { attention: { reason: 'max_turns' }, request_id: rid });
+  assert.match(messages('web')[0].text, /needs your answer: it hit the turn limit/);
+}, { repos: { get: () => ({}) }, autoContinueMax: 2 }));

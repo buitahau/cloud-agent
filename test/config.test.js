@@ -401,3 +401,14 @@ test('an EXISTING_SOURCE_ROOTS entry containing EVENTS_DIR is refused', () => {
   const p = problemsOf({ ...BASE, DB_FILE: '/var/db/x.db', WORKSPACE_ROOT: '/var/ws', EVENTS_DIR: path.join(root, 'ev'), EXISTING_SOURCE_ROOTS: root });
   assert.ok(p.some((m) => m.includes('EXISTING_SOURCE_ROOTS') && m.includes('EVENTS_DIR')), p.join('\n'));
 });
+
+test('AUTO_CONTINUE_ON_MAX_TURNS defaults to 2, accepts 0-20, rejects anything else (task 009)', () => {
+  assert.equal(loadConfig({ ...BASE }, { cwd }).autoContinueOnMaxTurns, 2);
+  assert.equal(loadConfig({ ...BASE, AUTO_CONTINUE_ON_MAX_TURNS: '0' }, { cwd }).autoContinueOnMaxTurns, 0);
+  assert.equal(loadConfig({ ...BASE, AUTO_CONTINUE_ON_MAX_TURNS: '20' }, { cwd }).autoContinueOnMaxTurns, 20);
+  for (const v of ['-1', '21', '1.5', 'x']) {
+    const problems = problemsOf({ ...BASE, AUTO_CONTINUE_ON_MAX_TURNS: v });
+    assert.equal(problems.length, 1, v);
+    assert.match(problems[0], /AUTO_CONTINUE_ON_MAX_TURNS/);
+  }
+});

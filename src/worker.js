@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { detectAttention } from './stuckDetector.js';
 import { abandonRequest } from './requestStore.js';
-import { waitsForAnswer } from './jobs.js';
+import { waitsForAnswer, createChainRun } from './jobs.js';
 import { sweepRunProcesses } from './lib/sweep.js';
 import { interruptJob, INTERRUPTED_ERROR } from './interrupted.js';
 
@@ -62,6 +62,8 @@ import { interruptJob, INTERRUPTED_ERROR } from './interrupted.js';
  * @property {number} [killGraceMs]   SIGTERM to SIGKILL delay of the orphan sweep (tests use small values)
  * @property {import('./requestStore.js').RequestStore} [requests]   records a job that needs attention as an input request,
  *           and guards the workspace while a request waits (see pump())
+ * @property {number} [autoContinueOnMaxTurns=0]   AUTO_CONTINUE_ON_MAX_TURNS (task 009): how many times a chain may restart
+ *           itself after a turn-limit stop before the blocking `max_turns` request opens. 0 = off.
  * @property {{ info: Function, warn: Function, error: Function }} [logger=console]
  */
 
@@ -82,7 +84,7 @@ export function createWorker(deps) {
   const repos = deps.repos ?? new Map([['default', { gitSync: deps.gitSync, workspaceDir: deps.workspaceDir }]]);
   /** @type {string[]} */
   const queue = [];
-  /** @type {Map<string, { repoId: string, abort: AbortController, cancelledBy: string|null }>} jobId -> running entry (insertion = start order) */
+  /** @type {Map<string, { repoId: string, abort: AbortController, cancelledBy: string|null, handedOff: boolean }>} jobId -> running entry (insertion = start order) */
   const running = new Map();
   /** @type {Set<string>} */
   const busyRepos = new Set();
@@ -192,15 +194,38 @@ export function createWorker(deps) {
     }
   }
 
+  /**
+   * Start one job. The repo lock is owned per repo, not per job: a run that hands off to its chain run (task 009) keeps
+   * it, so only a run that did not hand off frees it.
+   */
   function start(id, repoId, repo) {
     const abort = new AbortController();
-    const entry = { repoId, abort, cancelledBy: /** @type {string|null} */ (null) };
+    const entry = { repoId, abort, cancelledBy: /** @type {string|null} */ (null), handedOff: false };
     running.set(id, entry);
     busyRepos.add(repoId);
-    const jobDeps = { store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir, killGraceMs: deps.killGraceMs };
+    const jobDeps = {
+      store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir,
+      killGraceMs: deps.killGraceMs, autoContinueOnMaxTurns: deps.autoContinueOnMaxTurns ?? 0,
+      // A disabled or unknown repo does not auto-continue: it opens the normal max_turns request instead.
+      canAutoContinue: () => { const r = repos.get(repoId); return !!r && r.config?.enabled !== false; },
+    };
+    /** @type {string|undefined} */
+    let nextId;
     Promise.resolve()
-      .then(() => processJob(jobDeps, id, abort.signal, () => entry.cancelledBy))
+      .then(async () => { nextId = await processJob(jobDeps, id, abort.signal, () => entry.cancelledBy); })
       .catch((err) => logger.error(`[worker] unexpected error processing ${id}:`, err))
+      .then(() => {
+        if (!nextId) return;
+        // The chain run was created queued with the stopped run's terminal transition. No new slot (this entry is
+        // replaced by the next one) and no pump (the dequeue guard and the busy check do not apply).
+        if (stopped) {
+          interruptQueued(nextId, shutdownReason);
+          return;
+        }
+        entry.handedOff = true;
+        running.delete(id);
+        start(nextId, repoId, repos.get(repoId) ?? repo); // re-read: the repo may have been edited meanwhile
+      })
       .then(() => {
         // In-place project: replace the cached git info so the status shows the job's changes. Fire and forget
         // (forced, so a read that started earlier is not reused): a slow git must not hold the slot or delay shutdown.
@@ -210,7 +235,7 @@ export function createWorker(deps) {
       })
       .finally(() => {
         running.delete(id);
-        busyRepos.delete(repoId);
+        if (!entry.handedOff) busyRepos.delete(repoId);
         if (queue.length && !stopped) schedulePump();
         notifyIdle();
       });
@@ -304,7 +329,7 @@ export function createWorker(deps) {
  * @param {AbortSignal} [signal]
  * @param {() => string|null} [cancelledBy]   who cancelled the job, once someone has. A cancelled run always ends
  *        `cancelled` (also during shutdown), and never creates an input request.
- * @returns {Promise<void>}
+ * @returns {Promise<string|undefined>}   the id of the chain run the worker must start next (auto-continue, task 009), if any
  */
 export async function processJob(deps, id, signal, cancelledBy = () => null) {
   const { store, gitSync, claudeRunner, workspaceDir } = deps;
@@ -415,12 +440,25 @@ export async function processJob(deps, id, signal, cancelledBy = () => null) {
       logger.warn(`[worker] job ${id} ${msg}`);
     }
     const attention = detectAttention({ outcome: out.outcome, result: out.result, meta: out.meta });
+    // A turn-limit stop continues by itself (no request, the chain run takes over the repo lock): `continued_by` goes
+    // into this very transition, so a subscriber never sees the run terminal without it.
+    const auto = attention?.reason === 'max_turns' ? planAutoContinue(deps, id, logger) : null;
     // No await between the insert and the transition: no other job of this project can start before the row exists.
-    const requestId = attention && deps.requests ? recordRequest(deps.requests, job, usedCwd, attention, logger) : null;
-    store.transition(id, out.outcome, {
-      result: out.result, error: out.error, claude: out.meta, attention,
-      ...(requestId === null ? {} : { request_id: requestId }),
-    });
+    const requestId = attention && !auto && deps.requests ? recordRequest(deps.requests, job, usedCwd, attention, logger) : null;
+    try {
+      store.transition(id, out.outcome, {
+        result: out.result, error: out.error, claude: out.meta, attention: auto ? null : attention,
+        ...(requestId === null ? {} : { request_id: requestId }),
+        ...(auto ? auto.prevPatch : {}),
+      });
+    } catch (err) {
+      if (auto) failQueuedRun(store, auto.next.id, logger);
+      throw err;
+    }
+    if (auto) {
+      auditAutoContinue(deps, id, auto, logger);
+      return auto.next.id;
+    }
   } catch (err) {
     logger.error(`[worker] job ${id} internal error:`, err);
     try {
@@ -431,6 +469,50 @@ export async function processJob(deps, id, signal, cancelledBy = () => null) {
     } catch (err2) {
       logger.error(`[worker] job ${id} could not be marked failed:`, err2);
     }
+  }
+}
+
+/** Prompt of the auto-continue run (task 009). */
+export const AUTO_CONTINUE_PROMPT = 'Continue where you stopped.';
+
+/**
+ * Task 009: when the chain still has auto-continues left, create its next run (queued, `handoff`, not in the FIFO).
+ * @returns {{ next: import('./jobStore.js').Job, prevPatch: { continued_by: string }, k: number, limit: number }|null}
+ */
+function planAutoContinue(deps, id, logger) {
+  const limit = deps.autoContinueOnMaxTurns ?? 0;
+  if (limit <= 0 || deps.canAutoContinue?.() === false) return null;
+  try {
+    const { store } = deps;
+    const prev = store.get(id);
+    // Counted from the runs the in-memory store still holds: the 'at most N per chain' limit assumes retention keeps the chain.
+    const used = store.chain(id).filter((j) => j.continue_reason === 'auto_continue').length;
+    if (!prev || !prev.session_id || used >= limit) return null;
+    const made = createChainRun(store, prev, { prompt: AUTO_CONTINUE_PROMPT, reason: 'auto_continue', actor: 'system', handoff: true });
+    return { ...made, k: used + 1, limit };
+  } catch (err) {
+    logger.error(`[worker] job ${id} could not auto-continue (a request opens instead):`, err);
+    return null;
+  }
+}
+
+function failQueuedRun(store, id, logger) {
+  try {
+    if (store.get(id)?.status === STATUS.QUEUED) store.transition(id, STATUS.FAILED, { error: 'could not start the auto-continue run' });
+  } catch (err) {
+    logger.error(`[worker] could not fail job ${id}:`, err);
+  }
+}
+
+/** `job.auto_continue` audit row, actor `system`. Best-effort: the chain already continues. */
+function auditAutoContinue(deps, id, auto, logger) {
+  const job = deps.store.get(id);
+  const details = { job: id, next: auto.next.id, run: auto.next.run_index, auto_continue: `${auto.k}/${auto.limit}` };
+  try {
+    deps.requests?.insertAudit?.({ actor: 'system', action: 'job.auto_continue', repoId: job?.repo_id ?? null, details });
+    logger.info(`[audit] system job.auto_continue ${job?.repo_id} ${JSON.stringify(details)}`);
+  } catch (err) {
+    logger.error(`[worker] could not audit job.auto_continue for ${id}:`, err);
   }
 }
 

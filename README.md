@@ -279,6 +279,10 @@ All three apply to the claude step only (git sync has its own `GIT_TIMEOUT_SECON
   A tool that runs silently longer than this (a long test suite, a background workflow) is killed: raise the value for
   such projects.
 - `CLAUDE_MAX_TURNS` (default `300`) is passed as `--max-turns`; `0` means no limit (the flag is left out).
+- `AUTO_CONTINUE_ON_MAX_TURNS` (default `2`, `0`-`20`, `0` = off): when a run stops at the turn limit, the service starts a
+  resume run of the same session (prompt "Continue where you stopped.") right away, holding the project's lock and
+  without a git sync, at most this many times per chain. The next turn-limit stop opens the blocking `max_turns` request.
+  Each handoff is audited `job.auto_continue` (actor `system`).
 
 Both timeouts end the job `timeout`, which opens an advisory request, so the run can be resumed. Startup prints the
 values in its `Config:` line.
