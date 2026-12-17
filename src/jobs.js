@@ -120,6 +120,11 @@ export async function sendToJob(deps, { id, body, actor, ip = null, repoId }) {
   return { ok: true, id, status: store.get(id)?.status ?? job.status, delivered_via: 'interrupt', next_job_id: nextJobId };
 }
 
+/** The 202 body of the messages routes, built in one place for the public and the admin route. */
+export function toMessageResponse(out) {
+  return { id: out.id, status: out.status, delivered_via: out.delivered_via, next_job_id: out.next_job_id };
+}
+
 /** Answer size limit of answerRequest(). */
 export const MAX_ANSWER_BYTES = 8 * 1024;
 const NOT_OPEN = 'already answered or abandoned';

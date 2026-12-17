@@ -1292,7 +1292,7 @@ test('admin jobs: fresh_run_prefix + answer is exactly the prompt the fresh run 
 
 // ---- admin run + open-request guard (task 006 AC1-AC4) --------------------------------------------------------
 
-async function withRun(fn, { enqueue, insertAudit, workspaceRoot = '/tmp/cloud-agent-test-nonexistent' } = {}) {
+async function withRun(fn, { enqueue, insertAudit, interject, messageHandoffWaitMs, workspaceRoot = '/tmp/cloud-agent-test-nonexistent' } = {}) {
   const db = openDb(':memory:');
   migrate(db);
   const repoStore = createRepoStore({ db, keyRing: createKeyRing(crypto.randomBytes(32)) });
@@ -1300,10 +1300,12 @@ async function withRun(fn, { enqueue, insertAudit, workspaceRoot = '/tmp/cloud-a
   const store = createJobStore();
   const calls = [];
   const cancels = [];
+  const messages = [];
   const errors = [];
   const logger = { ...silent, error: (m) => errors.push(m) };
   const worker = {
     enqueue: enqueue ?? ((id) => calls.push(id)),
+    interject: interject ?? ((id, text, actor) => { messages.push({ id, text, actor }); return { ok: true, via: 'interrupt', next: Promise.resolve('job_next') }; }),
     stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0, poke() {},
     // like the real worker for a queued job; a pulling/running one only records the request (the kill is async)
     cancel: (id, actor) => {
@@ -1319,8 +1321,8 @@ async function withRun(fn, { enqueue, insertAudit, workspaceRoot = '/tmp/cloud-a
   const registry = createRepoRegistry({
     repoStore: { list: () => list, getToken: () => null, tokenInfo: () => null }, workspaceRoot, gitTimeoutMs: 1000,
   });
-  const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, requests, logger, publicDir: ADMIN_FIXTURE });
-  const app = createApp({ config: { apiKey: KEY }, store, worker, repos: registry, requests, logger, adminRouter });
+  const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, requests, logger, publicDir: ADMIN_FIXTURE, messageHandoffWaitMs });
+  const app = createApp({ config: { apiKey: KEY }, store, worker, repos: registry, requests, logger, adminRouter, messageHandoffWaitMs });
   const server = await startServer(app, 0, '127.0.0.1');
   const base = `http://127.0.0.1:${server.address().port}`;
   const run = (body, { repo = 'web', headers = { ...AUTH, 'x-admin-request': '1' } } = {}) => fetch(`${base}/admin/api/repos/${repo}/run`, {
@@ -1328,7 +1330,7 @@ async function withRun(fn, { enqueue, insertAudit, workspaceRoot = '/tmp/cloud-a
   });
   const audit = () => repoStore.listAudit({ limit: 50 }).entries.reverse();
   try {
-    await fn({ base, run, store, calls, cancels, errors, requests, audit });
+    await fn({ base, run, store, calls, cancels, messages, errors, requests, audit });
   } finally {
     server.closeAllConnections?.();
     await new Promise((r) => server.close(r));
@@ -2103,5 +2105,135 @@ test('GET /admin/api/jobs/:id returns chain, also for jobs hydrated from JOBS_FI
     const d9 = await (await get(base, '/admin/api/jobs/job_9', AUTH)).json();
     assert.deepEqual(d9.chain.map((r) => r.id), ['job_9']);
     assert.equal(d9.chain_truncated, true);
+  });
+});
+
+// ---- messages to a running job (interactive-long-running-jobs task 019) ------------------------------------------
+
+const apiMessage = (base, id, body, { repo = 'web', headers = { 'x-api-key': KEY, 'content-type': 'application/json' } } = {}) =>
+  fetch(`${base}/${repo}/run-agent/${id}/messages`, { method: 'POST', headers, body: typeof body === 'string' ? body : JSON.stringify(body) });
+const adminMessage = (base, id, body, headers = { ...AUTH, ...W }) =>
+  fetch(`${base}/admin/api/jobs/${id}/messages`, { method: 'POST', headers, body: JSON.stringify(body) });
+
+async function runningJob(base, store, repo = 'web') {
+  const { id } = await (await post(base, { prompt: 'p' }, undefined, repo)).json();
+  store.transition(id, 'pulling');
+  store.transition(id, 'running');
+  return id;
+}
+
+test('messages (API): a running job answers 202 {id,status,delivered_via,next_job_id}, actor api, audited without the text (AC1)', async () => {
+  await withRun(async ({ base, store, messages, audit }) => {
+    const id = await runningJob(base, store);
+    const res = await apiMessage(base, id, { text: 'use tabs' });
+    assert.equal(res.status, 202);
+    assert.deepEqual(await res.json(), { id, status: 'running', delivered_via: 'interrupt', next_job_id: 'job_next' });
+    assert.deepEqual(messages, [{ id, text: 'use tabs', actor: 'api' }]);
+    const entry = audit().find((e) => e.action === 'job.message');
+    assert.equal(entry.actor, 'api');
+    assert.equal(JSON.stringify(entry).includes('use tabs'), false);
+  });
+});
+
+test('messages (API): next_job_id is null when the handoff is still pending (AC1)', async () => {
+  await withRun(async ({ base, store }) => {
+    const id = await runningJob(base, store);
+    const res = await apiMessage(base, id, { text: 'hi' });
+    assert.equal(res.status, 202);
+    assert.deepEqual(await res.json(), { id, status: 'running', delivered_via: 'interrupt', next_job_id: null });
+  }, { messageHandoffWaitMs: 0, interject: () => ({ ok: true, via: 'interrupt', next: new Promise(() => {}) }) });
+});
+
+test('messages (admin): 202 with the admin user as actor (AC2)', async () => {
+  await withRun(async ({ base, store, messages }) => {
+    const id = await runningJob(base, store);
+    const res = await adminMessage(base, id, { text: 'use tabs' });
+    assert.equal(res.status, 202);
+    assert.deepEqual(await res.json(), { id, status: 'running', delivered_via: 'interrupt', next_job_id: 'job_next' });
+    assert.deepEqual(messages, [{ id, text: 'use tabs', actor: ADMIN.adminUser }]);
+  });
+});
+
+test('messages (admin): 403 without X-Admin-Request, 401 without auth; nothing delivered (AC2, AC3)', async () => {
+  await withRun(async ({ base, store, messages }) => {
+    const id = await runningJob(base, store);
+    assert.equal((await adminMessage(base, id, { text: 'x' }, { ...AUTH, 'content-type': 'application/json' })).status, 403);
+    assert.equal((await adminMessage(base, id, { text: 'x' }, { ...W })).status, 401);
+    assert.deepEqual(messages, []);
+  });
+});
+
+test('messages: 400 for missing, empty, non-string and over-8kB text, on both routes (AC3)', async () => {
+  await withRun(async ({ base, store, messages }) => {
+    const id = await runningJob(base, store);
+    for (const body of [{}, { text: '' }, { text: '   ' }, { text: 5 }, { text: 'x'.repeat(8 * 1024 + 1) }]) {
+      for (const res of [await apiMessage(base, id, body), await adminMessage(base, id, body)]) {
+        assert.equal(res.status, 400);
+        assert.equal(typeof (await res.json()).error, 'string');
+      }
+    }
+    assert.equal((await apiMessage(base, id, { text: 'x'.repeat(8 * 1024) })).status, 202);
+    assert.equal(messages.length, 1);
+  });
+});
+
+test('messages: 404 for an unknown job and, on the public route, another repo\'s job (AC3)', async () => {
+  await withRun(async ({ base, store, messages }) => {
+    const other = await runningJob(base, store, 'api');
+    for (const res of [await apiMessage(base, 'job_missing', { text: 'x' }), await apiMessage(base, other, { text: 'x' }, { repo: 'web' }), await adminMessage(base, 'job_missing', { text: 'x' })]) {
+      assert.equal(res.status, 404);
+      assert.deepEqual(await res.json(), { error: 'job not found' });
+    }
+    assert.equal((await adminMessage(base, other, { text: 'x' })).status, 202); // admin is not repo-scoped
+    assert.equal(messages.length, 1);
+  });
+});
+
+test('messages: 409 for a queued job, a finished job and a disabled project (AC3)', async () => {
+  await withRun(async ({ base, store, messages }) => {
+    const queued = (await (await post(base, { prompt: 'p' })).json()).id;
+    const r1 = await apiMessage(base, queued, { text: 'x' });
+    assert.equal(r1.status, 409);
+    assert.match((await r1.json()).error, /not started yet/);
+
+    const done = await runningJob(base, store);
+    store.transition(done, 'succeeded', { result: 'ok' });
+    const r2 = await adminMessage(base, done, { text: 'x' });
+    assert.equal(r2.status, 409);
+    assert.equal((await r2.json()).error, 'job is not running');
+
+    const off = store.create({ repoId: 'off', prompt: 'p', branch: 'main' });
+    store.transition(off.id, 'pulling');
+    store.transition(off.id, 'running');
+    const r3 = await adminMessage(base, off.id, { text: 'x' });
+    assert.equal(r3.status, 409);
+    assert.equal((await r3.json()).error, 'project disabled');
+    assert.deepEqual(messages, []);
+  });
+});
+
+test('messages: the "not running" 409 carries the open request id, and no request key without one (AC3)', async () => {
+  await withRun(async ({ base, store, requests }) => {
+    const plain = await runningJob(base, store);
+    store.transition(plain, 'succeeded', { result: 'ok' });
+    const withReq = await runningJob(base, store);
+    store.transition(withReq, 'succeeded', { result: 'ok' });
+    const reqId = addRequest(requests, { jobId: withReq }); // a request opened after the first job ended (a new run is blocked while one is open)
+    for (const send of [(id) => apiMessage(base, id, { text: 'x' }), (id) => adminMessage(base, id, { text: 'x' })]) {
+      const a = await send(withReq);
+      assert.equal(a.status, 409);
+      assert.deepEqual(await a.json(), { error: 'job is not running', request: reqId });
+      const b = await send(plain);
+      assert.equal(b.status, 409);
+      assert.deepEqual(await b.json(), { error: 'job is not running' });
+    }
+  });
+});
+
+test('messages (API): needs the API key (AC3)', async () => {
+  await withRun(async ({ base, store, messages }) => {
+    const id = await runningJob(base, store);
+    assert.equal((await apiMessage(base, id, { text: 'x' }, { headers: { 'content-type': 'application/json' } })).status, 401);
+    assert.deepEqual(messages, []);
   });
 });
