@@ -10,6 +10,9 @@ import { waitsForAnswer, createChainRun } from './jobs.js';
 import { sweepRunProcesses } from './lib/sweep.js';
 import { interruptJob, INTERRUPTED_ERROR } from './interrupted.js';
 
+/** Error of a run the worker interrupted on purpose to deliver a message (task 017); the job ends `cancelled` with it. */
+export const INTERRUPT_MESSAGE_ERROR = 'Interrupted to deliver a message';
+
 /**
  * @typedef {Object} Worker
  * @property {(id: string) => void} enqueue
@@ -25,6 +28,14 @@ import { interruptJob, INTERRUPTED_ERROR } from './interrupted.js';
  *           its abort signal fired (process group killed) and becomes `cancelled` when the run has ended and been swept.
  *           A second call while the kill is in progress is a no-op that returns 'pending' (this call started nothing). False: not cancellable
  *           (unknown or already finished).
+ * @property {(id: string, opts?: { reason?: 'message' }) => Promise<{ ok: true, raced: boolean, outcome: string|null }|{ ok: false, reason: string }>} interrupt
+ *           Internal (task 018 uses it; no route). Stop the running claude of a `running` job whose claude has started (init seen) with
+ *           SIGINT to the leader, keeping its session resumable. The run ends `cancelled` with INTERRUPT_MESSAGE_ERROR and
+ *           `interrupted_for: 'message'` (no `cancelled_by`, no input request, no audit, no notifier line), after the end-of-run steps
+ *           (orphan sweep, workspace info). Resolves once the job has ended: { ok: true, raced: false, outcome: 'cancelled' }; if the run
+ *           ended another way first (natural end, a user cancel), that outcome is kept: { ok: true, raced: true, outcome }. Refusals
+ *           ({ ok: false, reason }) signal nothing: not running, claude not started, being cancelled, unknown reason. A repeat call while
+ *           an interrupt is in progress returns the same promise.
  * @property {() => void} poke   schedule a pump now (e.g. after a repo is disabled, so its queued jobs fail right away)
  * @property {(reason?: string) => Promise<void>} shutdown
  *           Stop accepting work: abort every running job's AbortController (claude/git process group gets killed by
@@ -84,7 +95,7 @@ export function createWorker(deps) {
   const repos = deps.repos ?? new Map([['default', { gitSync: deps.gitSync, workspaceDir: deps.workspaceDir }]]);
   /** @type {string[]} */
   const queue = [];
-  /** @type {Map<string, { repoId: string, abort: AbortController, cancelledBy: string|null, handedOff: boolean }>} jobId -> running entry (insertion = start order) */
+  /** @type {Map<string, { repoId: string, abort: AbortController, cancelledBy: string|null, handedOff: boolean, ctl: RunControl }>} jobId -> running entry (insertion = start order) */
   const running = new Map();
   /** @type {Set<string>} */
   const busyRepos = new Set();
@@ -200,7 +211,9 @@ export function createWorker(deps) {
    */
   function start(id, repoId, repo) {
     const abort = new AbortController();
-    const entry = { repoId, abort, cancelledBy: /** @type {string|null} */ (null), handedOff: false };
+    /** @type {RunControl} */
+    const ctl = { handle: null, started: false, interruptFor: null, interrupted: false, waiter: null };
+    const entry = { repoId, abort, cancelledBy: /** @type {string|null} */ (null), handedOff: false, ctl };
     running.set(id, entry);
     busyRepos.add(repoId);
     const jobDeps = {
@@ -212,8 +225,9 @@ export function createWorker(deps) {
     /** @type {string|undefined} */
     let nextId;
     Promise.resolve()
-      .then(async () => { nextId = await processJob(jobDeps, id, abort.signal, () => entry.cancelledBy); })
+      .then(async () => { nextId = await processJob(jobDeps, id, abort.signal, () => entry.cancelledBy, ctl); })
       .catch((err) => logger.error(`[worker] unexpected error processing ${id}:`, err))
+      .then(() => settleInterrupt(store, id, ctl))
       .then(() => {
         if (!nextId) return;
         // The chain run was created queued with the stopped run's terminal transition. No new slot (this entry is
@@ -267,6 +281,24 @@ export function createWorker(deps) {
       notifyIdle();
       return 'cancelled';
     },
+    interrupt(id, { reason = 'message' } = {}) {
+      const entry = running.get(id);
+      const job = store.get(id);
+      if (reason !== 'message') return Promise.resolve({ ok: false, reason: `unsupported interrupt reason "${reason}"` });
+      if (!entry || !job || job.status !== STATUS.RUNNING) return Promise.resolve({ ok: false, reason: 'job is not running' });
+      const { ctl } = entry;
+      if (ctl.waiter) return ctl.waiter.promise; // a repeat: the interrupt is already in progress
+      if (!ctl.started || !ctl.handle) return Promise.resolve({ ok: false, reason: 'claude has not started yet' });
+      if (entry.cancelledBy !== null || entry.abort.signal.aborted) return Promise.resolve({ ok: false, reason: 'job is being cancelled' });
+      /** @type {(v: object) => void} */
+      let resolve = () => {};
+      const promise = new Promise((r) => { resolve = r; });
+      ctl.waiter = { promise, resolve };
+      ctl.interruptFor = reason;
+      // false = the process had already exited: the natural outcome stands and the promise resolves with it.
+      ctl.handle.interrupt();
+      return promise;
+    },
     poke() {
       if (!stopped) schedulePump();
     },
@@ -300,6 +332,23 @@ export function createWorker(deps) {
 }
 
 /**
+ * What the worker keeps about one running claude process (task 017).
+ * @typedef {Object} RunControl
+ * @property {import('./lib/processRunner.js').RunHandle|null} handle   set when the process is spawned
+ * @property {boolean} started        claude reported its init event
+ * @property {'message'|null} interruptFor   why interrupt() was called
+ * @property {boolean} interrupted    the run ended `interrupted` and the job was ended for it
+ * @property {{ promise: Promise<object>, resolve: (v: object) => void }|null} waiter   the pending interrupt() call
+ */
+
+/** Resolves a pending interrupt() once the job has ended: the interrupt took effect, or another outcome got there first. */
+function settleInterrupt(store, id, ctl) {
+  if (!ctl.waiter) return;
+  const outcome = store.get(id)?.status ?? null;
+  ctl.waiter.resolve(ctl.interrupted ? { ok: true, raced: false, outcome } : { ok: true, raced: true, outcome });
+}
+
+/**
  * Run ONE job end-to-end. Never throws. Exported for unit tests.
  *
  *  1. store.transition(id, 'pulling')
@@ -329,9 +378,10 @@ export function createWorker(deps) {
  * @param {AbortSignal} [signal]
  * @param {() => string|null} [cancelledBy]   who cancelled the job, once someone has. A cancelled run always ends
  *        `cancelled` (also during shutdown), and never creates an input request.
+ * @param {RunControl} [ctl]   filled in while the run goes (process handle, claude started) and read by worker.interrupt (task 017)
  * @returns {Promise<string|undefined>}   the id of the chain run the worker must start next (auto-continue, task 009), if any
  */
-export async function processJob(deps, id, signal, cancelledBy = () => null) {
+export async function processJob(deps, id, signal, cancelledBy = () => null, ctl = { handle: null, started: false, interruptFor: null, interrupted: false, waiter: null }) {
   const { store, gitSync, claudeRunner, workspaceDir } = deps;
   const logger = deps.logger ?? console;
   const log = (line) => store.appendLog(id, line);
@@ -404,6 +454,7 @@ export async function processJob(deps, id, signal, cancelledBy = () => null) {
     // kill during the run still leaves it behind (task 007).
     const onRunEvent = (type, data) => {
       onEvent(type, data);
+      if (type === 'init') ctl.started = true;
       if (type !== 'init' || !data?.session_id) return;
       try {
         store.update(id, { cwd: usedCwd, claude: { session_id: data.session_id, total_cost_usd: null, num_turns: null, duration_ms: null, subtype: null, is_error: null } });
@@ -414,7 +465,7 @@ export async function processJob(deps, id, signal, cancelledBy = () => null) {
     let out;
     try {
       const session = resume ? { resumeSessionId: job.session_id } : { sessionId: job.session_id };
-      out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent: onRunEvent, signal, runId: id, ...session });
+      out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent: onRunEvent, signal, runId: id, onHandle: (h) => { ctl.handle = h; }, ...session });
     } finally {
       // Every end path: nothing the agent started outlives its run, before the job leaves running and the lock is freed.
       await sweepRunProcesses(job, { log, killGraceMs: deps.killGraceMs });
@@ -431,6 +482,16 @@ export async function processJob(deps, id, signal, cancelledBy = () => null) {
     if (signal?.aborted && out.outcome !== 'succeeded') {
       const current = store.get(id);
       interruptJob(deps, current, { patch: { result: out.result, claude: out.meta ?? current.claude } });
+      return;
+    }
+    // Stopped on purpose by worker.interrupt (task 017): not a user cancel (no cancelled_by) and no input request. The
+    // session stays resumable: it is already stored on the job (init), `claude` keeps it.
+    if (out.outcome === 'interrupted') {
+      ctl.interrupted = true;
+      store.transition(id, STATUS.CANCELLED, {
+        result: out.result, claude: out.meta ?? store.get(id)?.claude ?? null,
+        error: INTERRUPT_MESSAGE_ERROR, interrupted_for: ctl.interruptFor ?? 'message',
+      });
       return;
     }
     const reported = out.meta?.session_id;

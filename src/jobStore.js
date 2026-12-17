@@ -76,6 +76,8 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     cwd          realpath claude runs in; set with the run's `init` event (task 007), null before
  * @property {{ actor: string, texts: string[] }|null} [pending_message]  a message accepted but not yet handed to a resume
  *           run (task 018); only read here: hydrate turns a leftover one into a resumable request. Present only on records that carry it.
+ * @property {'message'|null} [interrupted_for]  set with status "cancelled" when the worker interrupted the run on purpose (task 017) rather
+ *           than a user cancelling it: `cancelled_by` stays null. Present only on records that carry it.
  * @property {string|null}     session_id   claude session id, assigned at creation (null only for jobs persisted before it existed)
  * @property {string|null}     resume_of    id of the job whose session this one resumes; null for a new run
  * @property {number|null}     fresh_run_of id of the input request this new run answers; null otherwise
@@ -246,7 +248,7 @@ export class IllegalTransitionError extends Error {
  * @param {{ error: Function }}  [opts.logger] default console
  * @returns {JobStore}
  */
-const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id', 'cancelled_by', 'continued_by', 'cwd', 'pending_message']);
+const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id', 'cancelled_by', 'continued_by', 'cwd', 'pending_message', 'interrupted_for']);
 /** update() writes the job to the persistence file at once when it changes one of these (what a resume needs). */
 const PERSISTED_UPDATE_KEYS = Object.freeze(['cwd', 'claude', 'pending_message']);
 
@@ -328,6 +330,7 @@ export function createJobStore(opts = {}) {
       workspace: job.workspace ? { ...job.workspace } : null,
       cwd: job.cwd ?? null,
       ...(job.pending_message !== undefined ? { pending_message: job.pending_message } : {}),
+      ...(job.interrupted_for ? { interrupted_for: job.interrupted_for } : {}),
       session_id: job.session_id,
       resume_of: job.resume_of,
       fresh_run_of: job.fresh_run_of,
@@ -552,6 +555,7 @@ export function createJobStore(opts = {}) {
         request_id: job.request_id,
         actor: job.actor,
         cancelled_by: job.cancelled_by,
+        ...(job.interrupted_for ? { interrupted_for: job.interrupted_for } : {}),
         attention: copyAttention(job.attention),
       };
     },
@@ -585,6 +589,7 @@ export function createJobStore(opts = {}) {
         request_id: job.request_id,
         actor: job.actor,
         cancelled_by: job.cancelled_by,
+        ...(job.interrupted_for ? { interrupted_for: job.interrupted_for } : {}),
       };
     },
 
@@ -655,6 +660,7 @@ export function createJobStore(opts = {}) {
           workspace: r.workspace ?? null,
           cwd: typeof r.cwd === 'string' ? r.cwd : null,
           ...(r.pending_message != null || 'pending_message' in r ? { pending_message: r.pending_message ?? null } : {}),
+          ...(r.interrupted_for ? { interrupted_for: r.interrupted_for } : {}),
           session_id: r.session_id ?? null,
           resume_of: r.resume_of ?? null,
           fresh_run_of: r.fresh_run_of ?? null,

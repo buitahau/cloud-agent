@@ -597,3 +597,22 @@ test('hydrate does not call onEvent for the result event restored for a finished
   assert.deepEqual(seen, []);
   assert.equal(store.readEvents(j.id).events.length, 1);
 });
+
+test('task 017: interrupted_for is set with the cancelled transition, persisted, restored by hydrate and shown by toPublic/toSummary; absent otherwise', () => {
+  const src = createJobStore();
+  const job = src.create({ prompt: 'p', branch: 'main' });
+  src.transition(job.id, 'pulling');
+  src.transition(job.id, 'running');
+  assert.equal('interrupted_for' in src.snapshot(job), false);
+  assert.equal('interrupted_for' in src.toPublic(job), false);
+  src.transition(job.id, 'cancelled', { error: 'Interrupted to deliver a message', interrupted_for: 'message' });
+  assert.equal(job.cancelled_by, null);
+
+  const store = createJobStore();
+  store.hydrate(JSON.parse(JSON.stringify([src.snapshot(job)])));
+  const back = store.get(job.id);
+  for (const view of [src.snapshot(job), back, store.snapshot(back), store.toPublic(back), store.toSummary(back)]) {
+    assert.equal(view.interrupted_for, 'message');
+    assert.equal(view.cancelled_by, null);
+  }
+});

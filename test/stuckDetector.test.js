@@ -78,3 +78,9 @@ test('no AskUserQuestion rule: a tool_use event is ignored (CLI contract item 7)
   const events = [{ type: 'tool_use', data: { name: 'AskUserQuestion', input: { questions: [{ question: 'q' }] } } }];
   assert.equal(detectAttention({ outcome: 'succeeded', result: 'ok', meta: meta(), events }), null);
 });
+
+test('task 017: an interrupted run has no attention, even with a NEEDS_INPUT line, the turn-limit subtype or a session', () => {
+  assert.equal(detectAttention({ outcome: 'interrupted', result: 'NEEDS_INPUT: Use Postgres?\nOPTIONS: a | b', meta: meta() }), null);
+  assert.equal(detectAttention({ outcome: 'interrupted', result: null, meta: meta({ subtype: 'error_max_turns' }) }), null);
+  assert.equal(detectAttention({ outcome: 'interrupted', result: null, meta: meta() }), null);
+});

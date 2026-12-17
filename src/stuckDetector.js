@@ -46,13 +46,14 @@ const attention = (reason, question = null, options = []) => ({
 
 /**
  * @param {Object} run
- * @param {'succeeded'|'failed'|'timeout'} run.outcome
+ * @param {'succeeded'|'failed'|'timeout'|'interrupted'} run.outcome
  * @param {string|null} run.result
  * @param {import('./jobStore.js').ClaudeMeta|null} run.meta   what claude reported; null if it never started
  * @param {object[]} [run.events]   unused (see the header note)
  * @returns {Attention|null}
  */
 export function detectAttention({ outcome, result, meta }) {
+  if (outcome === 'interrupted') return null; // stopped on purpose (task 017): the message that follows is the next step, no input request
   const marker = findMarker(result);
   if (marker) return attention('asked', marker.question, marker.options);
   if (meta?.subtype === 'error_max_turns') return attention('max_turns');

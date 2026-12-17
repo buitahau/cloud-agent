@@ -137,6 +137,7 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
     onTransition(job, _from, to) {
       if (to === 'cancelled') {
         // Project chat only. No cancelled_by = an internal interrupt, which is not a user cancel: no line.
+        if (job.interrupted_for) return; // an interrupt to deliver a message (task 017)
         if (job.cancelled_by && repos?.get(job.repo_id)) post(`project:${job.repo_id}`, { text: `job ${job.id} cancelled by ${job.cancelled_by}`, meta: { job_id: job.id } });
         return;
       }

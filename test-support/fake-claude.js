@@ -34,7 +34,8 @@
 //                    open: reports a background task (system/background_tasks_changed) and leaves it open at the result line,
 //                      with a detached sleeper (own process group) that a sweep must kill; done: the task completes
 //                      (empty list) before the result line; open-orphan: like open, but the sleeper is re-parented away
-//                      from fake claude (`setsid sleep 600 &`); orphan: no background task is reported, only the
+//                      from fake claude (`setsid sleep 600 &`); open-orphan-hang: open-orphan but with the init line printed first, then hangs
+//                      like orphan-hang (an interrupt test: a started run with a task open); orphan: no background task is reported, only the
 //                      re-parented sleeper (an agent-started `nohup`); orphan-hang: orphan, then hangs (timeout tests). The sleeper pid goes to $FAKE_CLAUDE_PIDFILE.
 // With `--output-format stream-json` every mode prints NDJSON: system/init, assistant (thinking + text + tool_use),
 // user (tool_result), then the result line. With `--output-format json` (auth probe) only the result object.
@@ -47,6 +48,12 @@
 //                    `reply` field, {reply: "fake reply: <last prompt line>"}),
 //                    result = the same object as a JSON string. The schema is not validated.
 //   Headless claude has no AskUserQuestion tool, so no mode emits it.
+// SIGINT (contract item 12, task 017): the process stops at once with exit 130 and prints NO result line (the real CLI exits 0 with
+//   an error_during_execution or success result line; the service classifies by "we sent SIGINT", so both must work). Only the
+//   leader gets the signal; its grandchildren (sleep, background sleepers) are left for the orphan sweep, as with a real tool child.
+// If $FAKE_CLAUDE_SESSION_DIR is set, every -p run records its session in <dir>/<session id>.json { session_id, runs, interrupted }
+//   (runs counts the invocations, interrupted is true once a run of it got SIGINT), and the result line carries
+//   fake_session { runs, resumed, previous_interrupted }: so a test can tell that `--resume <id>` continued the interrupted session.
 // If $FAKE_CLAUDE_RECORD is set, appends one JSON line per invocation:
 //   { argv, cwd, stdin, env: { CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY, CLAUDECODE }, envKeys }
 //   (env: values or null; envKeys: sorted names of every variable in its environment, never values)
@@ -124,11 +131,25 @@ function emit(obj, code) {
     session_id: SESSION_ID,
     total_cost_usd: 0,
     permission_denials: [],
+    ...(emit.extra ?? {}),
     ...(Object.values(SESSION_FLAGS).some((v) => v !== null) ? { fake_session_flags: SESSION_FLAGS } : {}),
     ...obj,
   };
   process.stdout.write(STREAM ? JSON.stringify(full) + '\n' : JSON.stringify(full));
   process.exitCode = code;
+}
+
+const sessionFile = () => (process.env.FAKE_CLAUDE_SESSION_DIR ? path.join(process.env.FAKE_CLAUDE_SESSION_DIR, `${SESSION_ID}.json`) : null);
+function readSession() {
+  const f = sessionFile();
+  if (!f) return null;
+  try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; }
+}
+function writeSession(rec) {
+  const f = sessionFile();
+  if (!f) return;
+  fs.mkdirSync(path.dirname(f), { recursive: true });
+  fs.writeFileSync(f, JSON.stringify(rec));
 }
 
 async function runPrint() {
@@ -140,6 +161,17 @@ async function runPrint() {
   }
   record(prompt);
   emit.prompt = prompt;
+
+  const before = readSession();
+  const session = { session_id: SESSION_ID, runs: (before?.runs ?? 0) + 1, interrupted: false };
+  writeSession(session);
+  if (sessionFile()) {
+    emit.extra = { fake_session: { runs: session.runs, resumed: SESSION_FLAGS.resume !== null && before !== null, previous_interrupted: before?.interrupted === true } };
+  }
+  process.on('SIGINT', () => {
+    writeSession({ ...session, interrupted: true });
+    process.exit(130);
+  });
 
   if (process.env.FAKE_CLAUDE_AUTH === 'invalid') {
     return emit({
@@ -180,6 +212,7 @@ async function runPrint() {
       const task = { task_id: 'bg-1', run_id: 'run-1', task_type: 'local_workflow', description: 'fake workflow' };
       const changed = (tasks) => line({ type: 'system', subtype: 'background_tasks_changed', tasks });
       const pidfile = process.env.FAKE_CLAUDE_PIDFILE;
+      if (arg === 'open-orphan-hang') line(streamLines(prompt)[0]); // init first, so the run counts as started
       if (arg !== 'orphan' && arg !== 'orphan-hang') {
         line({ type: 'system', subtype: 'task_started', task_id: task.task_id, run_id: task.run_id, task_type: task.task_type, workflow_name: 'fake' });
         changed([task]);
@@ -188,14 +221,17 @@ async function runPrint() {
         const child = spawn('sleep', ['600'], { stdio: 'ignore', detached: true });
         child.unref();
         if (pidfile) fs.writeFileSync(pidfile, String(child.pid));
-      } else if (arg === 'open-orphan' || arg === 'orphan' || arg === 'orphan-hang') {
+      } else if (arg === 'open-orphan' || arg === 'open-orphan-hang' || arg === 'orphan' || arg === 'orphan-hang') {
         const sh = spawn('sh', ['-c', `setsid sleep 600 & echo $! > "$FAKE_PIDFILE"; exit`], {
           stdio: 'ignore', env: { ...process.env, FAKE_PIDFILE: pidfile ?? '/dev/null' },
         });
         await new Promise((resolve) => sh.on('exit', resolve));
         await sleepMs(100);
       }
-      if (arg === 'orphan-hang') await sleepMs(60_000); // never reaches the result: the timeout kills it
+      if (arg === 'orphan-hang' || arg === 'open-orphan-hang') {
+        if (arg === 'open-orphan-hang') emit.skipPrelude = true;
+        await sleepMs(60_000); // never reaches the result: the timeout kills it
+      }
       if (arg === 'done') changed([]);
       return emit({ result: `background ${arg}` }, 0);
     }

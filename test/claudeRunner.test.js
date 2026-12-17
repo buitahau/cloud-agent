@@ -512,3 +512,110 @@ test('runner: maxTurns 0 -> logged command line has no --max-turns (AC4)', async
     assert.ok(!cmd.includes('--max-turns'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---- interrupted runs (interactive-long-running-jobs task 017 AC2, AC5, AC6) ----
+
+import { runProcess } from '../src/lib/processRunner.js';
+
+test('task 017 AC2: classify checks `interrupted` first, whatever the exit code and with or without a result line', () => {
+  // contract item 12: the real CLI exits 0 with error_during_execution (tool running) or success (only waiting)
+  for (const parsed of [
+    null,
+    resultJson({ subtype: 'error_during_execution', is_error: true, result: undefined }),
+    resultJson(),
+  ]) {
+    for (const code of [0, 1, 130]) {
+      const out = classifyClaudeRun(R({ code, interrupted: true }), parsed, 1000);
+      assert.equal(out.outcome, 'interrupted', JSON.stringify({ parsed, code }));
+    }
+  }
+  const sig = classifyClaudeRun(R({ code: null, signal: 'SIGKILL', interrupted: true }), null, 1000);
+  assert.equal(sig.outcome, 'interrupted'); // escalated to a kill after the grace period
+  assert.equal(classifyClaudeRun(R({ interrupted: true }), resultJson(), 1000).meta.session_id, 's1');
+});
+
+test('task 017 AC2: detectAttention returns nothing for an interrupted run, even with a NEEDS_INPUT line or the turn-limit subtype', () => {
+  const asked = resultJson({ result: 'NEEDS_INPUT: Use Postgres?' });
+  const out = classifyClaudeRun(R({ interrupted: true }), asked, 1000);
+  assert.equal(detectAttention(out), null);
+  const turns = classifyClaudeRun(R({ interrupted: true }), resultJson({ subtype: 'error_max_turns', is_error: true }), 1000);
+  assert.equal(detectAttention(turns), null);
+  assert.equal(detectAttention({ outcome: 'interrupted', result: null, meta: null }), null);
+});
+
+test('task 017 AC2: an interrupted run with an open background task stays interrupted (not the cut-off failure)', async () => {
+  const runner = createClaudeRunner({ ...baseOpts, run: async (o) => {
+    o.onLine(bgLine([{ task_id: 't1' }]), 'stdout');
+    return R({ interrupted: true, stdout: '' });
+  } });
+  const out = await runner.run({ prompt: 'p', cwd: '/' });
+  assert.equal(out.outcome, 'interrupted');
+});
+
+test('task 017 AC2: onHandle gets the process handle; interrupting a fake run ends interrupted with the session id and the cwd untouched', async () => {
+  const cwd = tmpdir();
+  const events = [];
+  let handle = null;
+  const runner = createClaudeRunner({ ...baseOpts, interruptGraceMs: 5000 });
+  const p = runner.run({
+    prompt: '[[fake:long=100]]', cwd, sessionId: '11111111-1111-4111-8111-111111111111',
+    onHandle: (h) => { handle = h; }, onEvent: (t, d) => events.push([t, d]),
+  });
+  for (let i = 0; i < 200 && !events.some(([t]) => t === 'init'); i++) await new Promise((r) => setTimeout(r, 25));
+  assert.ok(handle, 'onHandle was not called');
+  assert.equal(handle.interrupt(), true);
+  const out = await p;
+  assert.equal(out.outcome, 'interrupted');
+  assert.equal(out.meta.session_id, '11111111-1111-4111-8111-111111111111'); // from init: fake exits 130 without a result line
+  assert.equal(out.result, null);
+  assert.equal(detectAttention(out), null);
+  fs.rmSync(cwd, { recursive: true, force: true });
+});
+
+test('task 017 AC6: an interrupted run\'s env still strips ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN and CLAUDE_CODE_OAUTH_TOKEN', async () => {
+  const dir = tmpdir();
+  const rec = path.join(dir, 'rec.jsonl');
+  const events = [];
+  let handle = null;
+  const runner = createClaudeRunner({
+    ...baseOpts,
+    baseEnv: { ...process.env, FAKE_CLAUDE_RECORD: rec, ANTHROPIC_API_KEY: 'x', ANTHROPIC_AUTH_TOKEN: 'y', CLAUDE_CODE_OAUTH_TOKEN: 'z' },
+  });
+  const p = runner.run({ prompt: '[[fake:long=100]]', cwd: dir, onHandle: (h) => { handle = h; }, onEvent: (t) => events.push(t) });
+  for (let i = 0; i < 200 && !events.includes('init'); i++) await new Promise((r) => setTimeout(r, 25));
+  handle.interrupt();
+  assert.equal((await p).outcome, 'interrupted');
+  const [entry] = fs.readFileSync(rec, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(entry.env, { CLAUDE_CODE_OAUTH_TOKEN: null, ANTHROPIC_API_KEY: null, CLAUDECODE: null });
+  assert.ok(!entry.envKeys.includes('ANTHROPIC_AUTH_TOKEN'));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('task 017 AC5: fake claude exits 130 with no result line on SIGINT and records the session so --resume <id> continues it', async () => {
+  const dir = tmpdir();
+  const sessions = path.join(dir, 'sessions');
+  const env = { ...process.env, FAKE_CLAUDE_SESSION_DIR: sessions };
+  const sid = '22222222-2222-4222-8222-222222222222';
+  const args = (extra) => ['-p', '--output-format', 'stream-json', '--verbose', ...extra];
+  let handle = null;
+  let sawInit = false;
+  const first = runProcess({
+    cmd: FAKE_CLAUDE, args: args(['--session-id', sid]), cwd: dir, env, stdin: '[[fake:long=100]]',
+    onSpawn: (h) => { handle = h; }, onLine: (l) => { if (l.includes('"init"')) sawInit = true; },
+  });
+  for (let i = 0; i < 200 && !sawInit; i++) await new Promise((r) => setTimeout(r, 25));
+  handle.interrupt();
+  const r1 = await first;
+  assert.equal(r1.code, 130);
+  assert.equal(r1.interrupted, true);
+  assert.ok(!r1.stdout.includes('"type":"result"'), 'no result line expected');
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(sessions, `${sid}.json`), 'utf8')), { session_id: sid, runs: 1, interrupted: true });
+
+  // resume from a different cwd, like the real CLI
+  const r2 = await runProcess({ cmd: FAKE_CLAUDE, args: args(['--resume', sid]), cwd: os.tmpdir(), env, stdin: 'continue' });
+  assert.equal(r2.code, 0);
+  const result = r2.stdout.trim().split('\n').map((l) => JSON.parse(l)).find((o) => o.type === 'result');
+  assert.equal(result.session_id, sid);
+  assert.deepEqual(result.fake_session, { runs: 2, resumed: true, previous_interrupted: true });
+  fs.rmSync(dir, { recursive: true, force: true });
+});
