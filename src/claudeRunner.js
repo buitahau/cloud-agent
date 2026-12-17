@@ -36,7 +36,7 @@ export const STRIPPED_ENV_VARS = Object.freeze([
 
 /**
  * @typedef {Object} ClaudeOutcome
- * @property {'succeeded'|'failed'|'timeout'} outcome
+ * @property {'succeeded'|'failed'|'timeout'|'interrupted'} outcome   'interrupted': the run ended after handle.interrupt() (task 017)
  * @property {string|null} result     parsed.result if parsed (even on failure), else null
  * @property {string|null} error      null iff outcome === 'succeeded'
  * @property {import('./jobStore.js').ClaudeMeta|null} meta   null if claude reported neither a result nor a session
@@ -50,6 +50,7 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * @property {number}      timeoutMs              JOB_TIMEOUT_SECONDS * 1000 (hard cap); applies to the claude step only
  * @property {number}      [idleTimeoutMs]        JOB_IDLE_TIMEOUT_SECONDS * 1000; 0/undefined = off; claude step only
  * @property {number}      [killGraceMs]          passed to run (tests use small values)
+ * @property {number}      [interruptGraceMs]     passed to run: SIGINT to group kill delay of handle.interrupt() (default 10 s)
  * @property {import('./lib/processRunner.js').RunFn} [run=runProcess]
  * @property {NodeJS.ProcessEnv} [baseEnv=process.env]
  * @property {string[]} [secretEnvNames=[]]   env var names to hide from claude (env vars holding a stored repo token)
@@ -59,9 +60,11 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * @typedef {Object} ClaudeRunner
  * @property {(p: { prompt: string, cwd: string, log?: (line: string) => void,
  *                  onEvent?: (type: string, data: object) => void, signal?: AbortSignal,
- *                  sessionId?: string|null, resumeSessionId?: string|null, runId?: string|null }) => Promise<ClaudeOutcome>} run
+ *                  sessionId?: string|null, resumeSessionId?: string|null, runId?: string|null,
+ *                  onHandle?: (handle: import('./lib/processRunner.js').RunHandle) => void }) => Promise<ClaudeOutcome>} run
  *           sessionId starts a new session with that id; resumeSessionId continues one (it wins). runId (the job id)
- *           is exported to claude as CLOUD_AGENT_RUN_ID for the orphan sweep. Never rejects.
+ *           is exported to claude as CLOUD_AGENT_RUN_ID for the orphan sweep. onHandle receives the process handle right after
+ *           the spawn; handle.interrupt() makes the run end `interrupted` (task 017). Never rejects.
  */
 
 /**
@@ -89,13 +92,14 @@ export function createClaudeRunner(opts) {
     timeoutMs,
     idleTimeoutMs = 0,
     killGraceMs,
+    interruptGraceMs,
     run = runProcess,
     baseEnv = process.env,
     secretEnvNames = [],
   } = opts;
 
   return {
-    async run({ prompt, cwd, log = () => {}, onEvent = () => {}, signal, sessionId = null, resumeSessionId = null, runId = null }) {
+    async run({ prompt, cwd, log = () => {}, onEvent = () => {}, signal, sessionId = null, resumeSessionId = null, runId = null, onHandle }) {
       const safeLog = (line) => { try { log(line); } catch { /* never throw from logging */ } };
       /** @type {ClaudeJsonResult|null} */
       let streamResult = null;
@@ -130,6 +134,8 @@ export function createClaudeRunner(opts) {
           timeoutMs,
           idleTimeoutMs,
           killGraceMs,
+          interruptGraceMs,
+          onSpawn: onHandle,
           signal,
           lineStdout: true,
           onLine: (l, s) => { if (s === 'stderr') safeLog(`[claude:stderr] ${l}`); else onStdoutLine(l); },
@@ -239,6 +245,8 @@ export function parseClaudeJson(stdout) {
 
 /**
  * Decide the outcome. Order matters:
+ * -1. r.interrupted                -> 'interrupted', error 'Interrupted'; whatever the exit code and with or without a
+ *                                      result line (contract item 12: exit 0 with error_during_execution or success). Keeps result and meta.
  *  0. r.idleTimedOut                 -> 'timeout', error `No output for ${idleTimeoutMs/1000}s; claude process killed`
  *  1. r.timedOut                     -> 'timeout', error `Timed out after ${timeoutMs/1000}s; claude process killed`
  *  2. r.aborted                      -> 'failed',  error 'Aborted: service shutting down'
@@ -267,6 +275,7 @@ export function classifyClaudeRun(r, parsed, timeoutMs, idleTimeoutMs = 0) {
   const meta = toMeta(parsed);
   const fail = (outcome, error) => ({ outcome, result, error, meta });
 
+  if (r.interrupted) return fail('interrupted', 'Interrupted');
   if (r.idleTimedOut) return fail('timeout', `No output for ${idleTimeoutMs / 1000}s; claude process killed`);
   if (r.timedOut) return fail('timeout', `Timed out after ${timeoutMs / 1000}s; claude process killed`);
   if (r.aborted) return fail('failed', 'Aborted: service shutting down');

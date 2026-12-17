@@ -2146,3 +2146,245 @@ test('task 009 feature AC26: the auto-continue run\'s env strips the Anthropic/O
     assert.ok(!entries[1].envKeys.includes('ANTHROPIC_AUTH_TOKEN'));
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// ---- interrupt a running claude run (interactive-long-running-jobs task 017) ----
+
+/** A claudeRunner stub: reports init, hands out a handle, and ends when `end(outcome)` is called or the signal aborts. */
+function stubInterruptRunner({ init = true, handleInterrupt = () => true, onAbort = null } = {}) {
+  const d = deferred();
+  const calls = { interrupts: 0 };
+  const runner = {
+    run: async ({ onEvent, onHandle, signal }) => {
+      onHandle({ interrupt: () => { calls.interrupts++; return handleInterrupt(); } });
+      if (init) onEvent('init', { session_id: 'sess-1' });
+      signal?.addEventListener('abort', () => { if (onAbort) d.resolve(onAbort); });
+      return d.promise;
+    },
+  };
+  return { runner, calls, end: (o) => d.resolve(o) };
+}
+const interruptedOut = () => ({ outcome: 'interrupted', result: null, error: 'Interrupted', meta: { session_id: 'sess-1', total_cost_usd: null, num_turns: null, duration_ms: null, subtype: null, is_error: null } });
+
+function interruptSetup(runner, over = {}) {
+  const audits = [];
+  const db = openDb(':memory:');
+  migrate(db);
+  const requests = createRequestStore({ db, insertAudit: (e) => audits.push(e) });
+  const store = createJobStore();
+  const infos = [];
+  const worker = createWorker({
+    store, requests, claudeRunner: runner, gitSync: { sync: async () => ({ commit: 'abc' }) }, workspaceDir: '/ws',
+    logger: { info: (m) => infos.push(m), warn() {}, error() {} }, ...over,
+  });
+  return { db, requests, store, worker, audits, infos };
+}
+
+test('task 017 AC3: interrupt() on a running fake long run ends it cancelled "Interrupted to deliver a message", no request, no audit, cancelled_by null', async () => {
+  const fx = createGitFixture();
+  const db = openDb(':memory:');
+  try {
+    migrate(db);
+    const audits = [];
+    const requests = createRequestStore({ db, insertAudit: (e) => audits.push(e) });
+    const deps = realDeps(fx, { timeoutMs: 60_000, interruptGraceMs: 5000 });
+    const worker = createWorker({ ...deps, requests, killGraceMs: 200 });
+    const job = deps.store.create({ prompt: '[[fake:long=200]]', branch: 'main' });
+    const next = deps.store.create({ prompt: 'next', branch: 'main' });
+    worker.enqueue(job.id);
+    worker.enqueue(next.id);
+    await waitFor(() => deps.store.get(job.id).claude?.session_id);
+    const res = await worker.interrupt(job.id, { reason: 'message' });
+    assert.deepEqual(res, { ok: true, raced: false, outcome: 'cancelled' });
+    assert.equal(job.status, 'cancelled');
+    assert.equal(job.error, 'Interrupted to deliver a message');
+    assert.equal(job.cancelled_by, null);
+    assert.equal(job.interrupted_for, 'message');
+    assert.equal(job.request_id, null);
+    assert.equal(job.attention, null);
+    assert.equal(requests.getByJob(job.id), null);
+    assert.deepEqual(audits, []);
+    assert.equal(job.claude.session_id, job.session_id); // resumable
+    assert.ok(job.cwd);
+    await worker.onIdle();
+    assert.equal(next.status, 'succeeded'); // the repo lock was released
+  } finally { closeDb(db); fx.cleanup(); }
+});
+
+test('task 017 AC3: with background=open-orphan-hang the sleeper is gone before interrupt() resolves (task 002 AC6 sweep)', async () => {
+  const fx = createGitFixture();
+  const pidfile = path.join(fx.workspaceDir, '..', `interrupt-orphan-${crypto.randomUUID()}.pid`);
+  process.env.FAKE_CLAUDE_PIDFILE = pidfile;
+  try {
+    const deps = realDeps(fx, { timeoutMs: 60_000, interruptGraceMs: 5000 });
+    const worker = createWorker({ ...deps, killGraceMs: 200 });
+    const job = deps.store.create({ prompt: '[[fake:background=open-orphan-hang]]', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => fs.existsSync(pidfile) && fs.readFileSync(pidfile, 'utf8').trim() !== '' && deps.store.get(job.id).claude?.session_id);
+    const pid = Number(fs.readFileSync(pidfile, 'utf8'));
+    assert.ok(!gone(pid), 'the sleeper should be running');
+    const res = await worker.interrupt(job.id);
+    assert.equal(res.ok, true);
+    assert.ok(gone(pid), 'the sleeper outlived the interrupt');
+    assert.equal(job.status, 'cancelled');
+    assert.equal(job.error, 'Interrupted to deliver a message');
+    assert.match(deps.store.readLog(job.id).join('\n'), /\[sweep\] killing/);
+  } finally {
+    delete process.env.FAKE_CLAUDE_PIDFILE;
+    try { process.kill(-Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL'); } catch { /* gone */ }
+    fx.cleanup();
+  }
+});
+
+test('task 017 AC3: an interrupted job leaves the end-of-run workspace info in place (in-place project)', async () => {
+  const stub = stubInterruptRunner();
+  const seen = [];
+  const { db, store, worker } = interruptSetup(stub.runner, {
+    gitSync: { inPlace: true, checkFolder: () => '/ws', sync: async () => ({ commit: 'abc', cwd: '/ws', dirty: 2 }), dirtyCount: async () => { seen.push('dirty'); return 5; } },
+  });
+  try {
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => job.status === 'running' && job.claude?.session_id);
+    const p = worker.interrupt(job.id);
+    stub.end(interruptedOut());
+    assert.equal((await p).ok, true);
+    assert.deepEqual(job.workspace, { in_place: true, dirty_before: 2, dirty_after: 5 });
+    assert.equal(job.status, 'cancelled');
+  } finally { closeDb(db); }
+});
+
+test('task 017 AC4: refusals signal nothing: unknown, queued, pulling, running without init, unknown reason', async () => {
+  const gate = deferred();
+  const stub = stubInterruptRunner({ init: false });
+  const { db, store, worker } = interruptSetup(stub.runner, { gitSync: { sync: () => gate.promise } });
+  try {
+    assert.deepEqual(await worker.interrupt('nope'), { ok: false, reason: 'job is not running' });
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    assert.equal((await worker.interrupt(job.id)).ok, false); // not enqueued yet: queued
+    worker.enqueue(job.id);
+    await tick(); await tick();
+    assert.equal(job.status, 'pulling');
+    assert.deepEqual(await worker.interrupt(job.id), { ok: false, reason: 'job is not running' });
+    gate.resolve({ commit: 'abc' });
+    await waitFor(() => job.status === 'running');
+    // running, but claude has not reported init
+    assert.deepEqual(await worker.interrupt(job.id), { ok: false, reason: 'claude has not started yet' });
+    assert.equal((await worker.interrupt(job.id, { reason: 'other' })).ok, false);
+    assert.equal(stub.calls.interrupts, 0);
+    assert.equal(job.status, 'running');
+    stub.end(okOutcome());
+    await worker.onIdle();
+    assert.equal(job.status, 'succeeded');
+    assert.deepEqual(await worker.interrupt(job.id), { ok: false, reason: 'job is not running' }); // finished
+  } finally { closeDb(db); }
+});
+
+test('task 017 AC4: the run ends by itself before the signal takes effect: the natural outcome is kept and interrupt resolves raced', async () => {
+  const stub = stubInterruptRunner({ handleInterrupt: () => false }); // the process had just exited
+  const { db, store, worker, requests } = interruptSetup(stub.runner);
+  try {
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => job.claude?.session_id);
+    const p = worker.interrupt(job.id);
+    stub.end({ ...okOutcome('done'), meta: { ...okOutcome().meta, session_id: job.session_id } });
+    assert.deepEqual(await p, { ok: true, raced: true, outcome: 'succeeded' });
+    assert.equal(job.status, 'succeeded');
+    assert.equal(job.result, 'done');
+    assert.equal(job.interrupted_for, undefined);
+    assert.equal(requests.getByJob(job.id), null);
+  } finally { closeDb(db); }
+});
+
+test('task 017 AC4: a natural failure that wins keeps its outcome and request (raced)', async () => {
+  const stub = stubInterruptRunner({ handleInterrupt: () => false });
+  const { db, store, worker, requests } = interruptSetup(stub.runner);
+  try {
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => job.claude?.session_id);
+    const p = worker.interrupt(job.id);
+    stub.end({ outcome: 'failed', result: null, error: 'boom', meta: { ...okOutcome().meta, session_id: 'sess-1' } });
+    assert.deepEqual(await p, { ok: true, raced: true, outcome: 'failed' });
+    assert.equal(requests.getByJob(job.id).reason, 'failed');
+  } finally { closeDb(db); }
+});
+
+test('task 017: a repeat interrupt() while one is in progress returns the same promise and signals once', async () => {
+  const stub = stubInterruptRunner();
+  const { db, store, worker } = interruptSetup(stub.runner);
+  try {
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => job.claude?.session_id);
+    const a = worker.interrupt(job.id);
+    const b = worker.interrupt(job.id);
+    assert.equal(a, b);
+    stub.end(interruptedOut());
+    assert.deepEqual(await a, { ok: true, raced: false, outcome: 'cancelled' });
+    assert.equal(stub.calls.interrupts, 1);
+  } finally { closeDb(db); }
+});
+
+test('task 017: a cancel during an interrupt wins: cancelled by the user, with cancelled_by; interrupt resolves raced', async () => {
+  const stub = stubInterruptRunner({ handleInterrupt: () => true, onAbort: interruptedOut() });
+  const { db, store, worker } = interruptSetup(stub.runner);
+  try {
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => job.claude?.session_id);
+    const p = worker.interrupt(job.id); // the signal is out, the process is still going
+    assert.equal(worker.cancel(job.id, 'ops'), 'cancelled');
+    assert.deepEqual(await p, { ok: true, raced: true, outcome: 'cancelled' });
+    assert.deepEqual([job.status, job.error, job.cancelled_by, job.interrupted_for], ['cancelled', 'Cancelled by ops', 'ops', undefined]);
+  } finally { closeDb(db); }
+});
+
+test('task 017: interrupt() of a job that is already being cancelled is refused', async () => {
+  const stub = stubInterruptRunner({ onAbort: interruptedOut() });
+  const { db, store, worker } = interruptSetup(stub.runner);
+  try {
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => job.claude?.session_id);
+    worker.cancel(job.id, 'ops');
+    assert.deepEqual(await worker.interrupt(job.id), { ok: false, reason: 'job is being cancelled' });
+    assert.equal(stub.calls.interrupts, 0);
+    await worker.onIdle();
+    assert.equal(job.cancelled_by, 'ops');
+  } finally { closeDb(db); }
+});
+
+test('task 017: no [audit] log line is written for an interrupt', async () => {
+  const stub = stubInterruptRunner();
+  const { db, store, worker, infos, audits } = interruptSetup(stub.runner);
+  try {
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => job.claude?.session_id);
+    const p = worker.interrupt(job.id);
+    stub.end(interruptedOut());
+    await p;
+    assert.deepEqual(infos.filter((m) => String(m).includes('[audit]')), []);
+    assert.deepEqual(audits, []);
+  } finally { closeDb(db); }
+});
+
+test('task 017 AC6: an interrupted worker run still strips the Anthropic and OAuth variables from the env', async () => {
+  const fx = createGitFixture();
+  const rec = path.join(fx.workspaceDir, '..', `rec-${crypto.randomUUID()}.jsonl`);
+  try {
+    const deps = realDeps(fx, {
+      timeoutMs: 60_000,
+      baseEnv: { ...process.env, FAKE_CLAUDE_RECORD: rec, ANTHROPIC_API_KEY: 'x', ANTHROPIC_AUTH_TOKEN: 'y', CLAUDE_CODE_OAUTH_TOKEN: 'z' },
+    });
+    const worker = createWorker({ ...deps, killGraceMs: 200 });
+    const job = deps.store.create({ prompt: '[[fake:long=200]]', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => deps.store.get(job.id).claude?.session_id);
+    assert.equal((await worker.interrupt(job.id)).ok, true);
+    const [entry] = fs.readFileSync(rec, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.deepEqual(entry.env, { CLAUDE_CODE_OAUTH_TOKEN: null, ANTHROPIC_API_KEY: null, CLAUDECODE: null });
+    assert.ok(!entry.envKeys.includes('ANTHROPIC_AUTH_TOKEN'));
+  } finally { fx.cleanup(); }
+});

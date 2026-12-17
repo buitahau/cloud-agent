@@ -208,3 +208,71 @@ test('idle timeout 0 disables it; the hard cap alone reports timedOut without id
   assert.equal(cap.timedOut, true);
   assert.equal(cap.idleTimedOut, false);
 });
+
+// ---- interrupt (interactive-long-running-jobs task 017 AC1) ----
+
+test('task 017 AC1: handle.interrupt() sends SIGINT to the leader only; a tool child in the group gets no signal', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-int-'));
+  const pidfile = path.join(dir, 'pids');
+  // leader: handles SIGINT (exit 130); child: same group, would die of SIGINT if the group got it
+  const script = `sleep 30 >/dev/null 2>&1 & echo "$$ $!" > ${pidfile}; trap 'exit 130' INT; wait`;
+  let handle;
+  try {
+    const p = runProcess({ cmd: 'sh', args: ['-c', script], onSpawn: (h) => { handle = h; }, killGraceMs: 200, interruptGraceMs: 5000 });
+    for (let i = 0; i < 200 && !(fs.existsSync(pidfile) && fs.readFileSync(pidfile, 'utf8').includes(' ')); i++) await new Promise((r) => setTimeout(r, 25));
+    const [, childPid] = fs.readFileSync(pidfile, 'utf8').trim().split(' ').map(Number);
+    assert.equal(handle.interrupt(), true);
+    const r = await p;
+    assert.equal(r.interrupted, true);
+    assert.equal(r.code, 130);
+    assert.equal(r.timedOut, false);
+    assert.equal(r.aborted, false);
+    assert.ok(isAlive(childPid), 'the child in the group must not receive the SIGINT');
+    killGroup(childPid, 'SIGKILL'); process.kill(childPid, 'SIGKILL');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('task 017 AC1: a leader that ignores SIGINT is escalated to SIGTERM/SIGKILL on the group after the grace period', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pr-int-'));
+  const pidfile = path.join(dir, 'pids');
+  // ignores INT and TERM; its child ignores nothing. Only SIGKILL stops the leader.
+  const script = `trap '' INT TERM; sleep 30 & echo "$$ $!" > ${pidfile}; while true; do sleep 1; done`;
+  let handle;
+  try {
+    const t0 = Date.now();
+    const p = runProcess({ cmd: 'sh', args: ['-c', script], onSpawn: (h) => { handle = h; }, killGraceMs: 300, interruptGraceMs: 400 });
+    for (let i = 0; i < 200 && !(fs.existsSync(pidfile) && fs.readFileSync(pidfile, 'utf8').includes(' ')); i++) await new Promise((r) => setTimeout(r, 25));
+    const [leaderPid, childPid] = fs.readFileSync(pidfile, 'utf8').trim().split(' ').map(Number);
+    handle.interrupt();
+    await new Promise((r) => setTimeout(r, 200));
+    assert.ok(isAlive(leaderPid), 'still inside the grace period: nothing but the SIGINT was sent');
+    const r = await p;
+    const took = Date.now() - t0;
+    assert.equal(r.interrupted, true);
+    assert.equal(r.signal, 'SIGKILL');
+    assert.equal(r.timedOut, false);
+    assert.equal(r.aborted, false);
+    assert.ok(took >= 600, `escalated too early (${took} ms)`);
+    assert.ok(await waitDead(leaderPid) && await waitDead(childPid), 'the whole group must be gone');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('task 017 AC1: interrupt() returns false after the process exited; a repeat call is a no-op that returns true', async () => {
+  let handle;
+  const r = await runProcess({ cmd: 'sh', args: ['-c', 'exit 0'], onSpawn: (h) => { handle = h; } });
+  assert.equal(r.interrupted, false);
+  assert.equal(handle.interrupt(), false);
+
+  let h2;
+  const p = runProcess({ cmd: 'sh', args: ['-c', "trap 'exit 130' INT; while true; do sleep 0.05; done"], onSpawn: (h) => { h2 = h; } });
+  await new Promise((res) => setTimeout(res, 150));
+  assert.equal(h2.interrupt(), true);
+  assert.equal(h2.interrupt(), true);
+  assert.equal((await p).interrupted, true);
+});
+
+test('task 017 AC1: a throwing onSpawn is swallowed; without interrupt() the result has interrupted false', async () => {
+  const r = await runProcess({ cmd: 'sh', args: ['-c', 'echo hi'], onSpawn: () => { throw new Error('boom'); } });
+  assert.equal(r.stdout, 'hi\n');
+  assert.equal(r.interrupted, false);
+});

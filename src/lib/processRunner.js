@@ -12,6 +12,11 @@ import { LineSplitter } from './logBuffer.js';
 export const DEFAULT_MAX_CAPTURE_BYTES = 10 * 1024 * 1024;
 /** Default delay between SIGTERM and SIGKILL when killing a process group. */
 export const DEFAULT_KILL_GRACE_MS = 5000;
+/**
+ * After a SIGINT sent by handle.interrupt(), how long the leader may take to exit before the group is killed the way
+ * a timeout does (SIGTERM, then SIGKILL after killGraceMs). Contract item 12 saw an exit within 1 s; this is the margin.
+ */
+export const DEFAULT_INTERRUPT_GRACE_MS = 10_000;
 /** After SIGKILL, if 'close' still hasn't fired after this long, resolve anyway (destroy stdio). */
 export const POST_KILL_RESOLVE_MS = 2000;
 
@@ -28,12 +33,23 @@ export const POST_KILL_RESOLVE_MS = 2000;
  * @property {number}   [idleTimeoutMs]     0/undefined = off. Kill the group (like timeoutMs) when stdout stays silent this long;
  *                                          every stdout chunk resets it, stderr does not. Sets idleTimedOut and timedOut.
  * @property {number}   [killGraceMs]       default DEFAULT_KILL_GRACE_MS
+ * @property {number}   [interruptGraceMs]  default DEFAULT_INTERRUPT_GRACE_MS: time between handle.interrupt() (SIGINT) and the group kill
+ * @property {(handle: RunHandle) => void} [onSpawn]  called once, right after the process was spawned (not on a spawn failure).
+ *                                          Exceptions it throws are swallowed.
  * @property {AbortSignal} [signal]         abort -> kill process group the same way as a timeout, aborted=true
  * @property {(line: string, stream: 'stdout'|'stderr') => void} [onLine]  called per complete line (and the
  *                                          final partial line at exit). Exceptions thrown by onLine are swallowed.
  * @property {boolean}  [lineStdout=true]   if false, stdout is captured but not passed to onLine (claude's
  *                                          JSON blob is one huge line; we don't want it line-logged)
  * @property {number}   [maxCaptureBytes]   default DEFAULT_MAX_CAPTURE_BYTES
+ */
+
+/**
+ * @typedef {Object} RunHandle
+ * @property {() => boolean} interrupt  SIGINT to the leader pid ONLY (tool children in the group get no signal); if the leader has
+ *           not exited after interruptGraceMs, escalate to SIGTERM and then SIGKILL on the group, as a timeout does. Returns false
+ *           (and signals nothing) when the process has already exited or is being killed; true otherwise (also on a repeat call).
+ *           The result then has `interrupted: true`, whatever the exit code.
  */
 
 /**
@@ -45,6 +61,7 @@ export const POST_KILL_RESOLVE_MS = 2000;
  * @property {boolean}      timedOut     hard cap or idle timeout reached
  * @property {boolean}      idleTimedOut true when the kill came from idleTimeoutMs (timedOut is then also true)
  * @property {boolean}      aborted
+ * @property {boolean}      interrupted  handle.interrupt() signalled the process (it may still have ended by itself first)
  * @property {boolean}      truncated   true if stdout or stderr hit maxCaptureBytes
  * @property {Error|null}   spawnError  e.g. ENOENT when the binary doesn't exist
  * @property {number}       durationMs
@@ -91,6 +108,8 @@ export async function runProcess(opts) {
     timeoutMs = 0,
     idleTimeoutMs = 0,
     killGraceMs = DEFAULT_KILL_GRACE_MS,
+    interruptGraceMs = DEFAULT_INTERRUPT_GRACE_MS,
+    onSpawn,
     signal,
     onLine,
     lineStdout = true,
@@ -105,12 +124,14 @@ export async function runProcess(opts) {
     let timedOut = false;
     let idleTimedOut = false;
     let aborted = false;
+    let interrupted = false;
     let settled = false;
     let exited = false;
     /** @type {NodeJS.Timeout|null} */ let timeoutTimer = null;
     /** @type {NodeJS.Timeout|null} */ let idleTimer = null;
     /** @type {NodeJS.Timeout|null} */ let killTimer = null;
     /** @type {NodeJS.Timeout|null} */ let resolveTimer = null;
+    /** @type {NodeJS.Timeout|null} */ let interruptTimer = null;
     /** @type {import('node:child_process').ChildProcess|null} */ let child = null;
 
     const safeLine = (line, stream) => {
@@ -121,8 +142,8 @@ export async function runProcess(opts) {
     const errSplitter = new LineSplitter((l) => safeLine(l, 'stderr'));
 
     const clearTimers = () => {
-      for (const t of [timeoutTimer, idleTimer, killTimer, resolveTimer]) if (t) clearTimeout(t);
-      timeoutTimer = idleTimer = killTimer = resolveTimer = null;
+      for (const t of [timeoutTimer, idleTimer, killTimer, resolveTimer, interruptTimer]) if (t) clearTimeout(t);
+      timeoutTimer = idleTimer = killTimer = resolveTimer = interruptTimer = null;
     };
     const onAbort = () => startKill('abort');
 
@@ -141,6 +162,7 @@ export async function runProcess(opts) {
         timedOut,
         idleTimedOut,
         aborted,
+        interrupted,
         truncated,
         spawnError,
         durationMs: Date.now() - started,
@@ -152,8 +174,10 @@ export async function runProcess(opts) {
       if (killing || settled || !child || child.pid === undefined) return;
       killing = true;
       if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+      if (interruptTimer) { clearTimeout(interruptTimer); interruptTimer = null; }
       if (reason === 'timeout') timedOut = true;
-      else if (reason === 'idle') { timedOut = true; idleTimedOut = true; } else aborted = true;
+      else if (reason === 'idle') { timedOut = true; idleTimedOut = true; } else if (reason === 'abort') aborted = true;
+      // reason 'interrupt': the SIGINT grace ran out; the result keeps `interrupted` and no other flag
       killGroup(child.pid, 'SIGTERM');
       killTimer = setTimeout(() => {
         killGroup(/** @type {number} */ (child?.pid), 'SIGKILL');
@@ -216,6 +240,21 @@ export async function runProcess(opts) {
       if (killing && child?.pid !== undefined) killGroup(child.pid, 'SIGKILL');
     });
     child.on('close', (code, sig) => finish(code, sig));
+
+    if (onSpawn) {
+      /** @type {RunHandle} */
+      const handle = {
+        interrupt() {
+          if (settled || exited || killing || !child || child.pid === undefined) return false;
+          if (interrupted) return true;
+          interrupted = true;
+          try { process.kill(child.pid, 'SIGINT'); } catch { /* ESRCH: it just exited */ }
+          interruptTimer = setTimeout(() => startKill('interrupt'), interruptGraceMs);
+          return true;
+        },
+      };
+      try { onSpawn(handle); } catch { /* swallowed by contract */ }
+    }
 
     if (child.stdin) {
       if (stdin !== undefined) child.stdin.end(stdin);

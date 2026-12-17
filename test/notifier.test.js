@@ -315,6 +315,18 @@ test('task 005 AC5: no line for a cancel without an actor (internal interrupt) o
   assert.deepEqual(messages('project:gone'), []);
 }, { repos: REPOS_OF('project-a') }));
 
+test('task 017 AC3: an interrupted run (cancelled, interrupted_for, no cancelled_by) posts nothing; even one with an actor posts nothing', () => setup(({ store, messages }) => {
+  const a = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  store.transition(a.id, 'pulling');
+  store.transition(a.id, 'running');
+  store.transition(a.id, 'cancelled', { error: 'Interrupted to deliver a message', interrupted_for: 'message' });
+  assert.deepEqual(messages('web'), []);
+  assert.deepEqual(messages('project:project-a'), []);
+  const b = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  store.transition(b.id, 'cancelled', { error: 'Interrupted to deliver a message', interrupted_for: 'message', cancelled_by: 'ops' });
+  assert.deepEqual(messages('project:project-a'), []);
+}, { repos: REPOS_OF('project-a') }));
+
 test('task 009 AC5: an auto-continued turn-limit stop posts only the continuing line in the project chat', () => setup(({ store, messages }) => {
   const a = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
   const next = store.create({ prompt: 'Continue where you stopped.', branch: 'main', repoId: 'project-a', sessionId: a.session_id, resumeOf: a.id, chainOf: a, continueReason: 'auto_continue', handoff: true });
