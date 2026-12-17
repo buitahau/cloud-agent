@@ -6,7 +6,7 @@
 import express from 'express';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { validateJobListQuery } from './lib/validate.js';
-import { submitJob, cancelJob, answerRequest } from './jobs.js';
+import { submitJob, cancelJob, answerRequest, sendToJob, toMessageResponse } from './jobs.js';
 import { toPublicRequest } from './requestStore.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { createProjectEvents, ADMIN_ONLY_TYPES } from './projectEvents.js';
@@ -62,6 +62,8 @@ export function formatSse(evt) {
  *    - GET  /<repo>/run-agent/:id      -> 200 store.toPublic(job); 404 { error: 'job not found' } if unknown OR the
  *                                         job belongs to another repo
  *    - POST /<repo>/run-agent/:id/cancel -> 202 { id, status }; 409 { error: 'job already finished' }; 404 unknown job / other repo
+ *    - POST /<repo>/run-agent/:id/messages { text } -> 202 { id, status, delivered_via, next_job_id } (sendToJob; actor `api`);
+ *          400 bad text, 404 unknown job / other repo, 409 not started / not running / project disabled
  *    - GET  /<repo>/run-agent/:id/events   Server-Sent Events (see createSseHandler)
  *  - /<repo>/requests...                  (x-api-key, then repo check as above; only when deps.requests)
  *    - GET  /<repo>/requests?state=      -> 200 { requests: PublicRequest[] } newest first, max 100; bad state -> 400
@@ -158,6 +160,20 @@ export function createApp(deps) {
       return;
     }
     res.status(202).json({ id: out.job.id, status: out.job.status });
+  });
+
+  repoRouter.post('/:id/messages', async (req, res, next) => {
+    try {
+      const out = await sendToJob(
+        { store, worker, requests: deps.requests, repos, logger, messageHandoffWaitMs: deps.messageHandoffWaitMs },
+        { id: req.params.id, repoId: req.params.repo, body: req.body, actor: 'api', ip: req.ip ?? null },
+      );
+      if (!out.ok) {
+        res.status(out.status).json(out.body);
+        return;
+      }
+      res.status(202).json(toMessageResponse(out));
+    } catch (err) { next(err); }
   });
 
   repoRouter.get('/:id/events', sse);

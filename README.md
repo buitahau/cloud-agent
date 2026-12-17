@@ -289,7 +289,7 @@ values in its `Config:` line.
 
 ### Messages to a running job
 
-`jobs.sendToJob` (the HTTP routes and the chat/UI follow in later tasks) delivers a message to a `running` job (if claude is still starting, the interrupt waits until it is up). It interrupts the running claude (SIGINT to the leader only) and continues the same session with the
+`jobs.sendToJob` (behind the two HTTP routes below; the chat/UI follow in later tasks) delivers a message to a `running` job (if claude is still starting, the interrupt waits until it is up). It interrupts the running claude (SIGINT to the leader only) and continues the same session with the
 message as the next prompt ("Message from <actor> while you were working: ... Take this into account and continue the task.").
 The interrupted run ends `cancelled` (`interrupted_for: "message"`, `cancelled_by` stays empty, no cancel audit row, no chat
 line) with `continued_by` pointing at the new run (`continue_reason: "message"`). The new run starts at once through the
@@ -303,6 +303,18 @@ project waits until the chain ends.
 - A second message before the new run has started claude is added to the same prompt; one sent later interrupts that run.
 - If the run ends by itself first, its outcome is kept and the message still starts the next run (or answers the
   request the run opened).
+- HTTP: `POST /<repo>/run-agent/<id>/messages` (header `x-api-key`, actor `api`) and `POST /admin/api/jobs/<id>/messages`
+  (Basic auth plus `X-Admin-Request: 1`, 403 without it; actor is the admin user). Body `{"text": "..."}` (JSON limit 1 MB, text 1 byte to 8 kB);
+  401 without credentials; the public route answers 404 for a job of another repo.
+  **202 means accepted: the agent receives the message as its next turn** (not that it has finished). The answer is
+  `{ id, status, delivered_via, next_job_id }`; `next_job_id` is null when the handoff had not finished within 2 s; then follow `message.delivered` on `GET /<repo>/events` or refetch the job's chain.
+  ```bash
+  curl -X POST https://HOST/web/run-agent/$JOB/messages -H "x-api-key: $API_KEY" \
+    -H 'content-type: application/json' -d '{"text":"use tabs, not spaces"}'
+  curl -X POST https://HOST/admin/api/jobs/$JOB/messages -u admin:$ADMIN_PASSWORD -H 'X-Admin-Request: 1' \
+    -H 'content-type: application/json' -d '{"text":"use tabs, not spaces"}'
+  ```
+  Every accepted message writes the `job.message` audit entry (actor, ip, `{job, next_job, bytes}`, never the text).
 - Open background tasks (for example a workflow the agent started) are stopped before the handoff; the old run gets a
   `warning` event and the new prompt ends with "Your background task <name> was stopped; restart it if still needed.".
 - Durable: the message is stored on the job (`pending_message`, written to `JOBS_FILE`) before the call returns. If the service
@@ -611,7 +623,7 @@ write-only: the dashboard shows only `…<last 4>`.
 bookmarked and shared. Admins can read every job's prompt, result and log. Basic auth sends the password with every
 request, so put TLS (a reverse proxy) in front of anything that isn't localhost. The dashboard's JSON API is
 under `/admin/api/` (`summary`, `repos`, `repos/<id>`, `jobs?repo=&status=&limit=&before=`, `jobs/<id>`,
-`jobs/<id>/events`, `audit?repo=&limit=&before=`; `POST jobs/<id>/cancel` cancels a job like the API route above, answers `202 {id, status}` / 409 / 404, and needs `X-Admin-Request: 1`). Job rows there add `needs_input`; `jobs/<id>` adds `input_request`
+`jobs/<id>/events`, `audit?repo=&limit=&before=`; `POST jobs/<id>/cancel` cancels a job like the API route above, answers `202 {id, status}` / 409 / 404, and needs `X-Admin-Request: 1`; `POST jobs/<id>/messages {text}` sends a message to a running job (`202 {id, status, delivered_via, next_job_id}`, same errors as the API route except no repo scoping), also with `X-Admin-Request: 1`). Job rows there add `needs_input`; `jobs/<id>` adds `input_request`
 (the request that job opened, else `null`) and `resumed_by`.
 
 `GET /admin/api/digest[?project=<id>]` (404 for an unknown project) returns `{view, global, projects}`. `global` has
@@ -772,6 +784,7 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 | `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE) |
 | `GET` | `/<repo>/events` | project event stream (SSE), see "Project event stream" below |
 | `POST` | `/<repo>/run-agent/{id}/cancel` | cancel the job → `202 {id, status}`; `409 {"error":"job already finished"}` if it is finished; 404 for an unknown job or one of another repo. A queued job is `cancelled` at once; a pulling or running job has its process group killed and ends `cancelled` within seconds (until then `status` is still `pulling`/`running`, and a second cancel answers 202 again). Its `error` is `Cancelled by api`, `cancelled_by` is `api`. A cancelled run opens no input request |
+| `POST` | `/<repo>/run-agent/{id}/messages` | `{"text"}` (1 byte to 8 kB) → `202 {id, status, delivered_via, next_job_id}`; 400 bad text; 404 unknown job / other repo; 409 not started / not running (+ `request`) / project disabled. See "Messages to a running job" |
 | `GET` | `/<repo>/requests?state=` | input requests of the repo, `{requests:[…]}` newest first, at most 100; `state` = `open`, `answered`, `abandoned` or `superseded` (default all; other value 400). Each has `id, code, job_id, reason, detail, question, options, state, created_at, updated_at, resume_after`, never the folder or the session id |
 | `GET` | `/<repo>/requests/{id}` | one request; 404 `{"error":"request not found"}` for an unknown id or one of another repo |
 | `POST` | `/<repo>/requests/{id}/answer` | body `{text}` or `{option}` (1-based) → `202 {id, status}` of the resume job (actor `api`, audited `job.resume`); 400 / 404 / 409 as in the admin route, with `"fallback":"fresh-run"` when the session cannot be resumed. The API key is explicit intent, so a `deploy` project's request is answered directly, without the confirmation card the chat needs (like `POST /<repo>/run-agent`). Abandon and fresh-run stay admin-only |

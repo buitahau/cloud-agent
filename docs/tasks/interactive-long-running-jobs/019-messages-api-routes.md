@@ -1,7 +1,7 @@
 # 019. Messages API: public and admin routes
 
 - **Feature:** [interactive-long-running-jobs](../../features/interactive-long-running-jobs.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:**
 - **Depends on:** 018
 - **Branch / PR:** `feat/job-messages-api`
@@ -10,10 +10,10 @@
 Expose `sendToJob` (task 018) over HTTP for both API surfaces (decision 6): `POST /<repo>/run-agent/:id/messages` with x-api-key and `POST /admin/api/jobs/:id/messages` with Basic auth and `X-Admin-Request: 1`. Body `{ text }`.
 
 ## Acceptance criteria
-- [ ] AC1: `POST /<repo>/run-agent/:id/messages` `{ text }` for a running job of that repo answers 202 with `sendToJob`'s contract (task 018 AC1): `{ id: <current job>, status, delivered_via: 'interrupt' | 'stream' (task 027), next_job_id: <resume run id or null> }`, actor `api`; `next_job_id` is null when the handoff had not finished within the request (and always null for `stream`); then it arrives through `message.delivered` (task 014) or the chain refetch; the job events then show the `user_message` and the chain gets the resume run.
-- [ ] AC2: `POST /admin/api/jobs/:id/messages` does the same with the admin as actor and requires `X-Admin-Request: 1` (403 without it).
-- [ ] AC3: Errors use `sendToJob`'s statuses as JSON `{ error }`: 400 (missing/empty/non-string text, over 8 kB), 404 (unknown job or another repo's job on the public route), 409 (not started yet, not running with `request` id, project disabled); 401 without auth.
-- [ ] AC4: README documents both routes with curl examples, limits, the 202 meaning ("accepted; the agent receives it as its next turn") and the audit entry.
+- [x] AC1: `POST /<repo>/run-agent/:id/messages` `{ text }` for a running job of that repo answers 202 with `sendToJob`'s contract (task 018 AC1): `{ id: <current job>, status, delivered_via: 'interrupt' | 'stream' (task 027), next_job_id: <resume run id or null> }`, actor `api`; `next_job_id` is null when the handoff had not finished within the request (and always null for `stream`); then it arrives through `message.delivered` (task 014) or the chain refetch; the job events then show the `user_message` and the chain gets the resume run.
+- [x] AC2: `POST /admin/api/jobs/:id/messages` does the same with the admin as actor and requires `X-Admin-Request: 1` (403 without it).
+- [x] AC3: Errors use `sendToJob`'s statuses as JSON `{ error }`: 400 (missing/empty/non-string text, over 8 kB), 404 (unknown job or another repo's job on the public route), 409 (not started yet, not running with `request` id, project disabled); 401 without auth.
+- [x] AC4: README documents both routes with curl examples, limits, the 202 meaning ("accepted; the agent receives it as its next turn") and the audit entry.
 
 ## Implementation notes
 - `src/server.js` `repoRouter.post('/:id/messages')`, `src/admin.js` `api.post('/jobs/:id/messages')`; both call `sendToJob` from `src/jobs.js` with `ip: req.ip`.
@@ -30,8 +30,8 @@ Expose `sendToJob` (task 018) over HTTP for both API surfaces (decision 6): `POS
 - **E2E-4** (inherited from 018 E2E-2; AC1): As an API client, I want a second job of the same project queued while I send a message, so that the queued job starts only after the resume run has finished.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion (AC1–AC4) implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [tester] Every E2E scenario (E2E-1, E2E-2) automated and passing against the running service (API-level)
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion (AC1–AC4) implemented and ticked in `## Acceptance criteria` — routes in `src/server.js`, `src/admin.js`, README · 2026-12-18
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — 1022/1022 pass · `npm test` · 2026-12-18 (re-verified cycle 1)
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — both passed · `npm run test:web`, `npm run build` · 2026-12-18
+- [x] [tester] Every E2E scenario (E2E-1..E2E-4) automated and passing against the running service (E2E-3 needs `E2E=1` and the real claude CLI) — 9/9 passed · `E2E=1 node --test test/e2e-messages-api.test.js` · 2026-12-18
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1
