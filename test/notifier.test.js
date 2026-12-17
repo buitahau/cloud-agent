@@ -344,3 +344,27 @@ test('task 009 AC5: the last stop of a chain (no continued_by) still posts the r
   finish(store, a, 'failed', { attention: { reason: 'max_turns' }, request_id: rid });
   assert.match(messages('web')[0].text, /needs your answer: it hit the turn limit/);
 }, { repos: { get: () => ({}) }, autoContinueMax: 2 }));
+
+test('task 018 AC4/AC7: a raced run whose request the message answered posts no "needs your answer" line', () => setup(({ store, requests, messages }) => {
+  const a = store.create({ prompt: 'p', branch: 'main', repoId: 'web' });
+  store.transition(a.id, 'pulling'); store.transition(a.id, 'running');
+  const rid = mkRequest(requests, a, 'max_turns');
+  store.create({ prompt: 'm', branch: 'main', repoId: 'web', sessionId: a.session_id, resumeOf: a.id, chainOf: a, continueReason: 'answer', requestId: rid });
+  const next = store.list().find((j) => j.resume_of === a.id);
+  requests.markAnswered(rid, { actor: 'ops', answerJobId: next.id });
+  store.transition(a.id, 'failed', { attention: { reason: 'max_turns' }, request_id: rid, continued_by: next.id });
+  assert.deepEqual(messages('web'), []);
+  assert.deepEqual(messages('project:web'), []);
+}, { repos: new Map([['web', {}]]) }));
+
+test('task 018 AC4/AC7: a run that ended by itself and handed over to a message run posts no result line; one that ended without handing over still does', () => setup(({ store, messages }) => {
+  const a = store.create({ prompt: 'p', branch: 'main', repoId: 'web' });
+  store.transition(a.id, 'pulling'); store.transition(a.id, 'running');
+  store.create({ prompt: 'm', branch: 'main', repoId: 'web', sessionId: a.session_id, resumeOf: a.id, chainOf: a, continueReason: 'message' });
+  const next = store.list().find((j) => j.resume_of === a.id);
+  store.transition(a.id, 'succeeded', { result: 'done', continued_by: next.id });
+  assert.deepEqual(messages('project:web'), []);
+  const b = store.create({ prompt: 'p', branch: 'main', repoId: 'web' });
+  finish(store, b, 'succeeded', { result: 'plain' });
+  assert.equal(messages('project:web').length, 1);
+}, { repos: new Map([['web', {}]]) }));

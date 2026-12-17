@@ -287,6 +287,29 @@ All three apply to the claude step only (git sync has its own `GIT_TIMEOUT_SECON
 Both timeouts end the job `timeout`, which opens an advisory request, so the run can be resumed. Startup prints the
 values in its `Config:` line.
 
+### Messages to a running job
+
+`jobs.sendToJob` (the HTTP routes and the chat/UI follow in later tasks) delivers a message to a `running` job (if claude is still starting, the interrupt waits until it is up). It interrupts the running claude (SIGINT to the leader only) and continues the same session with the
+message as the next prompt ("Message from <actor> while you were working: ... Take this into account and continue the task.").
+The interrupted run ends `cancelled` (`interrupted_for: "message"`, `cancelled_by` stays empty, no cancel audit row, no chat
+line) with `continued_by` pointing at the new run (`continue_reason: "message"`). The new run starts at once through the
+worker's handoff: it keeps the project's lock, does no git sync and takes no new slot, so a queued job of the same
+project waits until the chain ends.
+
+- Limits: 1 byte to 8 kB of text. 404 unknown job; 409 for a `queued`/`pulling` job ("has not started yet"; a `running` job whose claude is still starting accepts the message and interrupts as soon as it is up), a finished
+  job ("job is not running", with the open `request` id when it has one) and a disabled project.
+- The answer is `{ id, status, delivered_via: "interrupt", next_job_id }`. `next_job_id` is the new run when the
+  handoff finished within 2 s, else `null` (it arrives as the `message.delivered` project event).
+- A second message before the new run has started claude is added to the same prompt; one sent later interrupts that run.
+- If the run ends by itself first, its outcome is kept and the message still starts the next run (or answers the
+  request the run opened).
+- Open background tasks (for example a workflow the agent started) are stopped before the handoff; the old run gets a
+  `warning` event and the new prompt ends with "Your background task <name> was stopped; restart it if still needed.".
+- Durable: the message is stored on the job (`pending_message`, written to `JOBS_FILE`) before the call returns. If the service
+  stops before the handoff, the job's resumable request offers the message as option 1. A cancel drops a waiting message.
+- Audit: `job.message` with `{ job, next_job, bytes }`; the text is never logged or audited. The text is recorded as a
+  `user_message` event in both runs. The new run's environment strips the Anthropic API-key variables like every run.
+
 ### Project event stream (SSE)
 
 `GET /<repo>/events` (`x-api-key`) and `GET /admin/api/repos/<id>/stream` (admin Basic auth) stream small events of one

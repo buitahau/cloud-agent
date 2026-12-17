@@ -23,6 +23,7 @@ import { migrate } from '../src/db/migrations.js';
 import { createKeyRing } from '../src/secrets.js';
 import { createRequestStore } from '../src/requestStore.js';
 import { freshRunFromRequest, createChainRun } from '../src/jobs.js';
+import { hydrateWithRestarts } from '../src/interrupted.js';
 
 const silent = { info() {}, warn() {}, error() {} };
 const tick = () => new Promise((r) => setImmediate(r));
@@ -2387,4 +2388,390 @@ test('task 017 AC6: an interrupted worker run still strips the Anthropic and OAu
     assert.deepEqual(entry.env, { CLAUDE_CODE_OAUTH_TOKEN: null, ANTHROPIC_API_KEY: null, CLAUDECODE: null });
     assert.ok(!entry.envKeys.includes('ANTHROPIC_AUTH_TOKEN'));
   } finally { fx.cleanup(); }
+});
+
+// ---- deliver a message to a running job as a resume run (interactive-long-running-jobs task 018) ----
+
+/**
+ * A claudeRunner stub for several runs in a row. Every run reports init (session "sess-1"), hands out a handle and waits
+ * until the test ends it. `handle.interrupt()` ends the current run `interrupted` unless `survive` is set (the process
+ * "had just exited": the natural end that the test supplies stands).
+ */
+function stubChainRunner({ survive = false, runs = [] } = {}) {
+  const calls = [];
+  const runner = {
+    run: async ({ prompt, onEvent, onHandle, signal, resumeSessionId, sessionId }) => {
+      const d = deferred();
+      const call = { prompt, resumeSessionId, sessionId, end: (o) => d.resolve(o), interrupts: 0 };
+      calls.push(call);
+      onHandle({ interrupt: () => { call.interrupts++; if (survive) return false; d.resolve(interruptedOut()); return true; } });
+      onEvent('init', { session_id: 'sess-1' });
+      signal?.addEventListener('abort', () => d.resolve(interruptedOut()));
+      const out = await d.promise;
+      runs.push(call);
+      return out;
+    },
+  };
+  return { runner, calls };
+}
+const sessionOk = (result = 'done') => ({ ...okOutcome(result), meta: { ...okOutcome().meta, session_id: 'sess-1' } });
+
+function messageSetup(runner, over = {}) {
+  const snapshots = [];
+  const transitions = [];
+  const db = openDb(':memory:');
+  migrate(db);
+  const audits = [];
+  const requests = createRequestStore({ db, insertAudit: (e) => audits.push(e) });
+  const store = createJobStore({
+    onPersist: (s) => snapshots.push(JSON.parse(JSON.stringify(s))),
+    onTransition: (job, from, to) => transitions.push({ id: job.id, to, continued_by: job.continued_by, interrupted_for: job.interrupted_for, pending_message: job.pending_message }),
+  });
+  const events = [];
+  const syncs = [];
+  const worker = createWorker({
+    store, requests, claudeRunner: runner, workspaceDir: '/ws', events: { publish: (repo, type, data) => events.push({ repo, type, data }) },
+    gitSync: { sync: async () => { syncs.push(1); return { commit: 'abc' }; }, checkWorkspace: async () => {} },
+    logger: silent, ...over,
+  });
+  return { db, requests, store, worker, snapshots, transitions, events, syncs, audits };
+}
+const startedJob = async (store, worker, prompt = 'long task', repoId = 'default') => {
+  const job = store.create({ prompt, branch: 'main', repoId });
+  worker.enqueue(job.id);
+  await waitFor(() => job.claude?.session_id);
+  return job;
+};
+const eventsOf = (store, id, type) => store.readEvents(id).events.filter((e) => e.type === type);
+
+test('task 018 AC1/AC2/AC5/AC7: interject ends the run cancelled with continued_by, starts the resume run at once, no sync, one slot, lock kept', async () => {
+  const stub = stubChainRunner();
+  const { db, store, worker, transitions, syncs, events } = messageSetup(stub.runner);
+  try {
+    const job = await startedJob(store, worker);
+    const other = store.create({ prompt: 'other job', branch: 'main' });
+    worker.enqueue(other.id); // the same project: must wait for the whole chain
+    const res = worker.interject(job.id, 'use tabs', 'ops');
+    assert.equal(res.ok, true);
+    const nextId = await res.next;
+    assert.equal(job.status, 'cancelled');
+    assert.equal(job.continued_by, nextId);
+    assert.equal(job.interrupted_for, 'message');
+    assert.equal(job.cancelled_by, null);
+    assert.equal(job.pending_message, null);
+    const next = store.get(nextId);
+    assert.deepEqual([next.continue_reason, next.resume_of, next.session_id, next.run_index, next.chain_id], ['message', job.id, job.session_id, 2, job.chain_id]);
+    assert.equal(next.prompt, 'Message from ops while you were working:\nuse tabs\n\nTake this into account and continue the task.');
+    await waitFor(() => stub.calls.length === 2);
+    assert.equal(stub.calls[1].resumeSessionId, job.session_id); // same session, resumed
+    assert.equal(stub.calls[1].prompt, next.prompt);
+    assert.equal(syncs.length, 1); // no git sync for the resume run
+    assert.equal(worker.stats().running.length, 1); // no new slot
+    assert.deepEqual(worker.stats().running.map((r) => r.jobId), [nextId]);
+    assert.equal(other.status, 'queued'); // the repo lock was never released
+    // the interrupted run's final transition carries everything at once (AC1, AC7)
+    assert.deepEqual(transitions.find((t) => t.id === job.id && t.to === 'cancelled'), { id: job.id, to: 'cancelled', continued_by: nextId, interrupted_for: 'message', pending_message: null });
+    // user_message in both runs (AC5)
+    assert.deepEqual(eventsOf(store, job.id, 'user_message').map((e) => e.data), [{ actor: 'ops', text: 'use tabs', truncated: false }]);
+    assert.deepEqual(eventsOf(store, nextId, 'user_message').map((e) => e.data), [{ actor: 'ops', text: 'use tabs', truncated: false }]);
+    assert.deepEqual(events, [{ repo: 'default', type: 'message.delivered', data: { job_id: job.id, next_job_id: nextId } }]);
+    stub.calls[1].end(sessionOk('finished'));
+    await waitFor(() => other.status === 'running' || other.status === 'pulling');
+    assert.equal(next.status, 'succeeded');
+    stub.calls[2].end(sessionOk('other done'));
+    await worker.onIdle();
+    assert.equal(other.status, 'succeeded');
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC1b: the message is on the running job and in JOBS_FILE before the handoff; cleared by the handoff transition', async () => {
+  const stub = stubChainRunner({ survive: true }); // the interrupt does not take effect until the test ends the run
+  const { db, store, worker, snapshots } = messageSetup(stub.runner);
+  try {
+    const job = await startedJob(store, worker);
+    const res = worker.interject(job.id, 'first', 'ops');
+    assert.equal(res.ok, true);
+    worker.interject(job.id, 'second', 'ops');
+    assert.deepEqual(job.pending_message, { actor: 'ops', texts: ['first', 'second'] });
+    const persisted = snapshots.findLast((s) => s.id === job.id);
+    assert.deepEqual(persisted.pending_message, { actor: 'ops', texts: ['first', 'second'] });
+    assert.equal(persisted.status, 'running');
+    stub.calls[0].end(interruptedOut());
+    const nextId = await res.next;
+    assert.equal(store.get(nextId).prompt, 'Message from ops while you were working:\nfirst\n\nsecond\n\nTake this into account and continue the task.');
+    assert.equal(snapshots.findLast((s) => s.id === job.id).pending_message, null);
+    assert.equal(snapshots.findLast((s) => s.id === job.id).continued_by, nextId);
+    stub.calls[1].end(sessionOk());
+    await worker.onIdle();
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC1b: a kill after the 202 and before the handoff leaves an interrupted request whose option 1 is the message', async () => {
+  const stub = stubChainRunner({ survive: true });
+  const { db, store, worker, snapshots, requests } = messageSetup(stub.runner);
+  try {
+    const job = await startedJob(store, worker);
+    worker.interject(job.id, 'please use tabs', 'ops');
+    const records = snapshots.filter((s) => s.id === job.id).slice(-1); // what JOBS_FILE holds at the "kill"
+    const store2 = createJobStore();
+    hydrateWithRestarts({ store: store2, requests, logger: silent }, records);
+    const open = requests.getByJob(job.id);
+    assert.equal(open.detail, 'interrupted');
+    assert.equal(open.options[0], 'Message from ops while you were working:\nplease use tabs\n\nTake this into account and continue the task.');
+    assert.equal(store2.get(job.id).status, 'failed');
+    stub.calls[0].end(interruptedOut());
+    await waitFor(() => stub.calls.length === 2);
+    stub.calls[1].end(sessionOk());
+    await worker.onIdle();
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC3: a second message before the resume run reached claude joins the same prompt; after it started, it interrupts that run', async () => {
+  const gate = deferred();
+  const stub = stubChainRunner();
+  const { db, store, worker } = messageSetup(stub.runner, {
+    gitSync: { sync: async () => ({ commit: 'abc' }), checkWorkspace: () => gate.promise },
+  });
+  try {
+    const job = await startedJob(store, worker);
+    const first = worker.interject(job.id, 'one', 'ops');
+    const nextId = await first.next;
+    await waitFor(() => store.get(nextId).status === 'pulling');
+    const second = worker.interject(nextId, 'two', 'alice');
+    assert.equal(second.ok, true);
+    assert.equal(await second.next, nextId);
+    gate.resolve();
+    await waitFor(() => stub.calls.length === 2);
+    const expected = 'Message from ops while you were working:\none\n\nMessage from alice:\ntwo\n\nTake this into account and continue the task.';
+    assert.equal(stub.calls[1].prompt, expected);
+    assert.equal(store.get(nextId).prompt, expected);
+    assert.deepEqual(eventsOf(store, nextId, 'user_message').map((e) => e.data), [{ actor: 'ops', text: 'one', truncated: false }, { actor: 'alice', text: 'two', truncated: false }]);
+    assert.equal(store.list().filter((j) => j.continue_reason === 'message').length, 1); // one resume run for both
+    // now claude runs: a third message interrupts the resume run in turn
+    await waitFor(() => store.get(nextId).claude?.session_id);
+    const third = worker.interject(nextId, 'three', 'ops');
+    const thirdId = await third.next;
+    assert.equal(store.get(nextId).status, 'cancelled');
+    assert.equal(store.get(nextId).continued_by, thirdId);
+    assert.equal(store.get(thirdId).run_index, 3);
+    await waitFor(() => stub.calls.length === 3);
+    stub.calls[2].end(sessionOk());
+    await worker.onIdle();
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC4: a run that ends by itself keeps its outcome and the message still starts a message run', async () => {
+  const stub = stubChainRunner({ survive: true });
+  const { db, store, worker, transitions, events } = messageSetup(stub.runner);
+  try {
+    const job = await startedJob(store, worker);
+    const res = worker.interject(job.id, 'late news', 'ops');
+    stub.calls[0].end(sessionOk('all done'));
+    const nextId = await res.next;
+    assert.equal(job.status, 'succeeded');
+    assert.equal(job.result, 'all done');
+    assert.equal(job.interrupted_for, undefined);
+    assert.equal(job.continued_by, nextId);
+    assert.equal(job.pending_message, null);
+    assert.equal(store.get(nextId).continue_reason, 'message');
+    assert.match(store.get(nextId).prompt, /Message from ops while you were working:\nlate news/);
+    assert.equal(transitions.find((t) => t.id === job.id && t.to === 'succeeded').continued_by, nextId);
+    assert.equal(events[0].type, 'message.delivered');
+    await waitFor(() => stub.calls.length === 2);
+    stub.calls[1].end(sessionOk());
+    await worker.onIdle();
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC4/AC1b: a run that opened a request answers it with the message; a kill right after the terminal transition keeps it', async () => {
+  const stub = stubChainRunner({ survive: true });
+  const { db, store, worker, requests, snapshots, audits } = messageSetup(stub.runner);
+  try {
+    const job = await startedJob(store, worker);
+    const res = worker.interject(job.id, 'use postgres', 'ops');
+    stub.calls[0].end({ ...sessionOk('hmm\nNEEDS_INPUT: Which database?\nOPTIONS: pg | mysql') });
+    const nextId = await res.next;
+    assert.equal(job.status, 'succeeded');
+    const request = requests.getByJob(job.id);
+    assert.deepEqual([request.state, request.answer_job_id, request.answered_by], ['answered', nextId, 'ops']);
+    const next = store.get(nextId);
+    assert.deepEqual([next.continue_reason, next.request_id], ['answer', request.id]);
+    assert.match(next.prompt, /^Message from ops while you were working:\nuse postgres/);
+    assert.equal(job.continued_by, nextId);
+    assert.equal(job.pending_message, null);
+    assert.ok(audits.some((a) => a.action === 'job.resume' && a.details.job === nextId));
+    // "kill" now: JOBS_FILE holds the asking run terminal without pending_message, and the queued answer run
+    const records = [snapshots.findLast((s) => s.id === job.id), snapshots.find((s) => s.id === nextId)]; // the answer run as persisted when it was created
+    assert.equal(records[0].pending_message, null);
+    assert.equal(records[0].continued_by, nextId);
+    assert.equal(records[1].status, 'queued');
+    const store2 = createJobStore();
+    hydrateWithRestarts({ store: store2, requests, logger: silent }, records);
+    const open = requests.getByJob(nextId);
+    assert.equal(open.detail, 'interrupted');
+    assert.equal(open.options[0], next.prompt);
+    assert.equal(store2.get(job.id).pending_message, null);
+    await waitFor(() => stub.calls.length === 2);
+    stub.calls[1].end(sessionOk());
+    await worker.onIdle();
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC1b: a cancel while a message is pending cancels the job and drops the message', async () => {
+  const stub = stubChainRunner({ survive: true });
+  const { db, store, worker, snapshots } = messageSetup(stub.runner);
+  try {
+    const job = await startedJob(store, worker);
+    const res = worker.interject(job.id, 'never delivered', 'ops');
+    assert.equal(worker.cancel(job.id, 'boss'), 'cancelled');
+    assert.equal(await res.next, null);
+    await worker.onIdle();
+    assert.deepEqual([job.status, job.cancelled_by, job.continued_by, job.pending_message, job.interrupted_for], ['cancelled', 'boss', null, null, undefined]);
+    assert.equal(snapshots.findLast((s) => s.id === job.id).pending_message, null);
+    assert.equal(store.list().length, 1);
+    assert.equal(stub.calls.length, 1);
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC1b: a graceful shutdown while the message run is queued gives an interrupted request with the message as option 1', async () => {
+  const gate = deferred();
+  const stub = stubChainRunner();
+  const { db, store, worker, requests } = messageSetup(stub.runner, { gitSync: { sync: async () => ({ commit: 'abc' }), checkWorkspace: () => gate.promise } });
+  try {
+    const job = await startedJob(store, worker);
+    const nextId = await worker.interject(job.id, 'keep me', 'ops').next;
+    await waitFor(() => store.get(nextId).status === 'pulling');
+    const down = worker.shutdown();
+    gate.resolve();
+    await down;
+    const open = requests.getByJob(nextId);
+    assert.equal(open.detail, 'interrupted');
+    assert.equal(open.options[0], store.get(nextId).prompt);
+    assert.match(open.options[0], /keep me/);
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC6: interject refuses unknown, queued, pulling, not-started and finished jobs without storing anything', async () => {
+  const gate = deferred();
+  const stub = stubChainRunner();
+  const { db, store, worker } = messageSetup(stub.runner, { gitSync: { sync: () => gate.promise } });
+  try {
+    assert.deepEqual(worker.interject('nope', 'x', 'ops'), { ok: false, reason: 'job not found' });
+    const job = store.create({ prompt: 'p', branch: 'main' });
+    assert.deepEqual(worker.interject(job.id, 'x', 'ops'), { ok: false, reason: 'job is not running' });
+    worker.enqueue(job.id);
+    await tick(); await tick();
+    assert.equal(job.status, 'pulling');
+    assert.equal(worker.interject(job.id, 'x', 'ops').ok, false);
+    assert.equal(job.pending_message, undefined);
+    gate.resolve({ commit: 'abc' });
+    await waitFor(() => job.claude?.session_id);
+    stub.calls[0].end(sessionOk());
+    await worker.onIdle();
+    assert.deepEqual(worker.interject(job.id, 'x', 'ops'), { ok: false, reason: 'job is not running' });
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC3/AC6: a message sent while the run is running but claude has not reported init is accepted and interrupts once it has', async () => {
+  const initGate = deferred();
+  const calls = [];
+  const runner = {
+    run: async ({ prompt, onEvent, onHandle, signal }) => {
+      const d = deferred();
+      const call = { prompt, interrupts: 0, end: (o) => d.resolve(o) };
+      calls.push(call);
+      onHandle({ interrupt: () => { call.interrupts++; d.resolve(interruptedOut()); return true; } });
+      if (calls.length === 1) await initGate.promise;
+      onEvent('init', { session_id: 'sess-1' });
+      signal?.addEventListener('abort', () => d.resolve(interruptedOut()));
+      return d.promise;
+    },
+  };
+  const { db, store, worker } = messageSetup(runner);
+  try {
+    const job = store.create({ prompt: 'long task', branch: 'main', repoId: 'default' });
+    worker.enqueue(job.id);
+    await waitFor(() => calls.length === 1 && job.status === 'running');
+    const res = worker.interject(job.id, 'early', 'ops');
+    assert.equal(res.ok, true);
+    assert.ok(JSON.stringify(store.get(job.id).pending_message).includes('early'));
+    assert.equal(calls[0].interrupts, 0); // claude is not up yet
+    initGate.resolve();
+    const nextId = await res.next;
+    assert.ok(nextId);
+    assert.equal(calls[0].interrupts, 1);
+    assert.equal(store.get(job.id).continued_by, nextId);
+    await waitFor(() => calls.length === 2);
+    assert.match(calls[1].prompt, /early/);
+    calls[1].end(sessionOk());
+    await worker.onIdle();
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC3: claude never reports init and the run fails: no message run is built, the message stays recoverable', async () => {
+  const initGate = deferred();
+  const calls = [];
+  const runner = {
+    run: async ({ prompt, onHandle }) => {
+      calls.push({ prompt });
+      onHandle({ interrupt: () => true });
+      await initGate.promise;
+      return { outcome: 'failed', result: null, error: 'claude exited before init', meta: null };
+    },
+  };
+  const { db, store, worker } = messageSetup(runner);
+  try {
+    const job = store.create({ prompt: 'long task', branch: 'main', repoId: 'default' });
+    worker.enqueue(job.id);
+    await waitFor(() => calls.length === 1 && job.status === 'running');
+    const res = worker.interject(job.id, 'early', 'ops');
+    assert.equal(res.ok, true);
+    initGate.resolve();
+    await res.next;
+    await worker.onIdle();
+    assert.equal(calls.length, 1, 'no message run was started');
+    const ended = store.get(job.id);
+    assert.equal(ended.status, 'failed');
+    assert.equal(ended.continued_by ?? null, null);
+    assert.equal(store.list().length, 1, 'no chain run was created');
+    assert.deepEqual(ended.pending_message.texts, ['early'], 'the message is kept on the job, not dropped');
+  } finally { closeDb(db); }
+});
+
+test('task 018 AC8: a background task is stopped before the handoff, named in a warning event and at the end of the resume prompt', async () => {
+  const fx = createGitFixture();
+  const pidfile = path.join(fx.workspaceDir, '..', `message-orphan-${crypto.randomUUID()}.pid`);
+  const rec = path.join(fx.workspaceDir, '..', `message-rec-${crypto.randomUUID()}.jsonl`);
+  process.env.FAKE_CLAUDE_PIDFILE = pidfile;
+  try {
+    const deps = realDeps(fx, { timeoutMs: 60_000, baseEnv: { ...process.env, FAKE_CLAUDE_RECORD: rec, ANTHROPIC_API_KEY: 'x', ANTHROPIC_AUTH_TOKEN: 'y', CLAUDE_CODE_OAUTH_TOKEN: 'z' } });
+    const worker = createWorker({ ...deps, killGraceMs: 200 });
+    const job = deps.store.create({ prompt: '[[fake:background=open-orphan-hang]]', branch: 'main' });
+    worker.enqueue(job.id);
+    await waitFor(() => fs.existsSync(pidfile) && fs.readFileSync(pidfile, 'utf8').trim() !== '' && deps.store.get(job.id).claude?.session_id);
+    const pid = Number(fs.readFileSync(pidfile, 'utf8'));
+    assert.ok(!gone(pid));
+    const res = worker.interject(job.id, 'change of plan', 'ops');
+    const nextId = await res.next;
+    assert.ok(gone(pid), 'a background process of run 1 is alive when run 2 starts');
+    assert.equal(job.status, 'cancelled');
+    const warnings = eventsOf(deps.store, job.id, 'warning').map((e) => e.data);
+    assert.deepEqual(warnings, [{ message: 'background task fake workflow was stopped to deliver your message' }]);
+    const next = deps.store.get(nextId);
+    assert.ok(next.prompt.endsWith('Your background task fake workflow was stopped; restart it if still needed.'));
+    await worker.onIdle();
+    assert.equal(next.status, 'succeeded');
+    // the resume run ran `--resume` on the same session with the prompt on stdin, and without the API-key variables (feature AC26)
+    const entries = fs.readFileSync(rec, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    const resume = entries.at(-1);
+    assert.ok(resume.argv.includes('--resume'));
+    assert.equal(resume.argv[resume.argv.indexOf('--resume') + 1], job.session_id);
+    assert.equal(resume.stdin, next.prompt);
+    assert.deepEqual(resume.env, { CLAUDE_CODE_OAUTH_TOKEN: null, ANTHROPIC_API_KEY: null, CLAUDECODE: null });
+    assert.ok(!resume.envKeys.includes('ANTHROPIC_AUTH_TOKEN'));
+  } finally {
+    delete process.env.FAKE_CLAUDE_PIDFILE;
+    try { process.kill(-Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL'); } catch { /* gone */ }
+    fx.cleanup();
+  }
 });

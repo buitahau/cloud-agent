@@ -552,6 +552,16 @@ test('task 017 AC2: an interrupted run with an open background task stays interr
   assert.equal(out.outcome, 'interrupted');
 });
 
+test('task 018 AC8: the outcome names the background tasks still open (description, else id); absent when none', async () => {
+  const runner = createClaudeRunner({ ...baseOpts, run: async (o) => {
+    o.onLine(bgLine([{ task_id: 't1', description: 'build docs' }, { task_id: 't2' }]), 'stdout');
+    return R({ interrupted: true, stdout: '' });
+  } });
+  assert.deepEqual((await runner.run({ prompt: 'p', cwd: '/' })).background_tasks, ['build docs', 't2']);
+  const none = createClaudeRunner({ ...baseOpts, run: async () => R({ interrupted: true, stdout: '' }) });
+  assert.equal('background_tasks' in (await none.run({ prompt: 'p', cwd: '/' })), false);
+});
+
 test('task 017 AC2: onHandle gets the process handle; interrupting a fake run ends interrupted with the session id and the cwd untouched', async () => {
   const cwd = tmpdir();
   const events = [];

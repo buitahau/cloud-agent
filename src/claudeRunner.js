@@ -40,6 +40,7 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * @property {string|null} result     parsed.result if parsed (even on failure), else null
  * @property {string|null} error      null iff outcome === 'succeeded'
  * @property {import('./jobStore.js').ClaudeMeta|null} meta   null if claude reported neither a result nor a session
+ * @property {string[]} [background_tasks]   names of the background tasks still open when the run ended (absent when none, task 018)
  */
 
 /**
@@ -159,6 +160,8 @@ export function createClaudeRunner(opts) {
             out.error = BACKGROUND_CUT_ERROR;
           }
         }
+        // Names of the background tasks still open when the run ended (task 018 AC8); only present when there were any.
+        if (openTasks.size) out.background_tasks = [...openTasks].map(([id, desc]) => desc || id);
         if (initSessionId && !out.meta?.session_id) out.meta = { ...(out.meta ?? toMeta({})), session_id: initSessionId };
         return out;
       } catch (err) {

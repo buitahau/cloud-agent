@@ -40,7 +40,7 @@ sequenceDiagram
 
     U->>J: POST …/messages {text}
     J->>W: interject(job, text, actor)
-    W->>L: user_message, audit job.message
+    W->>L: user_message; pending_message stored on run n (JOBS_FILE)
     W->>C1: SIGINT (leader only)
     C1-->>W: exits (no result / interrupted)
     W->>W: sweepRunProcesses (kill open background tasks / orphans, 002 AC6)
@@ -49,6 +49,7 @@ sequenceDiagram
     Note over W: repo lock kept, no git sync, same slot
     W->>C2: --resume <session> "Message from <actor> while you were working: …"
     W->>L: message.delivered {job, next_job}
+    J->>L: audit job.message {job, next_job, bytes} (after waiting up to 2 s for the handoff)
     C2-->>W: result (or next stop)
 ```
 
