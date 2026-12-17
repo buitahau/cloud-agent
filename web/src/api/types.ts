@@ -226,6 +226,12 @@ export type JobEvent = {
   [K in EventType]: { key: string; seq: number | null; type: K; data: EventDataMap[K] };
 }[EventType];
 
+/** GET /admin/api/jobs/:id/events/page (src/eventPaging.js): events ascending by seq, `next_before` is the cursor for older ones. */
+export interface EventsPage {
+  events: { seq: number; type: JobEvent['type']; at: string; data: unknown }[];
+  next_before: number | null;
+}
+
 // ---- chat (src/chatStore.js, src/admin.js /chat/messages) ----
 export type ChatRole = 'user' | 'assistant' | 'system';
 /** `meta.action` of a chat message that asks for a confirmation (src/chat/actions.js). */

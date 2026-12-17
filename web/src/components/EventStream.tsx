@@ -185,7 +185,13 @@ const Item = memo(function Item({ it, live, openAll }: { it: StreamItem; live: b
  * Readable live event feed: grouped tool calls, filter chips with counts, text search, auto-follow when scrolled to
  * the bottom and a "jump to latest" button otherwise. All event text is untrusted and rendered as plain text.
  */
-export function EventStream({ events, live }: { events: JobEvent[]; live: boolean }) {
+export function EventStream({ events, live, hasEarlier = false, loadingEarlier = false, onLoadEarlier }: {
+  events: JobEvent[];
+  live: boolean;
+  hasEarlier?: boolean;
+  loadingEarlier?: boolean;
+  onLoadEarlier?: () => Promise<void>;
+}) {
   const items = useMemo(() => groupEvents(events), [events]);
   const [hidden, setHidden] = useState<Category[]>([]);
   const [query, setQuery] = useState('');
@@ -195,6 +201,8 @@ export function EventStream({ events, live }: { events: JobEvent[]; live: boolea
   const [atBottom, setAtBottom] = useState(true);
   const atBottomRef = useRef(true);
   const seenRef = useRef(0);
+  /** scroll position taken before older events are prepended; restored so the reader keeps their place */
+  const anchorRef = useRef<{ height: number; top: number; firstKey: string | undefined } | null>(null);
 
   const counts = useMemo(() => {
     const c: Record<Category, number> = { messages: 0, thinking: 0, tools: 0, logs: 0, system: 0 };
@@ -212,6 +220,12 @@ export function EventStream({ events, live }: { events: JobEvent[]; live: boolea
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
+    const anchor = anchorRef.current;
+    if (anchor && shown[0]?.key !== anchor.firstKey) {
+      el.scrollTop = anchor.top + (el.scrollHeight - anchor.height);
+      anchorRef.current = null;
+      return;
+    }
     if (atBottomRef.current) {
       el.scrollTop = el.scrollHeight;
       seenRef.current = shown.length;
@@ -237,6 +251,19 @@ export function EventStream({ events, live }: { events: JobEvent[]; live: boolea
     el.scrollTop = el.scrollHeight;
     setAtBottom(true);
   }, []);
+
+  const loadEarlier = useCallback(async () => {
+    const el = box.current;
+    if (!el || !onLoadEarlier) return;
+    anchorRef.current = { height: el.scrollHeight, top: el.scrollTop, firstKey: shown[0]?.key };
+    atBottomRef.current = false;
+    try {
+      await onLoadEarlier();
+    } finally {
+      // nothing was prepended (empty page or error): drop the anchor so a later live event does not move the view
+      requestAnimationFrame(() => requestAnimationFrame(() => { anchorRef.current = null; }));
+    }
+  }, [onLoadEarlier, shown]);
 
   const unseen = Math.max(0, shown.length - seenRef.current);
   const present = CATEGORIES.filter((c) => counts[c.key] > 0);
@@ -275,6 +302,13 @@ export function EventStream({ events, live }: { events: JobEvent[]; live: boolea
       </div>
       <div className="stream-wrap">
         <div ref={box} className="stream" role="log" aria-live="off" aria-label="Job events" tabIndex={0}>
+          {hasEarlier && (
+            <div style={{ textAlign: 'center', padding: '8px 0' }}>
+              <Button size="small" data-testid="load-earlier" loading={loadingEarlier} onClick={() => void loadEarlier()}>
+                Load earlier events
+              </Button>
+            </div>
+          )}
           {shown.length === 0 ? (
             <Empty
               style={{ marginTop: 48 }}

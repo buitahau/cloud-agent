@@ -309,7 +309,7 @@ export async function main() {
   chat.addHandler((ctx) => orchestrator.handler(ctx));
   const recovered = orchestrator.recoverPending();
   if (recovered > 0) console.warn(`[orchestrator] ${recovered} chat message(s) lost their reply in a restart; marked failed`);
-  const app = createApp({ config, store, worker, repos, requests, adminRouter, events: projectEvents });
+  const app = createApp({ config, store, worker, repos, requests, adminRouter, events: projectEvents, eventLog });
   const ids = repos.ids();
   if (ids.length === 0) {
     console.warn(`WARNING: no repos configured (empty database); add one in the admin dashboard, with POST /admin/api/repos${adminRouter ? '' : ' (set ADMIN_PASSWORD to enable them)'}, or import a repos.json with: node src/cli.js import <file> (then restart)`);

@@ -81,7 +81,7 @@ export function JobPage() {
   const now = useNow();
   const job = useJob(id);
   const terminal = job.data ? TERMINAL.includes(job.data.status) : false;
-  const { events, live } = useJobEvents(id, Boolean(job.data), terminal);
+  const { events, live, hasEarlier, loadingEarlier, loadEarlier } = useJobEvents(id, Boolean(job.data), terminal);
   const model = useMemo(() => modelOf(events), [events]);
   const cancel = useCancelJob(id);
   const resetCancel = cancel.reset;
@@ -229,7 +229,7 @@ export function JobPage() {
                   {live && <Dot color={token.colorPrimary} live />}
                 </span>
               ),
-              children: <EventStream events={events} live={live} />,
+              children: <EventStream events={events} live={live} hasEarlier={hasEarlier} loadingEarlier={loadingEarlier} onLoadEarlier={loadEarlier} />,
             },
             {
               key: 'log',

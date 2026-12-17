@@ -9,6 +9,7 @@ import { validateJobListQuery } from './lib/validate.js';
 import { submitJob, cancelJob, answerRequest, sendToJob, toMessageResponse } from './jobs.js';
 import { toPublicRequest } from './requestStore.js';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
+import { createEventsPageHandler } from './eventPaging.js';
 import { createProjectEvents, ADMIN_ONLY_TYPES } from './projectEvents.js';
 
 /** All x-api-key clients share one key, hence one identity (and one cap). */
@@ -36,11 +37,14 @@ export function formatSse(evt) {
  * @property {(makeSse: (findJob: (req: import('express').Request) => any, identity?: (req: import('express').Request) => string) => import('express').RequestHandler, makeProjectStream: (o: { admin: boolean, identity?: (req: import('express').Request) => string }) => import('express').RequestHandler) => import('express').Router} [adminRouter]
  *           builds the /admin router given an SSE-handler factory; omitted = no /admin (dashboard disabled)
  * @property {{ info: Function, warn: Function, error: Function }} [logger=console]
+ * @property {ReturnType<typeof import('./eventLog.js').createEventLog>|null} [eventLog]   persistent event log: SSE replay past the ring and GET .../events/page
  * @property {import('./projectEvents.js').ProjectEvents} [events]   project event bus behind GET /<repo>/events and the admin stream
  * @property {number} [sseMaxStreams]   open SSE streams per client identity (default config.sseMaxStreams, then 20)
  * @property {number} [sseHeartbeatMs=15000]   interval of the ": ping" comment that keeps proxies from idling out
  * @property {number} [sseMaxBufferedBytes=1048576]  a client whose socket buffer exceeds this is dropped (it can
  *                                              reconnect with Last-Event-ID) so a slow reader never grows memory
+ * @property {number} [sseReplayStallMs]   a replay that waits this long for the socket to drain drops the reader (default max(2 x heartbeat, 1000))
+ * @property {number} [sseMaxReplayBuffered=10000]   live events held back during a replay; more drops the reader (it resumes via Last-Event-ID)
  */
 
 /**
@@ -65,6 +69,7 @@ export function formatSse(evt) {
  *    - POST /<repo>/run-agent/:id/messages { text } -> 202 { id, status, delivered_via, next_job_id } (sendToJob; actor `api`);
  *          400 bad text, 404 unknown job / other repo, 409 not started / not running / project disabled
  *    - GET  /<repo>/run-agent/:id/events   Server-Sent Events (see createSseHandler)
+ *    - GET  /<repo>/run-agent/:id/events/page?before=&limit=   older events as JSON { events, next_before } (task 012)
  *  - /<repo>/requests...                  (x-api-key, then repo check as above; only when deps.requests)
  *    - GET  /<repo>/requests?state=      -> 200 { requests: PublicRequest[] } newest first, max 100; bad state -> 400
  *    - GET  /<repo>/requests/:id         -> 200 PublicRequest; 404 { error: 'request not found' } if unknown or another repo's
@@ -86,9 +91,11 @@ export function createApp(deps) {
   const openStreams = new Set();
   /** SSE handlers share openStreams so closeStreams() ends all of them. */
   const streamLimiter = createStreamLimiter(deps.sseMaxStreams ?? config.sseMaxStreams ?? 20);
-  const sseOpts = { openStreams, heartbeatMs: deps.sseHeartbeatMs ?? 15_000, maxBuffered: deps.sseMaxBufferedBytes ?? 1024 * 1024, limiter: streamLimiter };
+  const sseOpts = { openStreams, heartbeatMs: deps.sseHeartbeatMs ?? 15_000, maxBuffered: deps.sseMaxBufferedBytes ?? 1024 * 1024, limiter: streamLimiter,
+    replayStallMs: deps.sseReplayStallMs, maxReplayBuffered: deps.sseMaxReplayBuffered };
   /** `identity` names the client the stream counts against (default: the shared API key). */
-  const makeSse = (findJob, identity = () => API_IDENTITY) => createSseHandler({ store, ...sseOpts, findJob, identity });
+  const makeSse = (findJob, identity = () => API_IDENTITY) => createSseHandler({ store, eventLog: deps.eventLog, logger, ...sseOpts, findJob, identity });
+  const makeEventsPage = (findJob) => createEventsPageHandler({ store, eventLog: deps.eventLog, findJob });
   const events = deps.events ?? createProjectEvents({ logger });
   /** Project stream handler factory; `admin` adds chat.message events. */
   const makeProjectStream = ({ admin, identity }) => createProjectStreamHandler({
@@ -103,7 +110,7 @@ export function createApp(deps) {
     res.status(200).json({ ok: true });
   });
 
-  if (deps.adminRouter) app.use('/admin', deps.adminRouter(makeSse, makeProjectStream));
+  if (deps.adminRouter) app.use('/admin', deps.adminRouter(makeSse, makeProjectStream, makeEventsPage));
 
   app.use(express.json({ limit: '1mb' }));
   const auth = apiKeyAuth(config.apiKey);
@@ -176,6 +183,7 @@ export function createApp(deps) {
     } catch (err) { next(err); }
   });
 
+  repoRouter.get('/:id/events/page', makeEventsPage((req) => findRepoJob(store, req)));
   repoRouter.get('/:id/events', sse);
 
   if (deps.requests) mountRequestRoutes(app, { auth, deps, logger });
@@ -313,7 +321,8 @@ export function createStreamLimiter(max) {
  *
  * 200 text/event-stream: replays buffered events with seq > Last-Event-ID (or ?since=), then streams live ones.
  * Frames: `id: <seq>\nevent: <type>\ndata: <json>`. If events were evicted from the ring, a `gap { dropped }`
- * event precedes the replay. The stream ends right after the terminal `result` event (or immediately after replay
+ * event precedes the replay. With an event log (task 012) events older than the ring are read from it first
+ * (a `gap` only where the log lacks them); events arriving during that replay are buffered and sent after it, without duplicates. The stream ends right after the terminal `result` event (or immediately after replay
  * if the job is already finished). `: ping` comments every heartbeatMs. Slow readers are dropped.
  *
  * @param {{ store: import('./jobStore.js').JobStore, openStreams: Set<import('express').Response>,
@@ -323,7 +332,19 @@ export function createStreamLimiter(max) {
  * @returns {import('express').RequestHandler}
  */
 export function createSseHandler(o) {
-  const { store, openStreams, heartbeatMs, maxBuffered, findJob, limiter, identity } = o;
+  const { store, eventLog, logger, openStreams, heartbeatMs, maxBuffered, findJob, limiter, identity } = o;
+  const replayStallMs = o.replayStallMs ?? Math.max(heartbeatMs * 2, 1000);
+  const maxReplayBuffered = o.maxReplayBuffered ?? 10_000;
+  /** job id -> whether its (immutable, restored) log holds a `result` line */
+  const resultInLog = new Map();
+  const logHasResult = async (id) => {
+    if (resultInLog.has(id)) return resultInLog.get(id);
+    let found = false;
+    for await (const evt of eventLog.read(id)) if (evt.type === 'result') { found = true; break; }
+    if (resultInLog.size > 1000) resultInLog.clear();
+    resultInLog.set(id, found);
+    return found;
+  };
   return (req, res) => {
     const job = findJob(req);
     if (!job) {
@@ -346,6 +367,7 @@ export function createSseHandler(o) {
     let unsubscribe = null;
     let heartbeat = null;
     let done = false;
+    let closeWaiters = [];
     const cleanup = () => {
       if (done) return;
       done = true;
@@ -353,27 +375,99 @@ export function createSseHandler(o) {
       if (heartbeat) clearInterval(heartbeat);
       openStreams.delete(res);
       release();
+      for (const w of closeWaiters) w();
+      closeWaiters = [];
     };
     const finish = () => { cleanup(); if (!res.writableEnded) res.end(); };
+    /** Highest seq written so far; later events with a seq <= this are duplicates. */
+    let sentSeq = after;
+    let replaying = true;
+    /** @type {object[]} live events that arrived during the replay */
+    const buffered = [];
     const send = (evt) => {
       if (done) return;
+      if (evt.seq !== undefined) sentSeq = Math.max(sentSeq, evt.seq);
       res.write(formatSse(evt));
       if (evt.type === 'result') { finish(); return; }
       if (res.writableLength > maxBuffered) finish(); // slow reader: drop; it resumes via Last-Event-ID
     };
+    /** Replay write: wait for the socket to drain instead of dropping the reader (the history can be huge). */
+    let stalled = false;
+    const sendReplay = async (evt) => {
+      if (done) return;
+      if (evt.seq !== undefined) sentSeq = Math.max(sentSeq, evt.seq);
+      const ok = res.write(formatSse(evt));
+      if (evt.type === 'result') { finish(); return; }
+      if (!ok && !done) {
+        // a reader that stops reading would hold its stream slot (and the buffered live events) for ever: drop it,
+        // it resumes via Last-Event-ID like any slow reader
+        let timer = null;
+        let wake = null;
+        await new Promise((resolve) => {
+          wake = resolve;
+          closeWaiters.push(resolve);
+          res.once('drain', resolve);
+          timer = setTimeout(() => { stalled = true; resolve(); }, replayStallMs);
+        });
+        clearTimeout(timer);
+        res.off('drain', wake);
+        closeWaiters = closeWaiters.filter((w) => w !== wake);
+        if (stalled) finish();
+      }
+    };
     res.on('close', cleanup);
 
-    // Subscribe BEFORE replay; both are synchronous so no event can slip between them.
-    unsubscribe = store.subscribe(id, send);
-    const replay = store.readEvents(id, after);
-    if (replay) {
-      if (replay.dropped > 0) res.write(formatSse({ type: 'gap', data: { dropped: replay.dropped } }));
-      for (const evt of replay.events) send(evt);
-    }
-    if (done) return;
-    if (TERMINAL_STATUSES.has(job.status)) { finish(); return; } // result event was evicted/never replayed
+    // Subscribe BEFORE reading the ring (both synchronous): events after this point are buffered, the rest is in the ring.
+    unsubscribe = store.subscribe(id, (evt) => {
+      if (!replaying) { send(evt); return; }
+      buffered.push(evt);
+      if (buffered.length > maxReplayBuffered) { buffered.length = 0; finish(); } // the reader cannot keep up with the job
+    });
+    const ring = store.readRing(id) ?? { events: [], nextSeq: after + 1, restored: false };
     heartbeat = setInterval(() => { if (!done) res.write(': ping\n\n'); }, heartbeatMs);
     heartbeat.unref?.();
+
+    const replayAll = async () => {
+      const firstRing = ring.events.length ? ring.events[0].seq : ring.nextSeq;
+      // A job loaded after a restart only has a synthetic result in its ring: its whole history is in the log.
+      const logUpTo = ring.restored ? Infinity : firstRing;
+      let expected = after + 1;
+      let loggedResult = false;
+      if (eventLog && logUpTo > after + 1 && eventLog.has(id)) {
+        for await (const evt of eventLog.read(id, { afterSeq: after, beforeSeq: logUpTo })) {
+          if (done) return;
+          if (evt.type === 'truncated') continue; // log size-cap marker: not a client event, the hole shows up as a gap
+          if (evt.seq > expected) await sendReplay({ type: 'gap', data: { dropped: evt.seq - expected } });
+          await sendReplay(evt);
+          expected = evt.seq + 1;
+          if (evt.type === 'result') loggedResult = true;
+        }
+        if (done) return;
+      }
+      if (ring.restored && loggedResult) return;
+      if (ring.restored && !loggedResult && expected > 1 && eventLog && eventLog.has(id)) {
+        // the job has a log but it holds no result line past the client's position: still end the stream with the job's
+        // result, without an id (its seq is synthetic). The log is authoritative: never fall through to the synthetic ring seq.
+        const synthetic = ring.events.find((e) => e.type === 'result');
+        if (synthetic && expected > synthetic.seq && !(await logHasResult(id))) await sendReplay({ type: 'result', data: synthetic.data });
+        return;
+      }
+      const ringEvents = ring.events.filter((e) => e.seq > after && e.seq >= expected);
+      const dropped = (ringEvents.length ? ringEvents[0].seq : ring.restored ? expected : ring.nextSeq) - expected;
+      if (dropped > 0 && !ring.restored) await sendReplay({ type: 'gap', data: { dropped } });
+      for (const evt of ringEvents) await sendReplay(evt);
+    };
+    const run = async () => {
+      try { await replayAll(); } catch (err) { logger?.error?.(`[sse] replay of ${id} failed: ${err?.message ?? err}`); }
+      if (done) return;
+      // flush what arrived meanwhile, then go live in the same tick (no event can slip in between)
+      for (const evt of buffered) if (evt.seq === undefined || evt.seq > sentSeq) send(evt);
+      buffered.length = 0;
+      replaying = false;
+      if (done) return;
+      if (TERMINAL_STATUSES.has(job.status)) finish(); // result event was evicted/never replayed
+    };
+    void run();
   };
 }
 

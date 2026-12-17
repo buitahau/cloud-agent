@@ -3,11 +3,12 @@
 // Every event of a job is appended as one JSON line {seq, type, at, data} to <dir>/<jobId>.ndjson. When the job ends
 // the file is gzipped to <jobId>.ndjson.gz; when the job leaves retention the file is deleted. Reading it is task 012.
 // Nothing here ever throws into the caller: a failing disk must not fail a job or its live event delivery.
-// Notes for the reader (task 012): the 'truncated' marker carries the seq of the first dropped event (its data holds
+// read() (task 012) streams a job's log back line by line. Notes for the reader: the 'truncated' marker carries the seq of the first dropped event (its data holds
 // dropped_after_seq); after a hard restart the seq continues from the last line on disk (lastSeq), so seq strictly increases.
 
 import fs from 'node:fs';
 import path from 'node:path';
+import readline from 'node:readline';
 import zlib from 'node:zlib';
 import { pipeline } from 'node:stream/promises';
 
@@ -16,6 +17,9 @@ export const DEFAULT_EVENTS_MAX_BYTES = 50 * 1024 * 1024;
 const TERMINAL = new Set(['succeeded', 'failed', 'timeout', 'cancelled']);
 /** Terminal events are always written, even past the size cap. */
 const isTerminalEvent = (evt) => evt.type === 'result' || (evt.type === 'status' && TERMINAL.has(evt.data?.status));
+/** read(): yield to the event loop after this many lines or milliseconds (task 012 AC4). */
+export const READ_YIELD_LINES = 500;
+export const READ_YIELD_MS = 10;
 const FILE_RE = /^(.+?)\.ndjson(\.gz|\.gz\.tmp)?$/;
 
 /**
@@ -231,7 +235,72 @@ export function createEventLog({ dir, maxBytes = DEFAULT_EVENTS_MAX_BYTES, logge
     await Promise.allSettled(pending);
   }
 
-  return { append, finish, remove, sweep, close, lastSeq, dir };
+  /** Resolve once every line appended so far is written (a no-op for a closed log). Never rejects. */
+  function flush(id) {
+    const st = open.get(id);
+    if (!st || st.failed) return Promise.resolve();
+    return new Promise((resolve) => {
+      try { st.stream.write('', () => resolve()); } catch { resolve(); }
+    });
+  }
+
+  /** True when the job has a log file (plain or gz) on disk. */
+  function has(id) {
+    return open.has(id) || fs.existsSync(gzPath(id)) || fs.existsSync(plainPath(id));
+  }
+
+  /**
+   * Stream the events of a job's log in seq order (plain or gz), those with afterSeq < seq < beforeSeq, at most `limit`.
+   * Reads line by line (never the whole file) and yields to the event loop every READ_YIELD_LINES lines or READ_YIELD_MS,
+   * so replaying a huge log does not block other requests. A missing file, a corrupt/partial line or a broken gz ends
+   * the iteration quietly (the caller treats what is missing as a gap). Never throws.
+   * @param {string} id
+   * @param {{ afterSeq?: number, beforeSeq?: number, limit?: number }} [opts]
+   * @returns {AsyncGenerator<{ seq: number, type: string, at: string, data: any }>}
+   */
+  async function* read(id, { afterSeq = 0, beforeSeq = Infinity, limit = Infinity } = {}) {
+    if (limit <= 0) return;
+    await finishing.get(id)?.catch(() => {}); // gzip in progress: wait, or the plain file could vanish under us
+    await flush(id); // lines still queued on the write stream must be on disk before we read
+    // the gz exists only once complete (written to .tmp, renamed, then the plain file is removed): prefer it
+    const file = fs.existsSync(gzPath(id)) ? gzPath(id) : plainPath(id);
+    const isGz = file === gzPath(id);
+    const input = fs.createReadStream(file);
+    let source = input;
+    let gunzip = null;
+    if (isGz) {
+      gunzip = zlib.createGunzip();
+      input.on('error', (err) => gunzip.destroy(err));
+      source = input.pipe(gunzip);
+    }
+    const rl = readline.createInterface({ input: source, crlfDelay: Infinity });
+    let sinceYield = 0;
+    let yieldedAt = Date.now();
+    let count = 0;
+    try {
+      for await (const line of rl) {
+        if (++sinceYield >= READ_YIELD_LINES || Date.now() - yieldedAt >= READ_YIELD_MS) {
+          await new Promise((resolve) => setImmediate(resolve));
+          sinceYield = 0;
+          yieldedAt = Date.now();
+        }
+        if (!line) continue;
+        let evt;
+        try { evt = JSON.parse(line); } catch { continue; } // partial last line of a live file
+        if (!evt || !Number.isFinite(evt.seq)) continue;
+        if (evt.seq <= afterSeq) continue;
+        if (evt.seq >= beforeSeq) return;
+        yield evt;
+        if (++count >= limit) return;
+      }
+    } catch { /* unreadable file: end of what we have */ } finally {
+      rl.close();
+      gunzip?.destroy();
+      input.destroy();
+    }
+  }
+
+  return { append, finish, remove, sweep, close, lastSeq, has, read, dir };
 }
 
 /** The jobStore hooks for an event log: append every event, gzip on the terminal `result`, delete on eviction. */
