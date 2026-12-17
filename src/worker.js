@@ -233,7 +233,7 @@ export function createWorker(deps) {
     busyRepos.add(repoId);
     const jobDeps = {
       store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir,
-      liveInput, resumeParts, interruptRun, killGraceMs: deps.killGraceMs, autoContinueOnMaxTurns: deps.autoContinueOnMaxTurns ?? 0,
+      liveInput, resumeParts, interruptRun, killGraceMs: deps.killGraceMs, autoContinueOnMaxTurns: deps.autoContinueOnMaxTurns ?? 0, autoCommitWip: deps.autoCommitWip !== false,
       // A disabled or unknown repo does not auto-continue: it opens the normal max_turns request instead.
       canAutoContinue: () => { const r = repos.get(repoId); return !!r && r.config?.enabled !== false; },
     };
@@ -524,6 +524,7 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
     let dirtyBefore = null;
     const resume = Boolean(job.resume_of);
     const inPlace = gitSync.inPlace === true;
+    const wipEnabled = !inPlace && deps.autoCommitWip !== false && typeof gitSync.snapshotWip === 'function';
     try {
       if (resume) {
         // The session continues on the tree it left: syncing would destroy its uncommitted work (docs/adr/0002).
@@ -532,6 +533,7 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
         if (inPlace) cwd = gitSync.checkFolder();
         else if (gitSync.checkWorkspace) await gitSync.checkWorkspace(log, signal);
       } else {
+        if (wipEnabled) await saveWorkBeforeSync(deps, job, log, signal);
         ({ commit, cwd = workspaceDir, dirty: dirtyBefore = null } = await gitSync.sync(job.branch, log, signal));
       }
     } catch (err) {
@@ -576,6 +578,7 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
     } finally {
       // Every end path: nothing the agent started outlives its run, before the job leaves running and the lock is freed.
       await sweepRunProcesses(job, { log, killGraceMs: deps.killGraceMs });
+      if (!inPlace) await recordCloneEnd(deps, job, wipEnabled, log, logger);
       if (inPlace) {
         let dirtyAfter = null;
         try { if (!resume) dirtyAfter = await gitSync.dirtyCount(); } catch { /* unknown */ }
@@ -663,6 +666,49 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
     } catch (err2) {
       logger.error(`[worker] job ${id} could not be marked failed:`, err2);
     }
+  }
+}
+
+/**
+ * Task 010 AC3: right before a new job's sync resets the workspace, save work the end-of-run snapshot did not (skipped,
+ * failed, killed): the newest commit on the last using job's cloud-agent branch must hold the same tree. Never throws.
+ */
+async function saveWorkBeforeSync(deps, job, log, signal) {
+  try {
+    // only jobs whose run reached the workspace (not cancelled while queued, not failed before/at sync), by start time
+    const last = deps.store.list()
+      .filter((j) => j.id !== job.id && j.repo_id === job.repo_id && j.chain_id && j.started_at && (j.cwd || j.git || j.claude))
+      .sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)))
+      .at(-1);
+    if (!last) return;
+    const r = await deps.gitSync.snapshotWip({
+      chainId: last.chain_id, branch: last.branch, unlessSameAsChain: last.chain_id, message: wipMessage(last),
+    }, log, signal);
+    if (r.written) log(`[git] saved work of ${last.id} to cloud-agent/${last.chain_id}`);
+  } catch (err) {
+    log(`[git] warning: could not save the work left in the workspace: ${err?.message ?? err}`);
+  }
+}
+
+const wipMessage = (job) => `cloud-agent WIP ${job.id} (${job.run_index})`;
+
+/** Task 010 AC1, AC5: end-of-run snapshot (when enabled) and the job's `git` facts. A failure is only a warning. */
+async function recordCloneEnd(deps, job, wipEnabled, log, logger) {
+  const { gitSync, store } = deps;
+  if (wipEnabled) {
+    try {
+      const r = await gitSync.snapshotWip({ chainId: job.chain_id, branch: job.branch, message: wipMessage(job) }, log);
+      if (r.written) log(`[job] saved work to cloud-agent/${job.chain_id}`);
+    } catch (err) {
+      log(`[git] warning: could not save work to cloud-agent/${job.chain_id}: ${err?.message ?? err}`);
+    }
+  }
+  if (typeof gitSync.headInfo !== 'function') return;
+  try {
+    const info = await gitSync.headInfo();
+    store.update(job.id, { git: { head_after: info?.head ?? null, dirty_after: info?.dirty ?? null } });
+  } catch (err) {
+    logger.error(`[worker] job ${job.id} could not record its git state:`, err);
   }
 }
 

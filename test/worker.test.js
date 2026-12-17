@@ -15,7 +15,7 @@ import { createJobStore } from '../src/jobStore.js';
 import { createGitSync, createNoSync, GitSyncError } from '../src/gitSync.js';
 import { createClaudeRunner } from '../src/claudeRunner.js';
 import { PROTOCOL } from '../src/protocol.js';
-import { createGitFixture, FAKE_CLAUDE } from '../test-support/gitFixture.js';
+import { createGitFixture, FAKE_CLAUDE, git as gitFx } from '../test-support/gitFixture.js';
 import { createRepoRegistry } from '../src/repoRegistry.js';
 import { createRepoStore } from '../src/repoStore.js';
 import { openDb, closeDb } from '../src/db.js';
@@ -1319,7 +1319,9 @@ test('custom 003 AC3: a resume job passes the guard, runs only the read-only che
     fs.writeFileSync(path.join(folder, 'untracked.txt'), 'mine\n');
     const job = await done(store.create({ prompt: 'blue', branch: 'main', repoId: 'web', ...RESUME }));
     assert.equal(job.status, 'succeeded', job.error);
-    assert.deepEqual(gitCalls, READ_ONLY_CHECK);
+    // before the run only the read-only checks; after it only the WIP snapshot (task 010), never a sync command
+    assert.deepEqual(gitCalls.slice(0, READ_ONLY_CHECK.length), READ_ONLY_CHECK);
+    assert.deepEqual(gitCalls.filter((a) => ['clone', 'fetch', 'checkout', 'reset', 'clean', 'push'].includes(a[0])), []);
     assert.equal(fs.readFileSync(path.join(folder, 'README.md'), 'utf8'), 'uncommitted work of the session\n');
     assert.equal(fs.readFileSync(path.join(folder, 'untracked.txt'), 'utf8'), 'mine\n');
     assert.deepEqual([claudeCalls[0].cwd, claudeCalls[0].resumeSessionId], [folder, 'sess-1']);
@@ -2774,4 +2776,167 @@ test('task 018 AC8: a background task is stopped before the handoff, named in a 
     try { process.kill(-Number(fs.readFileSync(pidfile, 'utf8')), 'SIGKILL'); } catch { /* gone */ }
     fx.cleanup();
   }
+});
+
+// ---- task 010: auto-commit WIP, head_after / dirty_after ----
+const wipRef = (fx, chain) => { try { return gitFx(['rev-parse', '--verify', '-q', `refs/heads/cloud-agent/${chain}`], fx.workspaceDir); } catch { return null; } };
+
+test('AC5/AC1: clone job records git.head_after/dirty_after and logs the WIP branch; the next job saves nothing twice (AC3)', async () => {
+  const fx = createGitFixture();
+  try {
+    const deps = realDeps(fx);
+    const worker = createWorker(deps);
+    const j1 = deps.store.create({ prompt: '[[fake:junk]]', branch: 'main' });
+    worker.enqueue(j1.id);
+    await worker.onIdle();
+    assert.equal(j1.status, 'succeeded');
+    assert.match(j1.git.head_after, /^[0-9a-f]{4,40}$/);
+    assert.ok(j1.git.dirty_after >= 2);
+    assert.equal(deps.store.toPublic(j1).git.dirty_after, j1.git.dirty_after);
+    assert.match(deps.store.toPublic(j1).logs_tail, new RegExp(`saved work to cloud-agent/${j1.chain_id}`));
+    const wip = wipRef(fx, j1.chain_id);
+    assert.ok(wip);
+
+    const j2 = deps.store.create({ prompt: 'hi', branch: 'main' });
+    worker.enqueue(j2.id);
+    await worker.onIdle();
+    assert.equal(j2.status, 'succeeded');
+    assert.doesNotMatch(deps.store.toPublic(j2).logs_tail, /saved work of/);
+    assert.equal(wipRef(fx, j1.chain_id), wip);
+    assert.equal(j2.git.dirty_after, 1); // node_modules survives clean
+  } finally { fx.cleanup(); }
+});
+
+test('AC3: work left without an end-of-run snapshot is saved before the next sync resets it', async () => {
+  const fx = createGitFixture();
+  try {
+    const deps = realDeps(fx);
+    // job 1 ran with the end-of-run snapshot off (as a killed run would), so only the pre-sync snapshot can save its work
+    const worker1 = createWorker({ ...deps, autoCommitWip: false });
+    const j1 = deps.store.create({ prompt: '[[fake:junk]]', branch: 'main' });
+    worker1.enqueue(j1.id);
+    await worker1.onIdle();
+    assert.equal(wipRef(fx, j1.chain_id), null);
+    const worker2 = createWorker(deps);
+    const j2 = deps.store.create({ prompt: 'hi', branch: 'main' });
+    worker2.enqueue(j2.id);
+    await worker2.onIdle();
+    assert.match(deps.store.toPublic(j2).logs_tail, new RegExp(`saved work of ${j1.id} to cloud-agent/${j1.chain_id}`));
+    assert.ok(wipRef(fx, j1.chain_id));
+    assert.equal(gitFx(['status', '--porcelain'], fx.workspaceDir), '?? node_modules/'); // junk.txt is gone, node_modules survives clean
+    assert.match(gitFx(['show', `refs/heads/cloud-agent/${j1.chain_id}:junk.txt`], fx.workspaceDir), /junk/);
+  } finally { fx.cleanup(); }
+});
+
+test('AC3: a snapshot failure is only a warning; the job still runs', async () => {
+  const store = createJobStore();
+  let synced = false;
+  const snapCalls = [];
+  const deps = {
+    store, workspaceDir: '/ws', logger: silent,
+    gitSync: {
+      snapshotWip: async (opts) => { snapCalls.push(opts); throw new GitSyncError('snapshot', 'boom'); },
+      headInfo: async () => ({ head: 'abc1234', dirty: 0 }),
+      sync: async () => { synced = true; return { commit: 'c1' }; },
+    },
+    claudeRunner: { run: async () => okOutcome() },
+  };
+  const prev = store.create({ prompt: 'p', branch: 'main' });
+  store.transition(prev.id, 'pulling'); store.transition(prev.id, 'running');
+  store.transition(prev.id, 'succeeded', { result: 'r', claude: { session_id: 's' } }); // its run reached the workspace
+  const j = store.create({ prompt: 'p', branch: 'main' });
+  await processJob(deps, j.id);
+  assert.equal(synced, true);
+  assert.equal(j.status, 'succeeded');
+  // the pre-sync snapshot (for the earlier job's chain) failed as a warning, and so did the end-of-run one
+  assert.ok(snapCalls.some((c) => c.unlessSameAsChain === prev.chain_id), 'pre-sync snapshot was attempted');
+  assert.match(store.toPublic(j).logs_tail, /warning: could not save the work left in the workspace: .*boom/);
+  assert.deepEqual(j.git, { head_after: 'abc1234', dirty_after: 0 });
+});
+
+test('AC3: a job that failed during its sync is not taken for the last job that used the workspace', async () => {
+  const fx = createGitFixture();
+  try {
+    const deps = realDeps(fx);
+    const worker = createWorker(deps);
+    const a = deps.store.create({ prompt: '[[fake:junk]]', branch: 'main' });
+    worker.enqueue(a.id);
+    await worker.onIdle();
+    const aRef = wipRef(fx, a.chain_id);
+    assert.ok(aRef);
+    // F starts (started_at set) but its sync fails once, so it never touches the workspace
+    let failOnce = true;
+    const realSync = deps.gitSync.sync;
+    const flaky = { ...deps, gitSync: { ...deps.gitSync, sync: async (...args) => {
+      if (failOnce) { failOnce = false; throw new GitSyncError('fetch', 'network down'); }
+      return realSync(...args);
+    } } };
+    const workerF = createWorker(flaky);
+    const f = deps.store.create({ prompt: 'fails', branch: 'main' });
+    workerF.enqueue(f.id);
+    await workerF.onIdle();
+    assert.equal(deps.store.get(f.id).status, 'failed');
+    const b = deps.store.create({ prompt: 'hi', branch: 'main' });
+    workerF.enqueue(b.id);
+    await workerF.onIdle();
+    assert.doesNotMatch(deps.store.toPublic(b).logs_tail, new RegExp(`saved work of ${f.id}`));
+    assert.equal(wipRef(fx, f.chain_id), null);
+    assert.equal(wipRef(fx, a.chain_id), aRef);
+  } finally { fx.cleanup(); }
+});
+
+test('AC4: autoCommitWip=false and in-place projects never snapshot', async () => {
+  let calls = 0;
+  const mk = (extra) => ({
+    store: createJobStore(), workspaceDir: '/ws', logger: silent,
+    gitSync: { snapshotWip: async () => { calls++; return { written: false }; }, sync: async () => ({ commit: 'c' }), ...extra },
+    claudeRunner: { run: async () => okOutcome() },
+  });
+  const off = { ...mk({}), autoCommitWip: false };
+  await processJob(off, off.store.create({ prompt: 'p', branch: 'main' }).id);
+  const inPlace = mk({ inPlace: true, dirtyCount: async () => 0 });
+  await processJob(inPlace, inPlace.store.create({ prompt: 'p', branch: 'main' }).id);
+  assert.equal(calls, 0);
+  assert.equal(inPlace.store.list()[0].git, null);
+});
+
+test('AC3: a job cancelled while queued is not taken for the last job that used the workspace', async () => {
+  const fx = createGitFixture();
+  try {
+    const deps = realDeps(fx);
+    const worker = createWorker(deps);
+    const a = deps.store.create({ prompt: '[[fake:junk]]', branch: 'main' });
+    worker.enqueue(a.id);
+    await worker.onIdle();
+    const aRef = wipRef(fx, a.chain_id);
+    assert.ok(aRef);
+    const x = deps.store.create({ prompt: 'never runs', branch: 'main' });
+    deps.store.transition(x.id, 'cancelled', {});
+    const b = deps.store.create({ prompt: 'hi', branch: 'main' });
+    worker.enqueue(b.id);
+    await worker.onIdle();
+    assert.doesNotMatch(deps.store.toPublic(b).logs_tail, /saved work of/);
+    assert.equal(wipRef(fx, x.chain_id), null);
+    assert.equal(wipRef(fx, a.chain_id), aRef);
+  } finally { fx.cleanup(); }
+});
+
+test('AC3: the last job is found in a store re-hydrated from persisted snapshots (after a restart)', async () => {
+  const fx = createGitFixture();
+  try {
+    const deps = realDeps(fx);
+    const worker1 = createWorker({ ...deps, autoCommitWip: false });
+    const j1 = deps.store.create({ prompt: '[[fake:junk]]', branch: 'main' });
+    worker1.enqueue(j1.id);
+    await worker1.onIdle();
+    const store2 = createJobStore();
+    store2.hydrate([deps.store.snapshot(j1)]);
+    const deps2 = { ...deps, store: store2 };
+    const worker2 = createWorker(deps2);
+    const j2 = store2.create({ prompt: 'hi', branch: 'main' });
+    worker2.enqueue(j2.id);
+    await worker2.onIdle();
+    assert.match(store2.toPublic(j2).logs_tail, new RegExp(`saved work of ${j1.id} to cloud-agent/${j1.chain_id}`));
+    assert.ok(wipRef(fx, j1.chain_id));
+  } finally { fx.cleanup(); }
 });

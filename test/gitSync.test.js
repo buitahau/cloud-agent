@@ -887,3 +887,117 @@ test('custom 003 AC5: a folder swapped while git ran is not emptied (the guard i
     assert.ok(logs.some((l) => l.startsWith('[git] could not clean up after the failed clone: ')));
   } finally { fx.cleanup(); }
 });
+
+// ---- task 010: snapshotWip (local cloud-agent/<chain> branches) ----
+const MSG = 'cloud-agent WIP job1 (1)';
+const wipSpec = (over = {}) => ({ chainId: 'chain1', branch: 'main', message: MSG, ...over });
+const refOf = (fx, name) => { try { return git(['rev-parse', '--verify', '-q', `refs/heads/${name}`], fx.workspaceDir); } catch { return null; } };
+const lsTree = (fx, rev) => git(['ls-tree', '-r', '--name-only', rev], fx.workspaceDir).split('\n').filter(Boolean).sort();
+
+test('AC1: dirty tree -> commit of the tree on cloud-agent/<chain>; .env* excluded, ignored file left out, HEAD/index/status untouched', async () => {
+  const { fx, gs } = setup();
+  try {
+    await gs.sync('main');
+    fs.writeFileSync(path.join(fx.workspaceDir, '.gitignore'), 'ignored.log\n');
+    fs.appendFileSync(path.join(fx.workspaceDir, 'README.md'), 'edit\n');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'new.txt'), 'new\n');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'ignored.log'), 'x\n');
+    fs.writeFileSync(path.join(fx.workspaceDir, '.env'), 'S=1\n');
+    fs.mkdirSync(path.join(fx.workspaceDir, 'sub'));
+    fs.writeFileSync(path.join(fx.workspaceDir, 'sub', '.env.local'), 'S=2\n');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'sub', 'keep.txt'), 'k\n');
+    fs.mkdirSync(path.join(fx.workspaceDir, 'cfg', '.env'), { recursive: true });
+    fs.writeFileSync(path.join(fx.workspaceDir, 'cfg', '.env', 'secret'), 'S=3\n');
+    fs.mkdirSync(path.join(fx.workspaceDir, 'sub', '.env.d'));
+    fs.writeFileSync(path.join(fx.workspaceDir, 'sub', '.env.d', 'x'), 'S=4\n');
+    const headBefore = git(['rev-parse', 'HEAD'], fx.workspaceDir);
+    const statusBefore = git(['status', '--porcelain'], fx.workspaceDir);
+    const indexBefore = fs.readFileSync(path.join(fx.workspaceDir, '.git', 'index'));
+
+    const r = await gs.snapshotWip(wipSpec());
+    assert.equal(r.written, true);
+    assert.equal(r.ref, 'cloud-agent/chain1');
+    assert.equal(refOf(fx, 'cloud-agent/chain1'), r.commit);
+    assert.equal(git(['rev-parse', `${r.commit}^`], fx.workspaceDir), headBefore);
+    assert.equal(git(['log', '-1', '--format=%s', r.commit], fx.workspaceDir), MSG);
+    assert.equal(git(['log', '-1', '--format=%an <%ae>|%cn <%ce>', r.commit], fx.workspaceDir), 'cloud-agent <cloud-agent@localhost>|cloud-agent <cloud-agent@localhost>');
+    assert.deepEqual(lsTree(fx, r.commit), ['.gitignore', 'README.md', 'new.txt', 'sub/keep.txt']);
+    assert.equal(git(['show', `${r.commit}:README.md`], fx.workspaceDir), 'main\nedit');
+
+    assert.equal(git(['rev-parse', 'HEAD'], fx.workspaceDir), headBefore);
+    assert.equal(git(['status', '--porcelain'], fx.workspaceDir), statusBefore);
+    assert.ok(indexBefore.equals(fs.readFileSync(path.join(fx.workspaceDir, '.git', 'index'))));
+    assert.ok(fs.existsSync(path.join(fx.workspaceDir, '.env')));
+  } finally { fx.cleanup(); }
+});
+
+test('AC2: clean tree with unpushed commits -> branch points at HEAD; clean tree at origin -> no ref', async () => {
+  const { fx, gs } = setup();
+  try {
+    await gs.sync('main');
+    const none = await gs.snapshotWip(wipSpec());
+    assert.equal(none.written, false);
+    assert.equal(refOf(fx, 'cloud-agent/chain1'), null);
+
+    fs.writeFileSync(path.join(fx.workspaceDir, 'local.txt'), 'l\n');
+    git(['add', '-A'], fx.workspaceDir);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-m', 'local'], fx.workspaceDir);
+    const r = await gs.snapshotWip(wipSpec());
+    assert.equal(r.written, true);
+    assert.equal(refOf(fx, 'cloud-agent/chain1'), git(['rev-parse', 'HEAD'], fx.workspaceDir));
+  } finally { fx.cleanup(); }
+});
+
+test('AC3: unlessSameAsChain skips when the last branch already holds the tree, writes when it differs', async () => {
+  const { fx, gs } = setup();
+  try {
+    await gs.sync('main');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'a.txt'), 'a\n');
+    const first = await gs.snapshotWip(wipSpec());
+    assert.equal(first.written, true);
+    const again = await gs.snapshotWip(wipSpec({ chainId: 'chain2', unlessSameAsChain: 'chain1' }));
+    assert.equal(again.written, false);
+    assert.equal(refOf(fx, 'cloud-agent/chain2'), null);
+    fs.writeFileSync(path.join(fx.workspaceDir, 'b.txt'), 'b\n');
+    const changed = await gs.snapshotWip(wipSpec({ chainId: 'chain2', unlessSameAsChain: 'chain1' }));
+    assert.equal(changed.written, true);
+    assert.ok(refOf(fx, 'cloud-agent/chain2'));
+    // an ahead-only clean tree whose last branch is already at HEAD is not rewritten either
+    git(['add', '-A'], fx.workspaceDir);
+    git(['-c', 'user.name=t', '-c', 'user.email=t@x', 'commit', '-m', 'local'], fx.workspaceDir);
+    await gs.snapshotWip(wipSpec({ chainId: 'chain3' }));
+    const same = await gs.snapshotWip(wipSpec({ chainId: 'chain4', unlessSameAsChain: 'chain3' }));
+    assert.equal(same.written, false);
+  } finally { fx.cleanup(); }
+});
+
+test('snapshotWip: detached HEAD is skipped with a warning; invalid chain id is a GitSyncError; no temp index is left', async () => {
+  const { fx, gs } = setup();
+  try {
+    await gs.sync('main');
+    await assert.rejects(gs.snapshotWip(wipSpec({ chainId: '../x' })), (e) => e instanceof GitSyncError && e.step === 'snapshot');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'a.txt'), 'a\n');
+    git(['checkout', '--detach'], fx.workspaceDir);
+    const lines = [];
+    const r = await gs.snapshotWip(wipSpec(), (l) => lines.push(l));
+    assert.equal(r.written, false);
+    assert.match(lines.join('\n'), /detached HEAD/);
+    assert.equal(refOf(fx, 'cloud-agent/chain1'), null);
+    assert.deepEqual(fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith('cloud-agent-wip-') && fs.readdirSync(path.join(os.tmpdir(), n)).length > 0), []);
+  } finally { fx.cleanup(); }
+});
+
+test('snapshotWip never runs git push and headInfo reports short head and dirty count', async () => {
+  const calls = [];
+  const run = (spec) => { calls.push(spec.args); return runProcess(spec); };
+  const { fx, gs } = setup({ run });
+  try {
+    await gs.sync('main');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'a.txt'), 'a\n');
+    await gs.snapshotWip(wipSpec());
+    assert.ok(!calls.some((a) => a[0] === 'push'));
+    const info = await gs.headInfo();
+    assert.equal(info.dirty, 1);
+    assert.match(info.head, /^[0-9a-f]{4,40}$/);
+  } finally { fx.cleanup(); }
+});

@@ -412,3 +412,8 @@ test('AUTO_CONTINUE_ON_MAX_TURNS defaults to 2, accepts 0-20, rejects anything e
     assert.match(problems[0], /AUTO_CONTINUE_ON_MAX_TURNS/);
   }
 });
+
+test('AUTO_COMMIT_WIP defaults to true and accepts false (task 010)', () => {
+  assert.equal(loadConfig({ ...BASE }, { cwd }).autoCommitWip, true);
+  assert.equal(loadConfig({ ...BASE, AUTO_COMMIT_WIP: 'false' }, { cwd }).autoCommitWip, false);
+});

@@ -157,7 +157,7 @@ test('GET /run-agent/:id -> 200 with all spec §5 fields', async () => {
     assert.equal(res.status, 200);
     const job = await res.json();
     assert.deepEqual(Object.keys(job),
-      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'session_id', 'resume_of', 'fresh_run_of', 'chain_id', 'run_index', 'continued_by', 'continue_reason', 'request_id', 'actor', 'cancelled_by', 'attention', 'chain']);
+      ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'git', 'session_id', 'resume_of', 'fresh_run_of', 'chain_id', 'run_index', 'continued_by', 'continue_reason', 'request_id', 'actor', 'cancelled_by', 'attention', 'chain']);
     assert.match(job.session_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     assert.equal(job.resume_of, null);
     assert.equal(job.request_id, null);
