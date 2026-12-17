@@ -3,6 +3,7 @@
 // Covers T5 (latest code), T6 (branch selection), T12 (clean workspace), T9 (bad URL -> failed).
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { runProcess } from './lib/processRunner.js';
 import { isValidBranchName, validateRepoUrl } from './lib/validate.js';
@@ -148,7 +149,87 @@ export function createGitSync(opts) {
     }
   };
 
+  /**
+   * Task 010: save the working tree of this clone to the local branch `cloud-agent/<chainId>` without touching HEAD, the
+   * index or the working tree (a temporary index is used). Never pushes. Rejects with GitSyncError('snapshot', ...).
+   *  - skipped (`written: false`) for a detached HEAD or an unborn branch, and for a tree equal to HEAD's when HEAD is
+   *    not ahead of origin/<branch>
+   *  - tree equal to HEAD's and HEAD ahead: the branch is pointed at HEAD
+   *  - otherwise a commit of the tree (.env and .env.* files and directories excluded at any depth; ignored files are never added) whose
+   *    parent is HEAD is written
+   *  - `unlessSameAsChain`: skipped when the tree equals the tree of the newest commit on cloud-agent/<that chain>
+   * @param {{ chainId: string, message: string, branch: string, unlessSameAsChain?: string|null }} spec
+   * @param {(line: string) => void} [log]
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ written: boolean, ref: string|null, commit: string|null, reason?: string }>}
+   */
+  const snapshotWip = async (spec, log = () => {}, signal) => {
+    const safeLog = (line) => { try { log(line); } catch { /* ignore */ } };
+    const { chainId, message, branch, unlessSameAsChain = null } = spec;
+    guard?.();
+    const skip = (reason) => ({ written: false, ref: null, commit: null, reason });
+    if (!isValidBranchName(`cloud-agent/${chainId}`) || !isValidBranchName(branch)) throw new GitSyncError('snapshot', 'invalid branch or chain id');
+    if (!fs.existsSync(path.join(workspaceDir, '.git'))) return skip('no checkout');
+    const baseGitEnv = buildGitEnv({ baseEnv, repoUrl, sshKeyPath, token: null, secretEnvNames });
+    const exec = async (args, extraEnv = {}, { allowFail = false } = {}) => {
+      if (signal?.aborted) throw new GitSyncError('snapshot', 'aborted');
+      const r = await run({ cmd: gitBin, args, cwd: workspaceDir, env: { ...baseGitEnv, ...extraEnv }, timeoutMs, signal, onLine: () => {} });
+      if (r.aborted) throw new GitSyncError('snapshot', 'aborted');
+      if (r.spawnError || r.timedOut || r.code !== 0) {
+        if (allowFail) return null;
+        const lines = (r.stderr ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        throw new GitSyncError('snapshot', r.timedOut ? `timed out after ${Math.round(timeoutMs / 1000)}s` : r.spawnError?.message ?? lines.at(-1) ?? `exit code ${r.code}`);
+      }
+      return r.stdout.trim();
+    };
+    if ((await exec(['symbolic-ref', '-q', 'HEAD'], {}, { allowFail: true })) === null) {
+      safeLog('[git] warning: detached HEAD, work not saved to a cloud-agent branch');
+      return skip('detached HEAD');
+    }
+    const head = await exec(['rev-parse', '--verify', '-q', 'HEAD'], {}, { allowFail: true });
+    if (!head) {
+      safeLog('[git] warning: no commit yet (unborn branch), work not saved to a cloud-agent branch');
+      return skip('unborn branch');
+    }
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-agent-wip-'));
+    try {
+      const idx = { GIT_INDEX_FILE: path.join(tmpDir, 'index') };
+      // read-tree HEAD (not a copy of .git/index) on purpose: a staged .env can never enter the tree; the cost is that
+      // every tracked file is hashed again by `add -A`.
+      await exec(['read-tree', 'HEAD'], idx);
+      await exec(['add', '-A', '--', '.', ':(exclude,glob)**/.env', ':(exclude,glob)**/.env.*',
+        ':(exclude,glob)**/.env/**', ':(exclude,glob)**/.env.*/**'], idx);
+      const tree = await exec(['write-tree'], idx);
+      const headTree = await exec(['rev-parse', 'HEAD^{tree}']);
+      // origin/<branch> missing (deleted and pruned): assume local commits, so they are never discarded unsaved
+      const ahead = Number((await exec(['rev-list', '--count', 'HEAD', '--not', `refs/remotes/origin/${branch}`], {}, { allowFail: true })) ?? 1) > 0;
+      const ref = `refs/heads/cloud-agent/${chainId}`;
+      if (tree === headTree && !ahead) return skip('nothing to save');
+      if (unlessSameAsChain) {
+        const last = await exec(['rev-parse', '--verify', '-q', `refs/heads/cloud-agent/${unlessSameAsChain}^{tree}`], {}, { allowFail: true });
+        if (last === tree) return skip('already saved');
+      }
+      let commit = head;
+      if (tree !== headTree) {
+        const who = { GIT_AUTHOR_NAME: 'cloud-agent', GIT_AUTHOR_EMAIL: 'cloud-agent@localhost', GIT_COMMITTER_NAME: 'cloud-agent', GIT_COMMITTER_EMAIL: 'cloud-agent@localhost' };
+        commit = await exec(['commit-tree', tree, '-p', 'HEAD', '-m', message], who);
+      }
+      await exec(['update-ref', ref, commit]);
+      return { written: true, ref: `cloud-agent/${chainId}`, commit };
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  };
+
+  /** Short HEAD and porcelain line count of the clone, or null when unreadable. Read-only. */
+  const headInfo = async (signal) => {
+    const info = await readGitInfo(workspaceDir, { run, baseEnv, secretEnvNames, gitBin, timeoutMs, signal });
+    return info ? { head: info.head, dirty: info.dirty } : null;
+  };
+
   return {
+    snapshotWip,
+    headInfo,
     ...(guard ? { checkWorkspace } : {}),
     async sync(branch, log = () => {}, signal) {
       const safeLog = (line) => { try { log(line); } catch { /* ignore */ } };

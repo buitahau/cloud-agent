@@ -284,6 +284,15 @@ All three apply to the claude step only (git sync has its own `GIT_TIMEOUT_SECON
   without a git sync, at most this many times per chain. The next turn-limit stop opens the blocking `max_turns` request.
   Each handoff is audited `job.auto_continue` (actor `system`).
 
+- `AUTO_COMMIT_WIP` (default `true`): for clone projects (never in-place), the service saves the whole working tree to the
+  local branch `cloud-agent/<chain_id>` (a commit on top of HEAD) at the end of every run, and before a new job's sync
+  would reset a dirty or ahead workspace. HEAD, the index and the working tree are not touched, `.env` and `.env.*` (files and directories) are
+  left out, ignored files are never included, and nothing is ever pushed. Find the work with
+  `git -C <workspace> branch --list 'cloud-agent/*'` (the job log says "saved work to cloud-agent/<chain>") and restore it
+  with `git -C <workspace> checkout cloud-agent/<chain> -- .` or `git merge cloud-agent/<chain>`. Other untracked secret
+  files (for example `credentials.json`, `*.pem`) and untracked, non-ignored folders such as `node_modules` are included in the local commit: `.gitignore` them
+  ([ADR-0007](docs/adr/0007-auto-commit-wip-branches.md)). Clone-project jobs also report `git: { head_after, dirty_after }`.
+
 Both timeouts end the job `timeout`, which opens an advisory request, so the run can be resumed. Startup prints the
 values in its `Config:` line.
 

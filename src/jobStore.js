@@ -72,6 +72,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     error        non-null iff status is "failed", "timeout" or "cancelled" ("Cancelled by <actor>")
  * @property {ClaudeMeta|null} claude       extra (additive) field, not in spec §5 example
  * @property {{ in_place: true, dirty_before: number|null, dirty_after: number|null }|null} workspace  in-place jobs only (porcelain line counts)
+ * @property {{ head_after: string|null, dirty_after: number|null }|null} git  clone-project jobs only: short HEAD and porcelain line count after the claude step (task 010)
  * @property {import('./stuckDetector.js').Attention|null} attention  set with the terminal status if a human is needed
  * @property {string|null}     cwd          realpath claude runs in; set with the run's `init` event (task 007), null before
  * @property {{ actor: string, texts: string[] }|null} [pending_message]  a message accepted but not yet handed to a resume
@@ -251,7 +252,7 @@ export class IllegalTransitionError extends Error {
  * @param {{ error: Function }}  [opts.logger] default console
  * @returns {JobStore}
  */
-const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'attention', 'request_id', 'cancelled_by', 'continued_by', 'cwd', 'pending_message', 'interrupted_for']);
+const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'git', 'attention', 'request_id', 'cancelled_by', 'continued_by', 'cwd', 'pending_message', 'interrupted_for']);
 /** update() writes the job to the persistence file at once when it changes one of these (what a resume needs). */
 const PERSISTED_UPDATE_KEYS = Object.freeze(['cwd', 'claude', 'pending_message']);
 
@@ -331,6 +332,7 @@ export function createJobStore(opts = {}) {
       error: job.error,
       claude: job.claude ? { ...job.claude } : null,
       workspace: job.workspace ? { ...job.workspace } : null,
+      git: job.git ? { ...job.git } : null,
       cwd: job.cwd ?? null,
       ...(job.pending_message !== undefined ? { pending_message: job.pending_message } : {}),
       ...(job.interrupted_for ? { interrupted_for: job.interrupted_for } : {}),
@@ -413,6 +415,7 @@ export function createJobStore(opts = {}) {
         error: null,
         claude: null,
         workspace: null,
+        git: null,
         cwd: null,
         session_id: sessionId,
         resume_of: resumeOf,
@@ -555,6 +558,7 @@ export function createJobStore(opts = {}) {
         logs_tail: job.log.tail(logsTailLines),
         claude: job.claude ? { ...job.claude } : null,
         workspace: job.workspace ? { ...job.workspace } : null,
+        git: job.git ? { ...job.git } : null,
         session_id: job.session_id,
         resume_of: job.resume_of,
         fresh_run_of: job.fresh_run_of,
@@ -591,6 +595,7 @@ export function createJobStore(opts = {}) {
         cost_usd: job.claude?.total_cost_usd ?? null,
         num_turns: job.claude?.num_turns ?? null,
         workspace: job.workspace ? { ...job.workspace } : null,
+        git: job.git ? { ...job.git } : null,
         session_id: job.session_id,
         resume_of: job.resume_of,
         fresh_run_of: job.fresh_run_of,
@@ -668,6 +673,7 @@ export function createJobStore(opts = {}) {
           error: r.error ?? null,
           claude: r.claude ?? null,
           workspace: r.workspace ?? null,
+          git: r.git ?? null,
           cwd: typeof r.cwd === 'string' ? r.cwd : null,
           ...(r.pending_message != null || 'pending_message' in r ? { pending_message: r.pending_message ?? null } : {}),
           ...(r.interrupted_for ? { interrupted_for: r.interrupted_for } : {}),
