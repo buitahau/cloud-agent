@@ -19,8 +19,15 @@ const QUESTION_HEAD = 'Interrupted by a service restart.';
 const SYSTEM_REASONS = new Set(['auto_continue', 'usage_limit']);
 
 /** The prompt of the message resume run (task 018 AC1) for a pending_message { actor, texts[] }. */
-export function messageResumePrompt(pending) {
-  return `Message from ${pending.actor} while you were working:\n${pending.texts.join('\n\n')}\n\nTake this into account and continue the task.`;
+export function messageResumePrompt(pending, stoppedTasks = []) {
+  const base = `Message from ${pending.actor} while you were working:\n${pending.texts.join('\n\n')}\n\nTake this into account and continue the task.`;
+  if (stoppedTasks.length === 0) return base;
+  // AC8: background tasks the worker stopped before the handoff are named, so the agent can restart them.
+  const names = stoppedTasks.join(', ');
+  const line = stoppedTasks.length === 1
+    ? `Your background task ${names} was stopped; restart it if still needed.`
+    : `Your background tasks ${names} were stopped; restart them if still needed.`;
+  return `${base}\n\n${line}`;
 }
 
 /** @returns {{ text: string, clipped: boolean }} the text within MAX_ANSWER_BYTES (the marker counts), cut on a character boundary */
@@ -112,6 +119,8 @@ export function interruptJob(deps, job, { patch = {} } = {}) {
     ...patch,
     error: INTERRUPTED_ERROR, // same text with or without a request (AC3, AC4)
     ...(requestId === null ? {} : { request_id: requestId, attention: { reason: 'failed', question: null, options: plan.options } }),
+    // The accepted message now lives in the request's option 1: the field must not be offered a second time (task 018 AC1b).
+    ...(requestId !== null && job.pending_message ? { pending_message: null } : {}),
   });
   return requestId;
 }

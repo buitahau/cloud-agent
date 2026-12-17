@@ -6,9 +6,11 @@ import fs from 'node:fs';
 import { STATUS, TERMINAL_STATUSES } from './jobStore.js';
 import { detectAttention } from './stuckDetector.js';
 import { abandonRequest } from './requestStore.js';
-import { waitsForAnswer, createChainRun } from './jobs.js';
+import { waitsForAnswer, createChainRun, ADVISORY_REASONS } from './jobs.js';
 import { sweepRunProcesses } from './lib/sweep.js';
-import { interruptJob, INTERRUPTED_ERROR } from './interrupted.js';
+import { interruptJob, recoverPendingMessage, messageResumePrompt } from './interrupted.js';
+import { createLiveInput, appendMessage, storedPending } from './liveInput.js';
+import { MAX_EVENT_TEXT } from './claudeRunner.js';
 
 /** Error of a run the worker interrupted on purpose to deliver a message (task 017); the job ends `cancelled` with it. */
 export const INTERRUPT_MESSAGE_ERROR = 'Interrupted to deliver a message';
@@ -36,6 +38,13 @@ export const INTERRUPT_MESSAGE_ERROR = 'Interrupted to deliver a message';
  *           ended another way first (natural end, a user cancel), that outcome is kept: { ok: true, raced: true, outcome }. Refusals
  *           ({ ok: false, reason }) signal nothing: not running, claude not started, being cancelled, unknown reason. A repeat call while
  *           an interrupt is in progress returns the same promise.
+ * @property {(id: string, text: string, actor: string) => ({ ok: true, via: 'interrupt', next: Promise<string|null> }|{ ok: false, reason: string })} interject
+ *           Internal (jobs.sendToJob uses it). Accept a message for a job (task 018): buffered in memory and written to the job's
+ *           `pending_message` (JOBS_FILE) at once; the running claude is interrupted (task 017) and the run ends `cancelled` with
+ *           `continued_by` = a chain run (`continue_reason 'message'`, prompt = the messages) that takes over the repo lock without a git
+ *           sync or a new slot. A message for a chain run that was handed off but has not reached claude yet is merged into its prompt.
+ *           `next` resolves, once the handoff happened, with the resume run's id (null if there is none: the job was cancelled, the
+ *           service stopped, ...). Refusals ({ ok: false, reason }) store and signal nothing.
  * @property {() => void} poke   schedule a pump now (e.g. after a repo is disabled, so its queued jobs fail right away)
  * @property {(reason?: string) => Promise<void>} shutdown
  *           Stop accepting work: abort every running job's AbortController (claude/git process group gets killed by
@@ -75,6 +84,8 @@ export const INTERRUPT_MESSAGE_ERROR = 'Interrupted to deliver a message';
  *           and guards the workspace while a request waits (see pump())
  * @property {number} [autoContinueOnMaxTurns=0]   AUTO_CONTINUE_ON_MAX_TURNS (task 009): how many times a chain may restart
  *           itself after a turn-limit stop before the blocking `max_turns` request opens. 0 = off.
+ * @property {{ publish: (repoId: string, type: string, data: object) => void }} [events]   project event bus: `message.delivered`
+ * @property {{ add: Function, take: Function, clear: Function }} [liveInput]   message buffer (task 018; tests inject one)
  * @property {{ info: Function, warn: Function, error: Function }} [logger=console]
  */
 
@@ -92,6 +103,9 @@ export function createWorker(deps) {
   const logger = deps.logger ?? console;
   const { store } = deps;
   const maxConcurrent = Math.max(1, deps.maxConcurrent ?? 1);
+  const liveInput = deps.liveInput ?? createLiveInput();
+  /** @type {Map<string, { pending: import('./liveInput.js').PendingMessage, background: string[] }>} message resume run id -> what its prompt is made of (until it starts claude) */
+  const resumeParts = new Map();
   const repos = deps.repos ?? new Map([['default', { gitSync: deps.gitSync, workspaceDir: deps.workspaceDir }]]);
   /** @type {string[]} */
   const queue = [];
@@ -117,6 +131,7 @@ export function createWorker(deps) {
   const interruptQueued = (id, reason) => {
     try {
       const job = store.get(id);
+      resumeParts.delete(id);
       if (job && job.status === STATUS.QUEUED) interruptJob({ store, requests: deps.requests, logger }, job);
     } catch (err) {
       logger.error(`[worker] could not interrupt job ${id}:`, err);
@@ -212,13 +227,13 @@ export function createWorker(deps) {
   function start(id, repoId, repo) {
     const abort = new AbortController();
     /** @type {RunControl} */
-    const ctl = { handle: null, started: false, interruptFor: null, interrupted: false, waiter: null };
+    const ctl = newRunControl();
     const entry = { repoId, abort, cancelledBy: /** @type {string|null} */ (null), handedOff: false, ctl };
     running.set(id, entry);
     busyRepos.add(repoId);
     const jobDeps = {
       store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir,
-      killGraceMs: deps.killGraceMs, autoContinueOnMaxTurns: deps.autoContinueOnMaxTurns ?? 0,
+      liveInput, resumeParts, interruptRun, killGraceMs: deps.killGraceMs, autoContinueOnMaxTurns: deps.autoContinueOnMaxTurns ?? 0,
       // A disabled or unknown repo does not auto-continue: it opens the normal max_turns request instead.
       canAutoContinue: () => { const r = repos.get(repoId); return !!r && r.config?.enabled !== false; },
     };
@@ -239,6 +254,9 @@ export function createWorker(deps) {
         entry.handedOff = true;
         running.delete(id);
         start(nextId, repoId, repos.get(repoId) ?? repo); // re-read: the repo may have been edited meanwhile
+        if (ctl.messageHandoff) {
+          try { deps.events?.publish(repoId, 'message.delivered', { job_id: id, next_job_id: nextId }); } catch (err) { logger.error(`[worker] could not publish message.delivered for ${id}:`, err); }
+        }
       })
       .then(() => {
         // In-place project: replace the cached git info so the status shows the job's changes. Fire and forget
@@ -248,11 +266,72 @@ export function createWorker(deps) {
         }
       })
       .finally(() => {
+        resumeParts.delete(id);
+        // Whoever waits for the handoff learns its outcome: the resume run's id, or null when none started.
+        const delivered = ctl.messageHandoff && nextId && !stopped ? nextId : null;
+        for (const resolve of ctl.messageWaiters.splice(0)) resolve(delivered);
         running.delete(id);
         if (!entry.handedOff) busyRepos.delete(repoId);
         if (queue.length && !stopped) schedulePump();
         notifyIdle();
       });
+  }
+
+  function interruptRun(id, { reason = 'message' } = {}) {
+    const entry = running.get(id);
+    const job = store.get(id);
+    if (reason !== 'message') return Promise.resolve({ ok: false, reason: `unsupported interrupt reason "${reason}"` });
+    if (!entry || !job || job.status !== STATUS.RUNNING) return Promise.resolve({ ok: false, reason: 'job is not running' });
+    const { ctl } = entry;
+    if (ctl.waiter) return ctl.waiter.promise; // a repeat: the interrupt is already in progress
+    if (!ctl.started || !ctl.handle) return Promise.resolve({ ok: false, reason: 'claude has not started yet' });
+    if (entry.cancelledBy !== null || entry.abort.signal.aborted) return Promise.resolve({ ok: false, reason: 'job is being cancelled' });
+    /** @type {(v: object) => void} */
+    let resolve = () => {};
+    const promise = new Promise((r) => { resolve = r; });
+    ctl.waiter = { promise, resolve };
+    ctl.interruptFor = reason;
+    // false = the process had already exited: the natural outcome stands and the promise resolves with it.
+    ctl.handle.interrupt();
+    return promise;
+  }
+
+  /** Task 018: accept a message for a job (see the Worker typedef). */
+  function interject(id, text, actor) {
+    const job = store.get(id);
+    if (!job) return { ok: false, reason: 'job not found' };
+    const entry = running.get(id);
+    if (stopped) return { ok: false, reason: 'service is shutting down' };
+
+    // A chain run the worker is about to start (or has started, but not yet spawned claude): the message joins its prompt.
+    if ((job.status === STATUS.QUEUED || job.status === STATUS.PULLING) && job.continue_reason === 'message' && job.handoff) {
+      const parts = resumeParts.get(id);
+      if (!parts) return { ok: false, reason: 'job has not started yet' };
+      appendMessage(parts.pending, actor, text);
+      store.amendPrompt(id, messageResumePrompt(parts.pending, parts.background));
+      store.appendEvent(id, 'user_message', eventMessage(actor, text));
+      return { ok: true, via: 'interrupt', next: Promise.resolve(id) };
+    }
+
+    if (!entry || job.status !== STATUS.RUNNING) return { ok: false, reason: 'job is not running' };
+    const { ctl } = entry;
+    if (entry.cancelledBy !== null || entry.abort.signal.aborted) return { ok: false, reason: 'job is being cancelled' };
+    // Durable before the caller is told "accepted" (AC1b): the same persisted update() as the session id (task 007).
+    const buffer = liveInput.add(id, actor, text);
+    try {
+      store.update(id, { pending_message: storedPending(buffer) });
+    } catch (err) {
+      liveInput.clear(id);
+      logger.error(`[worker] job ${id} could not store its pending message:`, err);
+      return { ok: false, reason: 'could not store the message' };
+    }
+    store.appendEvent(id, 'user_message', eventMessage(actor, text));
+    const next = new Promise((resolve) => { ctl.messageWaiters.push(resolve); });
+    // One interrupt serves every message that arrives before the run has ended; a message sent after it is buffered too.
+    // Claude not started yet (running, but no init event): the interrupt is made once init arrives (see processJob).
+    if (!ctl.waiter && ctl.started && ctl.handle) interruptRun(id, { reason: 'message' });
+    else if (!ctl.waiter) ctl.interruptOnStart = true;
+    return { ok: true, via: 'interrupt', next };
   }
 
   return {
@@ -275,30 +354,15 @@ export function createWorker(deps) {
         return 'cancelled';
       }
       if (job.status !== STATUS.QUEUED) return false;
+      resumeParts.delete(id);
       const at = queue.indexOf(id);
       if (at !== -1) queue.splice(at, 1);
       store.transition(id, STATUS.CANCELLED, { error: cancelMessage(actor), cancelled_by: actor });
       notifyIdle();
       return 'cancelled';
     },
-    interrupt(id, { reason = 'message' } = {}) {
-      const entry = running.get(id);
-      const job = store.get(id);
-      if (reason !== 'message') return Promise.resolve({ ok: false, reason: `unsupported interrupt reason "${reason}"` });
-      if (!entry || !job || job.status !== STATUS.RUNNING) return Promise.resolve({ ok: false, reason: 'job is not running' });
-      const { ctl } = entry;
-      if (ctl.waiter) return ctl.waiter.promise; // a repeat: the interrupt is already in progress
-      if (!ctl.started || !ctl.handle) return Promise.resolve({ ok: false, reason: 'claude has not started yet' });
-      if (entry.cancelledBy !== null || entry.abort.signal.aborted) return Promise.resolve({ ok: false, reason: 'job is being cancelled' });
-      /** @type {(v: object) => void} */
-      let resolve = () => {};
-      const promise = new Promise((r) => { resolve = r; });
-      ctl.waiter = { promise, resolve };
-      ctl.interruptFor = reason;
-      // false = the process had already exited: the natural outcome stands and the promise resolves with it.
-      ctl.handle.interrupt();
-      return promise;
-    },
+    interrupt: interruptRun,
+    interject,
     poke() {
       if (!stopped) schedulePump();
     },
@@ -336,10 +400,24 @@ export function createWorker(deps) {
  * @typedef {Object} RunControl
  * @property {import('./lib/processRunner.js').RunHandle|null} handle   set when the process is spawned
  * @property {boolean} started        claude reported its init event
+ * @property {boolean} interruptOnStart   a message arrived before init: interrupt as soon as claude has started
  * @property {'message'|null} interruptFor   why interrupt() was called
  * @property {boolean} interrupted    the run ended `interrupted` and the job was ended for it
  * @property {{ promise: Promise<object>, resolve: (v: object) => void }|null} waiter   the pending interrupt() call
+ * @property {boolean} messageHandoff   the run ended by handing its accepted message(s) to a chain run (task 018)
+ * @property {Array<(nextId: string|null) => void>} messageWaiters   interject() calls waiting for that handoff
  */
+
+/** @returns {RunControl} */
+function newRunControl() {
+  return { handle: null, started: false, interruptOnStart: false, interruptFor: null, interrupted: false, waiter: null, messageHandoff: false, messageWaiters: [] };
+}
+
+/** The `user_message` event of a message a person sent (task 018 AC5): text clipped like other event text. */
+function eventMessage(actor, text) {
+  const clipped = text.length > MAX_EVENT_TEXT;
+  return { actor, text: clipped ? text.slice(0, MAX_EVENT_TEXT) : text, truncated: clipped };
+}
 
 /** Resolves a pending interrupt() once the job has ended: the interrupt took effect, or another outcome got there first. */
 function settleInterrupt(store, id, ctl) {
@@ -381,7 +459,7 @@ function settleInterrupt(store, id, ctl) {
  * @param {RunControl} [ctl]   filled in while the run goes (process handle, claude started) and read by worker.interrupt (task 017)
  * @returns {Promise<string|undefined>}   the id of the chain run the worker must start next (auto-continue, task 009), if any
  */
-export async function processJob(deps, id, signal, cancelledBy = () => null, ctl = { handle: null, started: false, interruptFor: null, interrupted: false, waiter: null }) {
+export async function processJob(deps, id, signal, cancelledBy = () => null, ctl = newRunControl()) {
   const { store, gitSync, claudeRunner, workspaceDir } = deps;
   const logger = deps.logger ?? console;
   const log = (line) => store.appendLog(id, line);
@@ -397,8 +475,33 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
   const endIfCancelled = (extra = {}) => {
     const actor = cancelledBy();
     if (actor === null) return false;
-    store.transition(id, STATUS.CANCELLED, { ...extra, error: cancelMessage(actor), cancelled_by: actor });
+    // A cancel drops a message that was waiting for its handoff (task 018 AC1b).
+    deps.liveInput?.clear(id);
+    const dropped = store.get(id)?.pending_message ? { pending_message: null } : {};
+    store.transition(id, STATUS.CANCELLED, { ...extra, ...dropped, error: cancelMessage(actor), cancelled_by: actor });
     return true;
+  };
+  /**
+   * The terminal transition of a run that accepted a message. With `run` the chain run takes the message (continued_by and
+   * the cleared pending_message are in this very patch); without it a message that could not be handed over stays on the job
+   * and is moved into a resumable request.
+   */
+  const endRun = (patch, run, to = STATUS.CANCELLED) => {
+    const pendingBefore = store.get(id)?.pending_message;
+    try {
+      store.transition(id, to, { ...patch, ...(run ? { ...run.prevPatch, pending_message: null } : {}) });
+    } catch (err) {
+      if (run) failQueuedRun(store, run.next.id, logger, 'could not start the message run');
+      throw err;
+    }
+    if (run) {
+      ctl.messageHandoff = true;
+      for (const item of run.pending.items) store.appendEvent(run.next.id, 'user_message', eventMessage(item.actor, item.text));
+      deps.resumeParts?.set(run.next.id, { pending: run.pending, background: run.background });
+    } else if (pendingBefore) {
+      // No chain run could be made: the message is not lost, it becomes option 1 of the job's request (task 007 AC3b).
+      try { recoverPendingMessage(deps, store.get(id)); } catch (err) { logger.error(`[worker] job ${id} could not keep its pending message:`, err); }
+    }
   };
   try {
     const job = store.get(id);
@@ -449,12 +552,16 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
     }
 
     store.transition(id, STATUS.RUNNING);
+    deps.resumeParts?.delete(id); // no longer mergeable: the prompt is final
     const usedCwd = realpath(cwd); // resolved before the run: the agent could move or replace the folder
     // The run's init event: what a resume needs (folder and session) is stored and written to JOBS_FILE at once, so a
     // kill during the run still leaves it behind (task 007).
     const onRunEvent = (type, data) => {
       onEvent(type, data);
-      if (type === 'init') ctl.started = true;
+      if (type === 'init') {
+        ctl.started = true;
+        if (ctl.interruptOnStart && ctl.handle && deps.interruptRun) { ctl.interruptOnStart = false; deps.interruptRun(id, { reason: 'message' }); }
+      }
       if (type !== 'init' || !data?.session_id) return;
       try {
         store.update(id, { cwd: usedCwd, claude: { session_id: data.session_id, total_cost_usd: null, num_turns: null, duration_ms: null, subtype: null, is_error: null } });
@@ -481,18 +588,29 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
     // Killed because the service is stopping (not cancelled, and not finished on its own): resumable after the restart.
     if (signal?.aborted && out.outcome !== 'succeeded') {
       const current = store.get(id);
+      deps.liveInput?.clear(id); // interruptJob moves job.pending_message into the interrupted request
       interruptJob(deps, current, { patch: { result: out.result, claude: out.meta ?? current.claude } });
       return;
     }
+    const background = out.background_tasks ?? [];
+    /** Messages the run accepted before it ended; they become the next run's prompt (task 018). */
+    const pending = deps.liveInput?.take(id) ?? null;
+    // AC8: the sweep above already stopped what the run left open; the interrupted run says so, the resume prompt names it.
+    const warnStopped = () => {
+      for (const name of background) onEvent('warning', { message: `background task ${name} was stopped to deliver your message` });
+    };
     // Stopped on purpose by worker.interrupt (task 017): not a user cancel (no cancelled_by) and no input request. The
     // session stays resumable: it is already stored on the job (init), `claude` keeps it.
     if (out.outcome === 'interrupted') {
       ctl.interrupted = true;
-      store.transition(id, STATUS.CANCELLED, {
+      const patch = {
         result: out.result, claude: out.meta ?? store.get(id)?.claude ?? null,
         error: INTERRUPT_MESSAGE_ERROR, interrupted_for: ctl.interruptFor ?? 'message',
-      });
-      return;
+      };
+      if (pending) warnStopped();
+      const run = pending ? planMessageRun(deps, id, pending, background, null, logger) : null;
+      endRun(patch, run);
+      return run?.next.id;
     }
     const reported = out.meta?.session_id;
     if (reported && reported !== job.session_id) {
@@ -502,16 +620,27 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
     }
     const attention = detectAttention({ outcome: out.outcome, result: out.result, meta: out.meta });
     // A turn-limit stop continues by itself (no request, the chain run takes over the repo lock): `continued_by` goes
-    // into this very transition, so a subscriber never sees the run terminal without it.
-    const auto = attention?.reason === 'max_turns' ? planAutoContinue(deps, id, logger) : null;
+    // into this very transition, so a subscriber never sees the run terminal without it. A message that raced with the
+    // end of the run takes the continuation instead: it answers the turn-limit request (task 018 AC4).
+    const auto = !pending && attention?.reason === 'max_turns' ? planAutoContinue(deps, id, logger) : null;
     // No await between the insert and the transition: no other job of this project can start before the row exists.
     const requestId = attention && !auto && deps.requests ? recordRequest(deps.requests, job, usedCwd, attention, logger) : null;
+    // Raced path (AC4): the run's own outcome stays, and the message is delivered as an answer to the request it opened,
+    // or as a plain message run. The chain run is created and persisted before the terminal transition (AC1b).
+    let run = null;
+    // Claude never came up (no init): there is no session to resume, so the message cannot become a resume run. It stays
+    // on the job and endRun turns it into option 1 of a request (recoverPendingMessage).
+    if (pending && ctl.started) {
+      warnStopped();
+      run = planMessageRun(deps, id, pending, background, requestId === null ? null : { id: requestId, reason: attention.reason }, logger);
+    }
+    const patch = {
+      result: out.result, error: out.error, claude: out.meta, attention: auto ? null : attention,
+      ...(requestId === null ? {} : { request_id: requestId }),
+      ...(auto ? auto.prevPatch : {}),
+    };
     try {
-      store.transition(id, out.outcome, {
-        result: out.result, error: out.error, claude: out.meta, attention: auto ? null : attention,
-        ...(requestId === null ? {} : { request_id: requestId }),
-        ...(auto ? auto.prevPatch : {}),
-      });
+      endRun(patch, run, out.outcome);
     } catch (err) {
       if (auto) failQueuedRun(store, auto.next.id, logger);
       throw err;
@@ -520,13 +649,17 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
       auditAutoContinue(deps, id, auto, logger);
       return auto.next.id;
     }
+    return run?.next.id;
   } catch (err) {
     logger.error(`[worker] job ${id} internal error:`, err);
+    deps.liveInput?.clear(id);
     try {
       const job = store.get(id);
       if (job && !TERMINAL_STATUSES.has(job.status)) {
         store.transition(id, STATUS.FAILED, { error: `Internal error: ${err?.message ?? err}` });
       }
+      const ended = store.get(id);
+      if (ended?.pending_message) recoverPendingMessage(deps, ended);
     } catch (err2) {
       logger.error(`[worker] job ${id} could not be marked failed:`, err2);
     }
@@ -557,9 +690,44 @@ function planAutoContinue(deps, id, logger) {
   }
 }
 
-function failQueuedRun(store, id, logger) {
+/**
+ * Task 018: create the chain run that carries the accepted message(s). Not enqueued: the worker starts it itself (`handoff`),
+ * keeping the repo lock. With an open `request` (a run that raced with its natural end and asked something) it answers it, in
+ * one transaction with the audit row, exactly as answerRequest does; otherwise it is a plain `message` run.
+ * The caller puts `prevPatch` into the previous run's terminal transition.
+ * @returns {{ next: import('./jobStore.js').Job, prevPatch: { continued_by: string }, pending: object, background: string[] }|null}
+ *          null when the run could not be made (logged): the message stays on the job
+ */
+function planMessageRun(deps, id, pending, background, request, logger) {
+  const { store, requests } = deps;
   try {
-    if (store.get(id)?.status === STATUS.QUEUED) store.transition(id, STATUS.FAILED, { error: 'could not start the auto-continue run' });
+    const prev = store.get(id);
+    const prompt = messageResumePrompt(pending, background);
+    const reason = request ? (ADVISORY_REASONS.has(request.reason) ? 'resume' : 'answer') : 'message';
+    const made = createChainRun(store, prev, { prompt, reason, actor: pending.actor, handoff: true, requestId: request?.id ?? null });
+    if (request) {
+      try {
+        const claimed = requests.tx(() => {
+          if (!requests.markAnswered(request.id, { actor: pending.actor, answerJobId: made.next.id })) return false;
+          requests.insertAudit({ actor: pending.actor, action: 'job.resume', repoId: prev.repo_id, details: { request: request.id, job: made.next.id } });
+          return true;
+        });
+        if (!claimed) throw new Error('request no longer open');
+      } catch (err) {
+        failQueuedRun(store, made.next.id, logger, 'could not start the message run');
+        throw err;
+      }
+    }
+    return { ...made, pending, background };
+  } catch (err) {
+    logger.error(`[worker] job ${id} could not start the message run:`, err);
+    return null;
+  }
+}
+
+function failQueuedRun(store, id, logger, error = 'could not start the auto-continue run') {
+  try {
+    if (store.get(id)?.status === STATUS.QUEUED) store.transition(id, STATUS.FAILED, { error });
   } catch (err) {
     logger.error(`[worker] could not fail job ${id}:`, err);
   }

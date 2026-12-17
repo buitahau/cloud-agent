@@ -616,3 +616,17 @@ test('task 017: interrupted_for is set with the cancelled transition, persisted,
     assert.equal(view.cancelled_by, null);
   }
 });
+
+test('task 018: amendPrompt changes the prompt of a queued or pulling job, persists it, and refuses a started one', () => {
+  const persisted = [];
+  const store = createJobStore({ onPersist: (s) => persisted.push(s) });
+  const j = store.create({ prompt: 'a', branch: 'main' });
+  store.amendPrompt(j.id, 'b');
+  assert.equal(j.prompt, 'b');
+  assert.equal(persisted.at(-1).prompt, 'b');
+  store.transition(j.id, 'pulling');
+  store.amendPrompt(j.id, 'c');
+  store.transition(j.id, 'running');
+  assert.throws(() => store.amendPrompt(j.id, 'd'), /prompt cannot change/);
+  assert.equal(j.prompt, 'c');
+});

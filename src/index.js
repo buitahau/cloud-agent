@@ -242,7 +242,7 @@ export async function main() {
     idleTimeoutMs: config.jobIdleTimeoutMs,
     secretEnvNames,
   });
-  const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs, autoContinueOnMaxTurns: config.autoContinueOnMaxTurns });
+  const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs, autoContinueOnMaxTurns: config.autoContinueOnMaxTurns, events: projectEvents });
   const cancel = (input) => cancelJob({ store, worker, requests, logger: console }, input);
   const chatActions = createChatActions({
     chatStore, chat, repos, requests,

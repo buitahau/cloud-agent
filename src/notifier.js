@@ -142,6 +142,15 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
         return;
       }
       if (to !== 'succeeded' && to !== 'failed' && to !== 'timeout') return;
+      // A run that ended by itself while a message was waiting hands over to the message's run (task 018 AC4, AC7): no line.
+      try {
+        const next = job.continued_by && store?.get(job.continued_by);
+        if (next) {
+          if (next.continue_reason === 'message') return;
+          // A raced run that opened a request the message already answered: nothing is waiting for an answer.
+          if (next.request_id != null && next.request_id === job.request_id && requests?.getByJob(job.id)?.state === 'answered') return;
+        }
+      } catch { /* describe() below reports what it can */ }
       // A turn-limit stop that continues by itself (task 009): no result or failure message, one line in the project chat.
       if (to === 'failed' && autoContinueLine(job)) return;
       // An interrupted job is announced by announceInterrupted (once the project's newest one is known), not here.

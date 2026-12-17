@@ -26,6 +26,8 @@ Expose `sendToJob` (task 018) over HTTP for both API surfaces (decision 6): `POS
 ## E2E scenarios
 - **E2E-1** (AC1, AC3): As an API client, I want to send a message to a running job with my x-api-key, so that I get 202 with the job id and `next_job_id` (or, when null, `message.delivered` on the project channel names it), and the job's chain shows that resume run with my message (feature E2E-11).
 - **E2E-2** (AC3): As an API client, I want to send a message to a finished job, so that I get 409 "job is not running".
+- **E2E-3** (inherited from 018 E2E-1; AC1; also closes task 017's interrupt-plus-resume check): As an API client with the real CLI (`E2E=1`), I want to send "the codeword is now MANGO" to a running job that was told a codeword at the start, so that the resume run has the same `session_id`, its result names both codewords, and the job's events show my `user_message`.
+- **E2E-4** (inherited from 018 E2E-2; AC1): As an API client, I want a second job of the same project queued while I send a message, so that the queued job starts only after the resume run has finished.
 
 ## Completion checklist
 - [ ] [developer] Every acceptance criterion (AC1–AC4) implemented and ticked in `## Acceptance criteria`

@@ -30,6 +30,7 @@ Decision 2: text typed in a project conversation while a job of that project is 
 - **E2E-1** (AC1): As an admin, I want to type plain text in the project chat while a job of that project runs, so that the chat replies "sent to job <id>" and the job's chain gets a resume run with my message (feature E2E-2).
 - **E2E-2** (AC3): As an admin, I want to type plain text in a deploy project's chat while its job runs, so that a card with my text appears and nothing is sent until I click Confirm.
 - **E2E-3** (AC5): As an admin, I want to open the project chat while a job runs, so that the banner names the running job and disappears when it finishes.
+- **E2E-4** (inherited from 018 E2E-3): As an admin, I want to send a message to a running job while the project chat is open, so that the chat shows no "job <id> cancelled" line for the interrupted run and the job page shows the chain continuing as run 2.
 
 ## Completion checklist
 - [ ] [developer] Every acceptance criterion (AC1–AC5) implemented and ticked in `## Acceptance criteria`

@@ -29,6 +29,7 @@ Add a composer on the job page so the admin can talk to a running job without op
 - **E2E-1** (AC1, AC2, AC3): As an admin, I want to type a message in "Send to agent" on a running job's page, so that my message appears in the event stream and the page follows the job to run 2 of the chain (feature E2E-1; fake claude in the browser suite, real CLI session check in task 018).
 - **E2E-2** (AC4): As an admin, I want to send a message just after the job finished, so that I see "job is not running" and my text stays in the box.
 - **E2E-3** (AC5): As an admin, I want to send a message on a deploy project's running job, so that a confirm popover appears before anything is sent.
+- **E2E-4** (inherited from 018 E2E-4): As an admin, I want to send a message to a running job whose agent has a background task open (fake `background=open`), so that the job page shows the warning "background task <name> was stopped to deliver your message" and run 2 starts with no leftover background process.
 
 ## Completion checklist
 - [ ] [developer] Every acceptance criterion (AC1–AC5) implemented and ticked in `## Acceptance criteria`

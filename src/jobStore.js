@@ -176,6 +176,9 @@ export class IllegalTransitionError extends Error {
  *           subscribers. Unknown id -> null. Never throws. appendLog / transition also emit 'log' / 'status' (+ 'result').
  * @property {(id: string, afterSeq?: number) => { events: JobEvent[], dropped: number }|null} readEvents
  *           Buffered events with seq > afterSeq, plus how many were already evicted from the ring. null if no such job.
+ * @property {(id: string, prompt: string) => void} amendPrompt
+ *           Replace the prompt of a queued or pulling job and persist it (task 018: a message merged into a resume run that has not
+ *           reached claude). Throws once the job is running.
  * @property {(prevId: string, nextId: string|null) => void} setContinuedBy
  *           Set the previous run's `continued_by` and persist it (null undoes it). Unknown id -> ignored.
  * @property {(id: string) => Job[]} chain   every known run of the job's chain, in run order ([] for an unknown job)
@@ -488,6 +491,13 @@ export function createJobStore(opts = {}) {
         events: st.events.filter((e) => e.seq > after),
         dropped: Math.max(0, firstSeq - after - 1),
       };
+    },
+
+    amendPrompt(id, prompt) {
+      const job = mustGet(id);
+      if (job.status !== STATUS.QUEUED && job.status !== STATUS.PULLING) throw new Error(`job ${id} has started: its prompt cannot change`);
+      job.prompt = prompt;
+      persist(job);
     },
 
     setContinuedBy(prevId, nextId) {

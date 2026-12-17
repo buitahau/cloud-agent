@@ -17,7 +17,7 @@ export const waitsForAnswer = (requestId) => `project waits for an answer to #${
 const refuse = (status, error, extra = {}) => ({ ok: false, status, body: { error, ...extra } });
 
 /** Request reasons that are advisory (no question was asked): their resume run has continue_reason `resume`. */
-const ADVISORY_REASONS = new Set(['failed', 'timeout', 'interrupted']);
+export const ADVISORY_REASONS = new Set(['failed', 'timeout', 'interrupted']);
 const CHAIN_REASONS = new Set(['answer', 'message', 'auto_continue', 'usage_limit', 'resume']);
 
 /**
@@ -48,6 +48,76 @@ export function createChainRun(store, prev, { prompt, reason, actor, handoff = f
   const prevPatch = { continued_by: next.id };
   if (TERMINAL_STATUSES.has(prev.status)) store.setContinuedBy(prev.id, next.id);
   return { next, prevPatch };
+}
+
+/** How long sendToJob() waits for the interrupt and the handoff before it answers without `next_job_id`. */
+export const MESSAGE_HANDOFF_WAIT_MS = 2000;
+
+/**
+ * Deliver a message to a running job (task 018): the running claude is interrupted and the same session continues with the
+ * message as the next prompt (a chain run, `continue_reason = 'message'`, no git sync, same repo lock). Durable before it
+ * returns: the worker has stored the message on the job (AC1b). Audited `job.message` with `{ job, next_job, bytes }`, never the text.
+ *
+ * @param {Object} deps
+ * @param {import('./jobStore.js').JobStore} deps.store
+ * @param {Pick<import('./worker.js').Worker, 'interject'>} deps.worker
+ * @param {import('./requestStore.js').RequestStore} [deps.requests]
+ * @param {Pick<import('./repoRegistry.js').RepoRegistry, 'get'>} [deps.repos]
+ * @param {number} [deps.messageHandoffWaitMs=MESSAGE_HANDOFF_WAIT_MS]
+ * @param {{ info: Function, error: Function }} [deps.logger=console]
+ * @param {Object} input
+ * @param {string} input.id
+ * @param {unknown} input.body    { text: string } (1 byte to 8 kB)
+ * @param {string} input.actor
+ * @param {string|null} [input.ip]
+ * @param {string} [input.repoId]   when given, a job of another repo is "not found"
+ * @returns {Promise<{ ok: true, id: string, status: string, delivered_via: 'interrupt', next_job_id: string|null }
+ *                  | { ok: false, status: number, body: { error: string, request?: number } }>}
+ */
+export async function sendToJob(deps, { id, body, actor, ip = null, repoId }) {
+  const { store, worker, requests } = deps;
+  const logger = deps.logger ?? console;
+  const job = store.get(id);
+  if (!job || (repoId !== undefined && job.repo_id !== repoId)) return refuse(404, 'job not found');
+  const { text } = /** @type {Record<string, unknown>} */ (body ?? {});
+  if (typeof text !== 'string' || text.trim() === '') return refuse(400, 'text must be a non-empty string');
+  if (Buffer.byteLength(text) > MAX_ANSWER_BYTES) return refuse(400, `text exceeds ${MAX_ANSWER_BYTES} bytes`);
+  const repo = deps.repos?.get(job.repo_id);
+  if (repo && repo.config?.enabled === false) return refuse(409, 'project disabled');
+  if (TERMINAL_STATUSES.has(job.status)) {
+    let open = null;
+    try { open = requests?.getByJob(id); } catch { /* the plain refusal still applies */ }
+    return refuse(409, 'job is not running', open && open.state === 'open' ? { request: open.id } : {});
+  }
+  const notStarted = () => refuse(409, 'job has not started yet; send it when it runs or cancel it');
+  const mergeable = job.continue_reason === 'message' && job.handoff;
+  if ((job.status === STATUS.QUEUED || job.status === STATUS.PULLING) && !mergeable) return notStarted();
+
+  const res = worker.interject(id, text, actor);
+  if (!res.ok) {
+    if (res.reason === 'claude has not started yet' || res.reason === 'job has not started yet') return notStarted();
+    if (res.reason === 'job not found') return refuse(404, 'job not found');
+    return refuse(409, res.reason);
+  }
+  const waitMs = deps.messageHandoffWaitMs ?? MESSAGE_HANDOFF_WAIT_MS;
+  let timer;
+  const nextJobId = await Promise.race([
+    res.next,
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), waitMs); }),
+  ]);
+  clearTimeout(timer);
+  const bytes = Buffer.byteLength(text);
+  if (requests) {
+    // The message is accepted: a failed audit write is logged, not reported as a failed delivery.
+    try {
+      const details = { job: id, next_job: nextJobId, bytes };
+      requests.insertAudit({ actor, ip, action: 'job.message', repoId: job.repo_id, details });
+      logger.info(`[audit] ${actor}${ip ? ` (${ip})` : ''} job.message ${job.repo_id} ${JSON.stringify(details)}`);
+    } catch (err) {
+      logger.error(`[jobs] could not audit job.message for ${id}:`, err);
+    }
+  }
+  return { ok: true, id, status: store.get(id)?.status ?? job.status, delivered_via: 'interrupt', next_job_id: nextJobId };
 }
 
 /** Answer size limit of answerRequest(). */
@@ -293,7 +363,8 @@ export function cancelJob(deps, { id, repoId, actor, ip = null }) {
       logger.error(`[jobs] could not audit job.cancel for ${id}:`, err);
     }
   }
-  return { ok: true, job };
+  // A message that was waiting for its handoff is dropped with the job (task 018): the reply says so.
+  return { ok: true, job, ...(job.pending_message ? { dropped_pending_message: true } : {}) };
 }
 
 /** An evicted job (undefined) is unknown, so it does not count. */
