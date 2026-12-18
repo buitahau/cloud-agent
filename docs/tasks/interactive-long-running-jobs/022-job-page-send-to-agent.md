@@ -1,7 +1,7 @@
 # 022. Job page: "Send to agent" composer
 
 - **Feature:** [interactive-long-running-jobs](../../features/interactive-long-running-jobs.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:**
 - **Depends on:** 019, 016
 - **Branch / PR:** `feat/job-page-send-to-agent`
@@ -10,11 +10,11 @@
 Add a composer on the job page so the admin can talk to a running job without opening the chat. It posts to `POST /admin/api/jobs/:id/messages` (task 019). The event stream renders `user_message` events as chat bubbles, and after sending the page follows the chain to the resume run.
 
 ## Acceptance criteria
-- [ ] AC1: While the job is `running`, a "Send to agent" box (multi-line, Ctrl/Cmd+Enter to send, 8 kB counter, and the hint that sending interrupts the agent and stops its background tasks) is shown under the event stream; for `queued`/`pulling` it is disabled with "The agent has not started yet"; for finished jobs it is hidden (the attention panel handles open requests).
-- [ ] AC2: Sending shows "Sent; the agent continues shortly" at once and, once `next_job_id` (in the 202 body) or the `message.delivered` event arrives, "Sent; the agent continues as run <n>" with a link; clears the box, and the `user_message` appears in the event stream as a bubble with the actor and time.
-- [ ] AC3: When the run ends because of the message, the page offers "Follow" (auto-navigates once to the resume run if the admin has not scrolled away) and the chain panel (task 016) highlights the new run.
-- [ ] AC4: Errors from the API (409 not running, 400 too long) are shown inline and the text is kept.
-- [ ] AC5: On a `deploy` project, sending asks for a confirm popover "Send this to a deploy agent?" before posting.
+- [x] AC1: While the job is `running`, a "Send to agent" box (multi-line, Ctrl/Cmd+Enter to send, 8 kB counter, and the hint that sending interrupts the agent and stops its background tasks) is shown under the event stream; for `queued`/`pulling` it is disabled with "The agent has not started yet"; for finished jobs it is hidden (the attention panel handles open requests).
+- [x] AC2: Sending shows "Sent; the agent continues shortly" at once and, once `next_job_id` (in the 202 body) or the `message.delivered` event arrives, "Sent; the agent continues as run <n>" with a link; clears the box, and the `user_message` appears in the event stream as a bubble with the actor and time.
+- [x] AC3: When the run ends because of the message, the page offers "Follow" (auto-navigates once to the resume run if the admin has not scrolled away) and the chain panel (task 016) highlights the new run.
+- [x] AC4: Errors from the API (409 not running, 400 too long) are shown inline and the text is kept.
+- [x] AC5: On a `deploy` project, sending asks for a confirm popover "Send this to a deploy agent?" before posting.
 
 ## Implementation notes
 - `web/src/pages/JobPage.tsx`, new `web/src/components/SendToAgent.tsx`, `web/src/api/queries.ts` (`useSendToJob`), `web/src/components/EventStream.tsx` (`user_message`), `web/src/api/types.ts`.
@@ -32,8 +32,8 @@ Add a composer on the job page so the admin can talk to a running job without op
 - **E2E-4** (inherited from 018 E2E-4): As an admin, I want to send a message to a running job whose agent has a background task open (fake `background=open`), so that the job page shows the warning "background task <name> was stopped to deliver your message" and run 2 starts with no leftover background process.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion (AC1–AC5) implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [tester] Every E2E scenario (E2E-1 to E2E-3) automated and passing in headless Chrome
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion (AC1–AC5) implemented and ticked in `## Acceptance criteria` — `web/src/components/SendToAgent.tsx`, `lib/sendToAgent.ts` · 2026-12-18
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — pass · `npm test` (1106 pass, 0 fail), `node --test test/sendToAgent.test.js` (9 pass) · 2026-12-18
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — `npm run test:web` passes (tsc clean); `npm run build` passes (built in 642ms) · 2026-12-18
+- [x] [tester] Every E2E scenario (E2E-1 to E2E-4) automated and passing in headless Chrome — 4/4 scenarios passed (8/8 tests: E2E-1..4 plus gap tests for AC1 running/queued/finished and AC5 dev project) · `E2E=1 node --test test/e2e-job-page-send-to-agent.test.js` · 2026-12-18
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

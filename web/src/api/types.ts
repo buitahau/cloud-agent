@@ -240,12 +240,14 @@ export interface EventDataMap {
   tool_use: { id: string; name: string; input: unknown };
   tool_result: { tool_use_id: string; is_error: boolean; text: string; truncated?: boolean };
   gap: { dropped: number };
+  user_message: { actor: string; text: string; truncated?: boolean };
+  warning: { message: string };
 }
 export type EventType = keyof EventDataMap;
-export const EVENT_TYPES: EventType[] = ['status', 'init', 'assistant_text', 'thinking', 'tool_use', 'tool_result', 'log', 'gap', 'result'];
+export const EVENT_TYPES: EventType[] = ['status', 'init', 'assistant_text', 'thinking', 'tool_use', 'tool_result', 'log', 'gap', 'result', 'user_message', 'warning'];
 
 export type JobEvent = {
-  [K in EventType]: { key: string; seq: number | null; type: K; data: EventDataMap[K] };
+  [K in EventType]: { key: string; seq: number | null; type: K; data: EventDataMap[K]; /** ISO time, when known */ at?: string };
 }[EventType];
 
 /** GET /admin/api/jobs/:id/events/page (src/eventPaging.js): events ascending by seq, `next_before` is the cursor for older ones. */

@@ -9,7 +9,7 @@ const MAX_EVENTS = 2000; // newest events kept for the live tail
 const FIRST_PAGE = 1000; // newest events fetched before the stream opens (server maximum)
 const EARLIER_PAGE = 500;
 
-const fromPage = (e: EventsPage['events'][number]) => ({ key: String(e.seq), seq: e.seq, type: e.type, data: e.data }) as JobEvent;
+const fromPage = (e: EventsPage['events'][number]) => ({ key: String(e.seq), seq: e.seq, type: e.type, data: e.data, at: e.at }) as JobEvent;
 
 /**
  * Live job events over SSE. The server replays buffered events first, then streams until `result`.
@@ -98,7 +98,7 @@ export function useJobEvents(jobId: string, enabled: boolean, terminal: boolean)
             /* keep {} */
           }
           const key = type === 'gap' || seq === null ? `${type}-${lastSeq}-${gapN++}` : String(seq);
-          pending.push({ key, seq, type, data } as JobEvent);
+          pending.push({ key, seq, type, data, at: new Date().toISOString() } as JobEvent);
           if (!frame) frame = requestAnimationFrame(flush);
 
           // Status changes on a live job: refetch the job so the header, timeline and facts don't go stale.
