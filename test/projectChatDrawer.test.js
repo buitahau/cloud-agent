@@ -128,7 +128,7 @@ test('010 AC4: a pending user message polls fast and rewinds the cursor; errors 
 test('010 AC4: the drawer unmounts its body on close and polls only while open', () => {
   const d = read('components/chat/ProjectChatDrawer.tsx');
   assert.match(d, /destroyOnHidden/);
-  assert.match(d, /useChatMessages\(conversation, open\)/);
+  assert.match(d, /useChatMessages\(conversation, open, repoId\)/);
 });
 
 test('010 AC5: project empty hint; the global page keeps the web conversation', () => {

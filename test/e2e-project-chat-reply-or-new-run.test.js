@@ -234,6 +234,9 @@ async function launchChrome() {
 }
 
 async function newPage() {
+  // Close the previous tab first: an open tab keeps its project stream (EventSource) and Chrome allows only six
+  // connections per host over HTTP/1.1, so leftover tabs stall the next page's requests.
+  if (page?.targetId) await cdp.send('Target.closeTarget', { targetId: page.targetId }).catch(() => {});
   const { targetId } = await cdp.send('Target.createTarget', { url: 'about:blank' });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   const send = (method, params) => cdp.send(method, params, sessionId);
@@ -244,6 +247,7 @@ async function newPage() {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   return {
     send,
+    targetId,
     goto: (url) => send('Page.navigate', { url }),
     async eval(expr) {
       const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });

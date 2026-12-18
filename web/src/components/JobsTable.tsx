@@ -43,7 +43,7 @@ export function JobsTable({ fixedRepo }: { fixedRepo?: string }) {
   const repo = fixedRepo ?? params.get('repo') ?? '';
   const statuses = (params.get('status') ?? '').split(',').filter((s): s is JobStatus => (JOB_STATUSES as readonly string[]).includes(s));
   const repos = useRepos(false);
-  const jobs = useJobsInfinite(repo, statuses);
+  const jobs = useJobsInfinite(repo, statuses, Boolean(fixedRepo));
   const filtered = Boolean((!fixedRepo && repo) || statuses.length);
 
   const setFilter = (key: string, value: string) =>

@@ -205,6 +205,7 @@ async function newPage() {
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   return {
     send,
+    targetId,
     goto: (url) => send('Page.navigate', { url }),
     async eval(expr) {
       const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true });
@@ -239,6 +240,9 @@ const DRAWER = '[data-testid="project-chat"]';
 
 /** Opens the repo page in a fresh tab. Pass `{ drawer: true }` to click "Chat" (or deep-link with ?chat=1 when `deep`). */
 async function openRepo(origin, id, { deep = false } = {}) {
+  // Close the previous tab first: an open tab keeps its project stream (EventSource) and Chrome allows only six
+  // connections per host over HTTP/1.1, so leftover tabs stall the next page's requests.
+  if (page?.targetId) await cdp.send('Target.closeTarget', { targetId: page.targetId }).catch(() => {});
   const p = await newPage();
   page = p;
   await p.goto(`${origin}/admin/repos/${id}${deep ? '?chat=1' : ''}`);
