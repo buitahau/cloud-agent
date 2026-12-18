@@ -6,14 +6,18 @@ import {
 import { Alert, Button, Col, Popconfirm, Row, Skeleton, Tabs, Tooltip, theme } from 'antd';
 import { Link, useParams } from 'react-router';
 import { ApiError, errorMessage } from '../api/client';
-import { useCancelJob, useJob } from '../api/queries';
+import { useQueryClient } from '@tanstack/react-query';
+import { keys, useCancelJob, useJob } from '../api/queries';
 import { TERMINAL, type JobDetail, type JobEvent } from '../api/types';
 import { AttentionPanel } from '../components/AttentionPanel';
+import { ChainPanel, ContinuedBanner } from '../components/ChainPanel';
 import { EventStream } from '../components/EventStream';
 import { QueryError } from '../components/QueryError';
 import { Dot, StatusTag, statusTone } from '../components/StatusTag';
 import { CopyButton, PageHeader, Panel, TimeAgo, useNow } from '../components/ui';
 import { useJobEvents } from '../hooks/useJobEvents';
+import { useProjectEvents } from '../hooks/useProjectEvents';
+import { jobRefreshOn, nextRun } from '../lib/chain';
 import { clock, dur, label, money, shortId, stamp } from '../lib/format';
 import { cancelErrorText, isCancellable } from '../lib/jobs';
 import { changesText } from '../lib/repoRules';
@@ -80,6 +84,9 @@ export function JobPage() {
   const { token } = theme.useToken();
   const now = useNow();
   const job = useJob(id);
+  const qc = useQueryClient();
+  // The chain changes from other tabs too (an answer creates the next run): refetch on the project channel (task 015).
+  useProjectEvents(job.data?.repo_id ?? null, (t) => { if (jobRefreshOn(t)) void qc.invalidateQueries({ queryKey: keys.job(id) }); });
   const terminal = job.data ? TERMINAL.includes(job.data.status) : false;
   const { events, live, hasEarlier, loadingEarlier, loadEarlier } = useJobEvents(id, Boolean(job.data), terminal);
   const model = useMemo(() => modelOf(events), [events]);
@@ -100,6 +107,8 @@ export function JobPage() {
   const j = job.data;
   const failed = j.status === 'failed' || j.status === 'timeout';
   const elapsed = (j.finished_at ? Date.parse(j.finished_at) : now) - Date.parse(j.created_at);
+  const chain = j.chain ?? [];
+  const continuedNext = nextRun(j.continued_by, j.run_index ?? 1, chain);
   const queuedMs = j.started_at ? Date.parse(j.started_at) - Date.parse(j.created_at) : null;
 
   return (
@@ -148,6 +157,8 @@ export function JobPage() {
         />
       )}
 
+      {continuedNext && <ContinuedBanner next={continuedNext} />}
+
       {j.workspace?.in_place && (j.status === 'failed' || j.status === 'timeout') && (j.workspace.dirty_after ?? 0) > 0 && (
         <Alert
           type="warning"
@@ -171,6 +182,8 @@ export function JobPage() {
 
       {/* keyed: a draft reply or an error must not follow the user to another job's request */}
       {j.input_request && <AttentionPanel key={j.input_request.id} request={j.input_request} resumedBy={j.resumed_by} />}
+
+      {(chain.length > 1 || j.chain_truncated) && <ChainPanel chain={chain} currentId={j.id} truncated={Boolean(j.chain_truncated)} />}
 
       <div className="facts">
         <Fact icon={<ClockCircleOutlined />} label={terminal ? 'Total time' : 'Elapsed'} hint="From creation to finish">

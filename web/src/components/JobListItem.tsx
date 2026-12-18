@@ -1,5 +1,6 @@
 import { Link } from 'react-router';
 import type { JobSummary } from '../api/types';
+import { showRunIndex } from '../lib/chain';
 import { dur, shortId } from '../lib/format';
 import { NeedsInputTag, StatusTag } from './StatusTag';
 import { TimeAgo, useNow } from './ui';
@@ -20,6 +21,7 @@ export function JobListItem({ job: j, showRepo = true }: { job: JobSummary; show
         ) : (
           <div className="job-cell-meta">
             <span className="mono">{shortId(j.id)}</span>
+            {showRunIndex(j.run_index) && <span data-testid="run-index">run {j.run_index}</span>}
             {showRepo && <span>{j.repo_id}</span>}
             <span>{j.branch}</span>
           </div>
