@@ -376,9 +376,18 @@ curl -N -H "x-api-key: $API_KEY" localhost:8080/$REPO/events
 
 ### Concurrency and job history
 
-- `MAX_CONCURRENT_JOBS` (default `1`) caps jobs running at once across all repos. A repo never runs two jobs at
+- `MAX_CONCURRENT_JOBS` (default `3`) caps jobs running at once across all repos. A repo never runs two jobs at
   once (it has one working tree); its jobs run in submission order, and a busy repo doesn't hold up other repos.
-  Parallel runs share one Claude subscription's rate limits, so raise this deliberately.
+  Parallel runs share one Claude subscription's rate limits, and each running `claude` process needs memory
+  (plan about 0.5-1 GB per running job), so raise this deliberately.
+- Long-job lane: at most `LONG_JOB_SLOTS` (default `1`, between 1 and `MAX_CONCURRENT_JOBS`) long jobs run at once, so one
+  5-hour job cannot block every project. A job is long when it or its chain root was submitted with `"long": true`
+  (`POST /<repo>/run-agent`, the "Long job" box of the dashboard's Run modal; chat `/run` has no flag), or once its
+  chain's summed run time (finished runs plus the current run) passes `LONG_JOB_AFTER_SECONDS` (default `900`). Being a
+  later run of a chain alone does not make a job long, so a quick answer-resume never waits behind a long job. A queued long
+  job waits (keeping its place) while the lane is full; later short jobs start in free slots. Running jobs are never
+  stopped by the lane, and interrupt/auto-continue handoffs keep their slot. `GET /admin/api/summary` shows
+  `max_concurrent`, `long_slots` and `long` per running job.
 - `JOBS_FILE=./data/jobs.jsonl` keeps job history across restarts (append-only JSONL, compacted automatically).
   Without it the service warns at startup; input requests are in the database and survive either way.
   Jobs that were queued/running when the service stopped come back as `failed` ("Service restarted while job
@@ -672,7 +681,7 @@ project folder (the server logs why). The full digest never includes file conten
 | DELETE | `/admin/api/repos/<id>` | 204, or 409 |
 | GET | `/admin/api/audit?repo=&limit=&before=` | `{entries, next}` |
 | GET | `/admin/api/requests?state=open\|all&repoId=` | `{requests:[…]}`, newest first (default `open`): `id`, `code`, `repo_id`, `job_id`, `reason`, `blocking`, `question`, `options`, `state`, `created_at`, `updated_at`, … |
-| POST | `/admin/api/repos/<id>/run` | `{prompt, force?}` (prompt ≤ 8 kB) → `202 {job_id}` on the default branch, actor = the admin user; 404 / 409 `repo disabled` like the public API; 409 while a request blocks (see [Open requests and new runs](#open-requests-and-new-runs)) |
+| POST | `/admin/api/repos/<id>/run` | `{prompt, force?, long?}` (prompt ≤ 8 kB; `long` must be a boolean, else `400 {"error":"long must be a boolean"}`) → `202 {job_id}` on the default branch, actor = the admin user; 404 / 409 `repo disabled` like the public API; 409 while a request blocks (see [Open requests and new runs](#open-requests-and-new-runs)) |
 | POST | `/admin/api/requests/<id>/answer` | `{text}` (non-empty, ≤ 8 kB) or `{option: n}` (1-based) → `202 {job_id}`; 400 bad input, 404 unknown, 409 if not open, 409 `{error, fallback:"fresh-run"}` if the project is disabled/deleted or its workspace changed (see [Answering a request](#answering-a-request)); audited `job.resume` |
 | POST | `/admin/api/requests/<id>/fresh-run` | same body as `answer` → `202 {job_id}` of a new run (see [Fresh run with context](#fresh-run-with-context)); 400 bad input, 404 unknown, 409 if not open, if the project is disabled/deleted or while another request blocks it; audited `job.create` with `fresh_run_of` |
 | POST | `/admin/api/requests/<id>/abandon` | body `{}` → 200 + the request; 409 if not open, 404 if unknown; audited `request.abandon` |
@@ -817,7 +826,7 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 | Method | Path | |
 |---|---|---|
 | `GET` | `/repos` | `[{id, default_branch}]` |
-| `POST` | `/<repo>/run-agent` | body `{prompt, branch?, force?}` → `202 {id, status:"queued"}`; `409 {"error":"repo disabled"}` if the repo is disabled; `409 {"error":"project waits for an answer to #12","request":12}` while a request blocks |
+| `POST` | `/<repo>/run-agent` | body `{prompt, branch?, force?, long?}` (`long` must be a boolean, else `400 {"error":"long must be a boolean"}`) → `202 {id, status:"queued"}`; `409 {"error":"repo disabled"}` if the repo is disabled; `409 {"error":"project waits for an answer to #12","request":12}` while a request blocks |
 | `GET` | `/<repo>/run-agent?status=&limit=&before=` | `{jobs:[summary…], next}`, newest first; `next` is the `before` cursor of the next page |
 | `GET` | `/<repo>/run-agent/{id}` | the job (404 if it belongs to another repo) |
 | `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE), replays older events from the event log |

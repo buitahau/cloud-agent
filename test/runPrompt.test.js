@@ -39,3 +39,9 @@ test('force is sent only when ticked for the blocking request shown (task 011 AC
   assert.deepEqual(runBody('go', advisory, 7), { prompt: 'go' });
   assert.deepEqual(runBody('go', undefined, 12), { prompt: 'go' });
 });
+
+test('long is sent only when ticked (task 025 AC2)', () => {
+  assert.deepEqual(runBody('go', undefined, null, true), { prompt: 'go', long: true });
+  assert.deepEqual(runBody('go', blocking, 12, true), { prompt: 'go', force: true, long: true });
+  assert.deepEqual(runBody('go', undefined, null, false), { prompt: 'go' });
+});

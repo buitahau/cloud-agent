@@ -56,7 +56,7 @@ export function formatSse(evt) {
  *  - /admin/...                           -> admin dashboard + API (own auth; only if deps.adminRouter)
  *  - GET  /repos                          -> 200 [{ id, default_branch }]   (x-api-key)
  *  - /<repo>/run-agent...                 (x-api-key checked first, then the repo: unknown -> 404 { error: 'repo not found' })
- *    - POST /<repo>/run-agent  { prompt, branch?, force? }   -> submitJob() (src/jobs.js)
+ *    - POST /<repo>/run-agent  { prompt, branch?, force?, long? }   -> submitJob() (src/jobs.js)
  *          repo disabled -> 409 { error: 'repo disabled' }   (GETs on a disabled repo still work)
  *          invalid body -> 400 { error }
  *          open blocking request #N and force !== true -> 409 { error, request: N }

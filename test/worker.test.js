@@ -3024,3 +3024,166 @@ test('task 013 AC2: the last progress event is stored on the job and returned by
   restored.hydrate([JSON.parse(JSON.stringify(store.snapshot(job)))]);
   assert.deepEqual(restored.toPublic(restored.get(job.id)).progress, snap(2));
 });
+
+
+// ---- task 025: long-job lane -------------------------------------------------------------------------------
+
+/** Like multiRepoDeps, with a fake clock shared by the store and the worker and the lane settings. */
+function laneDeps(repoIds, { maxConcurrent = 3, longJobSlots = 1, longJobAfterSeconds = 900, autoContinueOnMaxTurns = 0, script } = {}) {
+  let clock = Date.parse('2026-01-01T00:00:00Z');
+  const now = () => clock;
+  const store = createJobStore({ now: () => new Date(clock) });
+  const gates = new Map();
+  const started = [];
+  const repos = new Map(repoIds.map((id) => [id, { config: { enabled: true }, gitSync: { sync: async () => ({ commit: id }) }, workspaceDir: `/ws/${id}` }]));
+  const claudeRunner = {
+    run: ({ prompt, signal, onHandle, onEvent }) => {
+      started.push(prompt);
+      if (script) return script(started.length);
+      const d = deferred();
+      gates.set(prompt, d);
+      onHandle?.({ interrupt: () => { d.resolve(interruptedOut()); return true; } });
+      onEvent?.('init', { session_id: `sess-${started.length}` });
+      signal?.addEventListener('abort', () => d.resolve({ outcome: 'failed', result: null, error: 'aborted', meta: null }));
+      return d.promise;
+    },
+  };
+  const worker = createWorker({ store, repos, claudeRunner, maxConcurrent, longJobSlots, longJobAfterSeconds, autoContinueOnMaxTurns, now, logger: silent });
+  const submit = (repoId, prompt, { long = false } = {}) => { const j = store.create({ prompt, branch: 'main', repoId, long }); worker.enqueue(j.id); return j; };
+  const release = (prompt) => gates.get(prompt).resolve(okOutcome(prompt));
+  const settle = async () => { for (let i = 0; i < 8; i++) await tick(); };
+  const advance = (ms) => { clock += ms; };
+  const longOf = (id) => worker.stats().running.find((r) => r.jobId === id)?.long;
+  return { store, worker, submit, release, settle, advance, started, longOf };
+}
+
+test('task 025 AC3: a queued long job waits in the full lane while a later short job of another project starts', async () => {
+  const m = laneDeps(['a', 'b', 'c'], { maxConcurrent: 3, longJobSlots: 1 });
+  const A = m.submit('a', 'A', { long: true });
+  await m.settle();
+  const C = m.submit('c', 'C', { long: true });
+  const B = m.submit('b', 'B');
+  await m.settle();
+  assert.deepEqual([A.status, B.status, C.status], ['running', 'running', 'queued']);
+  assert.deepEqual(m.worker.stats().running.map((r) => [r.jobId, r.long]), [[A.id, true], [B.id, false]]);
+  assert.equal(m.worker.stats().longSlots, 1);
+  m.release('A');
+  await m.settle();
+  assert.equal(C.status, 'running'); // lane free again, FIFO place kept
+  m.release('B'); m.release('C');
+  await m.worker.onIdle();
+});
+
+test('task 025 AC4: a chain run of a long root is long; run_index > 1 alone is not (AC6: the short answer-resume starts at once)', async () => {
+  const m = laneDeps(['a', 'b', 'c'], { maxConcurrent: 3, longJobSlots: 1 });
+  const A = m.submit('a', 'A', { long: true });
+  const Broot = m.submit('b', 'B1');
+  await m.settle();
+  m.release('B1');
+  await m.settle();
+  assert.equal(Broot.status, 'succeeded');
+  // a short chain's resume: not long, so it runs although A fills the lane
+  const bRun = createChainRun(m.store, Broot, { prompt: 'B2', reason: 'answer', actor: 'ops' }).next;
+  m.worker.enqueue(bRun.id);
+  await m.settle();
+  assert.equal(bRun.run_index, 2);
+  assert.equal(bRun.status, 'running');
+  assert.equal(m.longOf(bRun.id), false);
+  // a long root's chain run is long and waits while A holds the lane
+  m.release('A');
+  await m.settle();
+  const L = m.submit('c', 'L1', { long: true });
+  await m.settle();
+  m.release('L1');
+  await m.settle();
+  const A2 = m.submit('a', 'A2', { long: true });
+  await m.settle();
+  const lRun = createChainRun(m.store, L, { prompt: 'L2', reason: 'answer', actor: 'ops' }).next;
+  assert.equal(lRun.long, true);
+  m.worker.enqueue(lRun.id);
+  await m.settle();
+  assert.equal(A2.status, 'running');
+  assert.equal(lRun.status, 'queued');
+  m.release('A2'); m.release('B2');
+  await m.settle();
+  assert.equal(lRun.status, 'running');
+  m.release('L2');
+  await m.worker.onIdle();
+});
+
+test('task 025 AC4: a chain whose summed run time passes LONG_JOB_AFTER_SECONDS becomes long', async () => {
+  const m = laneDeps(['a', 'b'], { maxConcurrent: 3, longJobSlots: 1, longJobAfterSeconds: 900 });
+  const A = m.submit('a', 'A', { long: true });
+  const B1 = m.submit('b', 'B1');
+  await m.settle();
+  m.advance(10 * 60_000);
+  m.release('B1');
+  await m.settle();
+  // 10 min used: still short
+  const b2 = createChainRun(m.store, B1, { prompt: 'B2', reason: 'answer', actor: 'ops' }).next;
+  m.worker.enqueue(b2.id);
+  await m.settle();
+  assert.equal(b2.status, 'running');
+  assert.equal(m.longOf(b2.id), false);
+  m.advance(6 * 60_000); // 16 min summed (10 finished + 6 current): counted as long from now on
+  assert.equal(m.worker.stats().running.find((r) => r.jobId === b2.id).long, true);
+  m.release('B2');
+  await m.settle();
+  // a third run starts with 16 min behind it: long, waits while A holds the lane
+  const b3 = createChainRun(m.store, b2, { prompt: 'B3', reason: 'answer', actor: 'ops' }).next;
+  m.worker.enqueue(b3.id);
+  await m.settle();
+  assert.equal(b3.status, 'queued');
+  m.release('A');
+  await m.settle();
+  assert.equal(b3.status, 'running');
+  m.release('B3');
+  await m.worker.onIdle();
+});
+
+test('task 025 AC4: running jobs are never preempted; the lane only holds queued long jobs back', async () => {
+  const m = laneDeps(['a', 'b', 'c', 'd'], { maxConcurrent: 3, longJobSlots: 1, longJobAfterSeconds: 900 });
+  const A = m.submit('a', 'A');
+  const B = m.submit('b', 'B');
+  await m.settle();
+  m.advance(16 * 60_000); // both short jobs cross the threshold: 2 long running with 1 slot
+  const L = m.submit('c', 'L', { long: true });
+  const S = m.submit('d', 'S');
+  await m.settle();
+  assert.deepEqual([A.status, B.status], ['running', 'running']); // not stopped
+  assert.equal(L.status, 'queued'); // the lane is over its cap
+  assert.equal(S.status, 'running'); // a short job still starts in the free slot
+  m.release('A');
+  await m.settle();
+  assert.equal(L.status, 'queued'); // 1 long job still runs: not below the cap
+  m.release('B');
+  await m.settle();
+  assert.equal(L.status, 'running');
+  m.release('S'); m.release('L');
+  await m.worker.onIdle();
+});
+
+test('task 025 AC4: an interrupt (message) handoff keeps its slot and is not refused by a full lane', async () => {
+  const m = laneDeps(['a', 'b'], { maxConcurrent: 2, longJobSlots: 1 });
+  const A = m.submit('a', 'A', { long: true });
+  await m.settle();
+  const B = m.submit('b', 'B', { long: true }); // queued: the lane is full
+  await m.settle();
+  assert.equal(B.status, 'queued');
+  const res = m.worker.interject(A.id, 'msg', 'ops');
+  assert.equal(res.ok, true);
+  const nextId = await res.next;
+  await m.settle();
+  const next = m.store.get(nextId);
+  assert.deepEqual([next.continue_reason, next.long, next.status], ['message', true, 'running']);
+  assert.equal(B.status, 'queued');
+});
+
+test('task 025 AC4: an auto-continue handoff keeps its slot and is not refused by a full lane', async () => {
+  const m = laneDeps(['a'], { maxConcurrent: 1, longJobSlots: 1, autoContinueOnMaxTurns: 1, script: (n) => Promise.resolve(n === 1 ? maxTurnsOutcome() : okOutcome('finished')) });
+  const A = m.submit('a', 'A', { long: true });
+  await m.worker.onIdle();
+  const [a1, a2] = m.store.chain(A.id);
+  assert.equal(a1.status, 'failed');
+  assert.deepEqual([a2.status, a2.continue_reason, a2.long], ['succeeded', 'auto_continue', true]);
+});

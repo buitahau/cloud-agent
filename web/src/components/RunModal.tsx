@@ -20,6 +20,7 @@ function RunForm({ repoId, onCancel }: { repoId: string; onCancel: () => void })
   const requests = useOpenRequests(repoId);
   const [form] = Form.useForm<{ prompt: string }>();
   const prompt = Form.useWatch('prompt', form) ?? '';
+  const [long, setLong] = useState(false);
   const [forcedId, setForcedId] = useState<number | null>(null);
   // A project has at most one open request.
   const request = requests.data?.requests[0];
@@ -29,7 +30,7 @@ function RunForm({ repoId, onCancel }: { repoId: string; onCancel: () => void })
 
   const submit = () => {
     if (!canSubmit(prompt) || run.isPending) return;
-    run.mutate(runBody(prompt, request, forcedId), {
+    run.mutate(runBody(prompt, request, forcedId, long), {
       onSuccess: ({ job_id }) => { onCancel(); nav(`/jobs/${encodeURIComponent(job_id)}`); },
     });
   };
@@ -43,6 +44,9 @@ function RunForm({ repoId, onCancel }: { repoId: string; onCancel: () => void })
         help={tooLong ? `The prompt is longer than ${MAX_PROMPT_BYTES} bytes` : undefined}>
         <Input.TextArea autoFocus autoSize={{ minRows: 4, maxRows: 14 }}
           showCount={{ formatter: () => `${bytes} / ${MAX_PROMPT_BYTES} bytes` }} />
+      </Form.Item>
+      <Form.Item style={{ marginBottom: 8 }}>
+        <Checkbox checked={long} onChange={(e) => setLong(e.target.checked)} data-testid="run-long">Long job</Checkbox>
       </Form.Item>
       {request?.blocking && (
         <Checkbox checked={forcedId === request.id} onChange={(e) => setForcedId(e.target.checked ? request.id : null)}>

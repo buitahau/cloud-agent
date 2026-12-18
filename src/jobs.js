@@ -197,7 +197,7 @@ export function submitJob(deps, { repo, body, ignoreBranch = false, actor, ip = 
 
   let job;
   try {
-    job = store.create({ prompt: v.prompt, branch: v.branch ?? repo.defaultBranch, repoId: repo.id, actor });
+    job = store.create({ prompt: v.prompt, branch: v.branch ?? repo.defaultBranch, repoId: repo.id, actor, long: v.long });
     worker.enqueue(job.id);
   } catch (err) {
     logger.error(`[jobs] could not queue a job for ${repo.id}:`, err);

@@ -56,7 +56,7 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {number}      port                 PORT (default 8080), integer 0..65535 (0 = ephemeral, used by tests)
  * @property {string}      apiKey               API_KEY (required, non-empty)
  * @property {number}      sseMaxStreams        SSE_MAX_STREAMS (default 20, 1..1000): open SSE streams (job + project) per client identity
- * @property {number}      maxConcurrentJobs    MAX_CONCURRENT_JOBS (default 1, 1..32). Never more than one job per repo.
+ * @property {number}      maxConcurrentJobs    MAX_CONCURRENT_JOBS (default 3, 1..32). Never more than one job per repo.
  * @property {string|null} jobsFile             JOBS_FILE resolved to an absolute path; null = in-memory only
  * @property {number}      jobRetentionMax      JOB_RETENTION_MAX (default 1000): finished jobs kept
  * @property {string|null}  eventsDir            EVENTS_DIR (default <dir of dbFile>/events), absolute; null when set empty = event log off
@@ -188,7 +188,12 @@ export function loadConfig(env, opts = {}) {
   const logsTailLines = int('LOGS_TAIL_LINES', 50, 1);
   const port = int('PORT', 8080, 0, 65535);
   const claudeAuthProbe = bool('CLAUDE_AUTH_PROBE', true);
-  const maxConcurrentJobs = int('MAX_CONCURRENT_JOBS', 1, 1, 32);
+  const problemsBeforeMax = problems.length;
+  const maxConcurrentJobs = int('MAX_CONCURRENT_JOBS', 3, 1, 32);
+  const maxJobsValid = problems.length === problemsBeforeMax;
+  const longJobSlots = int('LONG_JOB_SLOTS', 1, 1, 32);
+  if (maxJobsValid && longJobSlots > maxConcurrentJobs) problems.push(`LONG_JOB_SLOTS (${longJobSlots}) must be between 1 and MAX_CONCURRENT_JOBS (${maxConcurrentJobs})`);
+  const longJobAfterSeconds = int('LONG_JOB_AFTER_SECONDS', 900, 1);
   const sseMaxStreams = int('SSE_MAX_STREAMS', 20, 1, 1000);
   const jobRetentionMax = int('JOB_RETENTION_MAX', 1000, 1, 1_000_000);
   const orchestratorTimeoutSeconds = int('ORCHESTRATOR_TIMEOUT_SECONDS', 120, 10, 600);
@@ -286,6 +291,8 @@ export function loadConfig(env, opts = {}) {
     port,
     apiKey: /** @type {string} */ (apiKey),
     maxConcurrentJobs,
+    longJobSlots,
+    longJobAfterSeconds,
     sseMaxStreams,
     orchestratorModel,
     orchestratorTimeoutMs: orchestratorTimeoutSeconds * 1000,

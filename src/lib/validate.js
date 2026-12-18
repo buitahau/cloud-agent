@@ -36,17 +36,18 @@ export function isValidBranchName(name) {
  *                                                            "prompt exceeds N characters"
  *  - body.branch: optional; if present and not null it must pass isValidBranchName
  *                                                         -> else "branch is not a valid branch name"
+ *  - body.long: optional boolean (task 025)               -> else "long must be a boolean"
  *  - Unknown extra fields are ignored.
  *  - Return the prompt exactly as sent (do not trim it); trimming is only for the emptiness check.
  *
  * @param {unknown} body
- * @returns {{ ok: true, prompt: string, branch: string|null } | { ok: false, error: string }}
+ * @returns {{ ok: true, prompt: string, branch: string|null, long: boolean } | { ok: false, error: string }}
  */
 export function validateRunAgentBody(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     return { ok: false, error: 'body must be a JSON object' };
   }
-  const { prompt, branch } = /** @type {Record<string, unknown>} */ (body);
+  const { prompt, branch, long } = /** @type {Record<string, unknown>} */ (body);
   if (typeof prompt !== 'string' || prompt.trim().length < 1) {
     return { ok: false, error: 'prompt is required and must be a non-empty string' };
   }
@@ -56,7 +57,8 @@ export function validateRunAgentBody(body) {
   if (branch !== undefined && branch !== null && !isValidBranchName(branch)) {
     return { ok: false, error: 'branch is not a valid branch name' };
   }
-  return { ok: true, prompt, branch: branch ?? null };
+  if (long !== undefined && long !== null && typeof long !== 'boolean') return { ok: false, error: 'long must be a boolean' };
+  return { ok: true, prompt, branch: branch ?? null, long: long === true };
 }
 
 /** Repo ids appear in URL paths (/<repo>/run-agent) and as workspace directory names. */

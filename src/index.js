@@ -258,7 +258,7 @@ export async function main() {
     idleTimeoutMs: config.jobIdleTimeoutMs,
     secretEnvNames,
   });
-  const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs, autoContinueOnMaxTurns: config.autoContinueOnMaxTurns, usageLimitRetryMinutes: config.usageLimitRetryMinutes, usageLimitMaxAutoResumes: config.usageLimitMaxAutoResumes, autoCommitWip: config.autoCommitWip, events: projectEvents });
+  const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs, longJobSlots: config.longJobSlots, longJobAfterSeconds: config.longJobAfterSeconds, autoContinueOnMaxTurns: config.autoContinueOnMaxTurns, usageLimitRetryMinutes: config.usageLimitRetryMinutes, usageLimitMaxAutoResumes: config.usageLimitMaxAutoResumes, autoCommitWip: config.autoCommitWip, events: projectEvents });
   usageResume = createUsageResume({
     requests,
     answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
@@ -343,7 +343,7 @@ export async function main() {
   if (ids.length === 0) {
     console.warn(`WARNING: no repos configured (empty database); add one in the admin dashboard, with POST /admin/api/repos${adminRouter ? '' : ' (set ADMIN_PASSWORD to enable them)'}, or import a repos.json with: node src/cli.js import <file> (then restart)`);
   }
-  console.log(`Repos: ${ids.length ? ids.join(', ') : '(none)'} (max ${config.maxConcurrentJobs} concurrent job${config.maxConcurrentJobs === 1 ? '' : 's'})`);
+  console.log(`Repos: ${ids.length ? ids.join(', ') : '(none)'} (max ${config.maxConcurrentJobs} concurrent job${config.maxConcurrentJobs === 1 ? '' : 's'}; long-job lane: ${config.longJobSlots} slot${config.longJobSlots === 1 ? '' : 's'}, a chain is long after ${config.longJobAfterSeconds}s)`);
   console.log(adminRouter ? 'Admin dashboard: /admin/' : 'Admin dashboard: disabled (set ADMIN_PASSWORD to enable)');
 
   // 6. listen
