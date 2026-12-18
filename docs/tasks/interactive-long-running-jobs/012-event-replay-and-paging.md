@@ -1,7 +1,7 @@
 # 012. SSE replay from the event log, paging and lazy loading
 
 - **Feature:** [interactive-long-running-jobs](../../features/interactive-long-running-jobs.md)
-- **Status:** Todo
+- **Status:** Done
 - **Assignee:**
 - **Depends on:** 011
 - **Branch / PR:** `feat/event-replay-and-paging`
@@ -10,11 +10,11 @@
 Use task 011's log so a client never misses events: the per-job SSE handler replays events older than the in-memory ring from the file (no more `gap` when the log has them), also after a restart. A paged JSON endpoint returns older events, and the job page keeps at most 2000 events in memory and offers "Load earlier events".
 
 ## Acceptance criteria
-- [ ] AC1: Given a client connects to `…/events` with `Last-Event-ID` (or `?since=`) older than the first event in the ring, then the handler first streams the missing events from the log file (plain or gz) in order, then the ring, then live events, with no duplicate and no `gap`; `gap` is sent only when the log does not have them (disabled, truncated, deleted).
-- [ ] AC2: Given the service restarted, when a client opens the events of a job loaded from `JOBS_FILE`, then the full history is replayed from the log.
-- [ ] AC3: `GET /admin/api/jobs/:id/events/page?before=<seq>&limit=<n>` and `GET /<repo>/run-agent/:id/events/page?…` return `{ events: [...], next_before: <seq>|null }`, newest page first, `limit` 1–1000 (default 500), from ring or log; 404 for an unknown job or another repo's job.
-- [ ] AC4: Reading the log streams line by line (no whole-file read into memory) and a replay of 100 000 events does not block other requests for more than ~50 ms at a time.
-- [ ] AC5: The job page keeps the newest 2000 events; when older events exist, a "Load earlier events" button at the top of the event stream loads the previous page (500) and keeps the scroll position; the live stream continues meanwhile.
+- [x] AC1: Given a client connects to `…/events` with `Last-Event-ID` (or `?since=`) older than the first event in the ring, then the handler first streams the missing events from the log file (plain or gz) in order, then the ring, then live events, with no duplicate and no `gap`; `gap` is sent only when the log does not have them (disabled, truncated, deleted).
+- [x] AC2: Given the service restarted, when a client opens the events of a job loaded from `JOBS_FILE`, then the full history is replayed from the log.
+- [x] AC3: `GET /admin/api/jobs/:id/events/page?before=<seq>&limit=<n>` and `GET /<repo>/run-agent/:id/events/page?…` return `{ events: [...], next_before: <seq>|null }`, newest page first, `limit` 1–1000 (default 500), from ring or log; 404 for an unknown job or another repo's job.
+- [x] AC4: Reading the log streams line by line (no whole-file read into memory) and a replay of 100 000 events does not block other requests for more than ~50 ms at a time.
+- [x] AC5: The job page keeps the newest 2000 events; when older events exist, a "Load earlier events" button at the top of the event stream loads the previous page (500) and keeps the scroll position; the live stream continues meanwhile.
 
 ## Implementation notes
 - `src/eventLog.js`: `read(jobId, { afterSeq, beforeSeq, limit })` as an async iterator over `readline` on a file or `zlib.createGunzip()` stream; yield to the event loop between chunks.
@@ -32,9 +32,9 @@ Use task 011's log so a client never misses events: the per-job SSE handler repl
 - **E2E-2** (AC1): As an API client, I want to reconnect to a running job's events with an old `Last-Event-ID`, so that I receive every missing event and no `gap` event.
 
 ## Completion checklist
-- [ ] [developer] Every acceptance criterion (AC1–AC5) implemented and ticked in `## Acceptance criteria`
-- [ ] [developer] Unit tests written for every AC and passing (`npm test`)
-- [ ] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass
-- [ ] [developer] README: page route, replay behaviour
-- [ ] [tester] Every E2E scenario (E2E-1, E2E-2) automated and passing (E2E-1 in headless Chrome, E2E-2 API-level)
-- [ ] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments
+- [x] [developer] Every acceptance criterion (AC1–AC5) implemented and ticked in `## Acceptance criteria` — `test/eventReplay.test.js`, `test/webEventPaging.test.js` · 2026-12-18
+- [x] [developer] Unit tests written for every AC and passing (`npm test`) — pass · `npm test` 1056/1056 · 2026-12-18 (cycle 1 re-run)
+- [x] [developer] Lint (N/A in this project), type-check (`npm run test:web`) and build (`npm run build`) pass — pass · `npm run test:web`, `npm run build` · 2026-12-18 (cycle 1 re-run)
+- [x] [developer] README: page route, replay behaviour — SSE section and route table · 2026-12-18
+- [x] [tester] Every E2E scenario (E2E-1, E2E-2) automated and passing (E2E-1 in headless Chrome, E2E-2 API-level) — 2/2 scenarios passed, plus gap G1 (AC3 page route) passed · `E2E=1 node --test test/e2e-event-replay-and-paging.test.js` · 2026-12-18
+- [x] [reviewer] Reviewed; no unresolved 🔴 Must fix or 🟡 Should fix comments — approve, 0 🔴 / 0 🟡 · cycle 1

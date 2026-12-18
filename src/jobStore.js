@@ -177,6 +177,9 @@ export class IllegalTransitionError extends Error {
  *           subscribers. Unknown id -> null. Never throws. appendLog / transition also emit 'log' / 'status' (+ 'result').
  * @property {(id: string, afterSeq?: number) => { events: JobEvent[], dropped: number }|null} readEvents
  *           Buffered events with seq > afterSeq, plus how many were already evicted from the ring. null if no such job.
+ * @property {(id: string) => { events: JobEvent[], nextSeq: number, restored: boolean }|null} readRing
+ *           Copy of the in-memory ring and the next seq (task 012). restored: the job was loaded by hydrate() as finished, so its
+ *           ring holds one synthetic result whose seq is not the one in the event log. null if no such job.
  * @property {(id: string, prompt: string) => void} amendPrompt
  *           Replace the prompt of a queued or pulling job and persist it (task 018: a message merged into a resume run that has not
  *           reached claude). Throws once the job is running.
@@ -273,7 +276,7 @@ export function createJobStore(opts = {}) {
   let lastSeq = 0;
   /** ids of finished jobs, oldest finish first */
   const finishedOrder = [];
-  /** @type {Map<string, { events: JobEvent[], nextSeq: number, subs: Set<(e: JobEvent) => void> }>} */
+  /** @type {Map<string, { events: JobEvent[], nextSeq: number, subs: Set<(e: JobEvent) => void>, restored?: boolean }>} */
   const streams = new Map();
 
   const emit = (id, type, data = {}, { record = true } = {}) => {
@@ -496,6 +499,12 @@ export function createJobStore(opts = {}) {
       };
     },
 
+    readRing(id) {
+      const st = streams.get(id);
+      if (!st) return null;
+      return { events: [...st.events], nextSeq: st.nextSeq, restored: st.restored === true };
+    },
+
     amendPrompt(id, prompt) {
       const job = mustGet(id);
       if (job.status !== STATUS.QUEUED && job.status !== STATUS.PULLING) throw new Error(`job ${id} has started: its prompt cannot change`);
@@ -713,6 +722,7 @@ export function createJobStore(opts = {}) {
           else this.transition(job.id, STATUS.FAILED, { error: 'Service restarted while job was running' }); // same text as the AC3 wording whatever the status; all legal from queued/pulling/running
         } else {
           // record: false, the event log already holds this job's events from before the restart
+          streams.get(job.id).restored = true; // its ring holds a synthetic result (seq 1), not the numbered one in the event log
           emit(job.id, 'result', { status: job.status, result: job.result, error: job.error, claude: job.claude ? { ...job.claude } : null }, { record: false });
           onFinished(job.id);
           if (job.pending_message && hooks.recoverPending) work.push({ job, pending: true });

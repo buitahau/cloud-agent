@@ -94,3 +94,42 @@ export function itemText(it: StreamItem): string {
   }
   return s.toLowerCase();
 }
+
+/**
+ * Put an older page of events in front of the events already shown (task 012). Events whose seq is already present are
+ * dropped, the rest keep their (ascending) order; events without a seq (gap) never collide.
+ */
+export function prependEvents(current: JobEvent[], page: JobEvent[]): JobEvent[] {
+  if (page.length === 0) return current;
+  const have = new Set<number>();
+  for (const e of current) if (e.seq !== null) have.add(e.seq);
+  const seen = new Set<number>();
+  const older: JobEvent[] = [];
+  for (const e of page) {
+    if (e.seq !== null) {
+      if (have.has(e.seq) || seen.has(e.seq)) continue;
+      seen.add(e.seq);
+    }
+    older.push(e);
+  }
+  older.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  return older.length ? older.concat(current) : current;
+}
+
+/**
+ * Append live events to the tail, keeping the newest `max`. `dropped` are the events that fell off the front (oldest first):
+ * they are contiguous with the tail, so a caller that holds earlier pages appends them to those to keep the list gap-free.
+ * `cursor` is the seq of the first event kept (null when that is the job's first event, i.e. nothing older exists),
+ * the paging cursor for a caller that holds no earlier pages. `trimmed` is false when nothing was dropped.
+ */
+export function appendCapped(
+  tail: JobEvent[],
+  batch: JobEvent[],
+  max: number,
+): { events: JobEvent[]; dropped: JobEvent[]; trimmed: boolean; cursor: number | null } {
+  const next = tail.concat(batch);
+  if (next.length <= max) return { events: next, dropped: [], trimmed: false, cursor: null };
+  const kept = next.slice(next.length - max);
+  const first = kept.find((e) => e.seq !== null)?.seq ?? null;
+  return { events: kept, dropped: next.slice(0, next.length - max), trimmed: true, cursor: first !== null && first > 1 ? first : null };
+}

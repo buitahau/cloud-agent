@@ -96,7 +96,7 @@ export function createAdminRouter(deps) {
     };
   };
 
-  return (makeSse, makeProjectStream) => {
+  return (makeSse, makeProjectStream, makeEventsPage) => {
     const adminIdentity = () => `admin:${config.adminUser}`;
     const sse = makeSse((req) => store.get(req.params.id), adminIdentity);
     const router = express.Router();
@@ -200,6 +200,8 @@ export function createAdminRouter(deps) {
         events_buffered: events ? events.events.length : 0,
       });
     });
+
+    if (makeEventsPage) api.get('/jobs/:id/events/page', makeEventsPage((req) => store.get(req.params.id)));
 
     api.get('/jobs/:id/events', (req, res, next) => {
       res.removeHeader('Cache-Control'); // SSE sets its own

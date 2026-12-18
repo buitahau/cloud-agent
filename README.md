@@ -790,7 +790,8 @@ routes need the `x-api-key` header; `GET /health` is unauthenticated. Unknown re
 | `POST` | `/<repo>/run-agent` | body `{prompt, branch?, force?}` → `202 {id, status:"queued"}`; `409 {"error":"repo disabled"}` if the repo is disabled; `409 {"error":"project waits for an answer to #12","request":12}` while a request blocks |
 | `GET` | `/<repo>/run-agent?status=&limit=&before=` | `{jobs:[summary…], next}`, newest first; `next` is the `before` cursor of the next page |
 | `GET` | `/<repo>/run-agent/{id}` | the job (404 if it belongs to another repo) |
-| `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE) |
+| `GET` | `/<repo>/run-agent/{id}/events` | live progress (SSE), replays older events from the event log |
+| `GET` | `/<repo>/run-agent/{id}/events/page` | older events as JSON (`before`, `limit`) |
 | `GET` | `/<repo>/events` | project event stream (SSE), see "Project event stream" below |
 | `POST` | `/<repo>/run-agent/{id}/cancel` | cancel the job → `202 {id, status}`; `409 {"error":"job already finished"}` if it is finished; 404 for an unknown job or one of another repo. A queued job is `cancelled` at once; a pulling or running job has its process group killed and ends `cancelled` within seconds (until then `status` is still `pulling`/`running`, and a second cancel answers 202 again). Its `error` is `Cancelled by api`, `cancelled_by` is `api`. A cancelled run opens no input request |
 | `POST` | `/<repo>/run-agent/{id}/messages` | `{"text"}` (1 byte to 8 kB) → `202 {id, status, delivered_via, next_job_id}`; 400 bad text; 404 unknown job / other repo; 409 not started / not running (+ `request`) / project disabled. See "Messages to a running job" |
@@ -907,10 +908,18 @@ curl -N -H "x-api-key: $API_KEY" localhost:8080/$REPO/run-agent/$ID/events
 | `tool_use` | `{id, name, input}` |
 | `tool_result` | `{tool_use_id, is_error, text, truncated}` (text clipped to 4000 chars) |
 | `result` | `{status, result, error, claude}` — **terminal**: the server closes the stream after it |
-| `gap` | `{dropped}` — events evicted from the 2000-event buffer before you (re)connected |
+| `gap` | `{dropped}` — events that neither the 2000-event buffer nor the event log (see "Event log") still had when you (re)connected |
 
-Reconnect with `Last-Event-ID: <last id>` (or `?since=<id>`) to resume without losing events; a finished
-job replays its buffered events and closes (for older finished jobs only the final `result` event is kept). Browsers' `EventSource` cannot send the `x-api-key` header, so
+Reconnect with `Last-Event-ID: <last id>` (or `?since=<id>`) to resume without losing events. Events older than the
+in-memory buffer are replayed from the job's event log first (plain or gz, line by line, also after a service restart),
+then the buffer, then live events, in order and without duplicates; `gap` is sent only where the log does not have them
+(`EVENTS_DIR` off, file deleted or cut by `EVENTS_MAX_MB`). A finished job replays and closes (a job without a log keeps
+only its final `result` event after a restart). Older events as plain JSON, newest page first:
+`GET /<repo>/run-agent/{id}/events/page?before=<seq>&limit=<n>` (admin: `/admin/api/jobs/{id}/events/page`) returns
+`{ events: [...], next_before }` where `events` are the newest `limit` (1-1000, default 500) events with `seq < before`
+in ascending order and `next_before` is the `before` for the next older page (`null` when there is none); 404 for an unknown
+job (or another repo's job), 400 for a bad `before`/`limit`. The job page loads the newest events, keeps at most 2000 in
+memory and offers "Load earlier events". Browsers' `EventSource` cannot send the `x-api-key` header, so
 use `fetch` with a streaming reader (or `@microsoft/fetch-event-source`):
 
 ```js
