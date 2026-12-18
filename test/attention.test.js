@@ -5,7 +5,7 @@ import { stripTypeScriptTypes } from 'node:module';
 
 // The dashboard's wording module, with its types stripped (works on every supported Node, without web/ deps).
 const source = fs.readFileSync(new URL('../web/src/lib/attention.ts', import.meta.url), 'utf8');
-const { REASON_LABEL, FRESH_RUN_WARNING, replyLabel, outgoing, closedSummary, resumeOption, pendingClipped, CLIP_MARKER, CLIPPED_WARNING, INTERRUPTED_LABEL } = await import(
+const { REASON_LABEL, FRESH_RUN_WARNING, replyLabel, outgoing, closedSummary, resumeOption, pendingClipped, CLIP_MARKER, CLIPPED_WARNING, INTERRUPTED_LABEL, isUsageLimit, usageLimitText, USAGE_LIMIT_PROMPT } = await import(
   `data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(source))}`
 );
 
@@ -44,4 +44,11 @@ test('interactive-long-running-jobs 007 AC3: a clipped option 1 yields the "Pend
   assert.equal(pendingClipped({ detail: 'interrupted', options: [`text${CLIP_MARKER}`, 'Continue where you stopped.'] }), true);
   assert.equal(pendingClipped({ detail: 'interrupted', options: ['text', 'Continue where you stopped.'] }), false);
   assert.equal(pendingClipped({ detail: null, options: [`text${CLIP_MARKER}`] }), false);
+});
+test('usage-limit request wording (task 023 AC5)', () => {
+  assert.equal(isUsageLimit({ detail: 'usage_limit' }), true);
+  assert.equal(isUsageLimit({ detail: 'interrupted' }), false);
+  assert.equal(usageLimitText({ resume_after: '2026-12-18T15:00:00.000Z' }, (iso) => `<${iso}>`), 'Usage limit reached: resumes at <2026-12-18T15:00:00.000Z>');
+  assert.equal(usageLimitText({ resume_after: null }), 'Usage limit reached: auto-resume limit reached');
+  assert.equal(USAGE_LIMIT_PROMPT, 'Continue where you stopped.');
 });

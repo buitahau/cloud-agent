@@ -8,6 +8,16 @@ export const REASON_LABEL: Record<AttentionReason, string> = {
   failed: 'failed',
 };
 
+/** Shown for a request with detail 'usage_limit' (src/worker.js planUsageLimit). */
+export // Keep in sync with AUTO_CONTINUE_PROMPT in src/worker.js.
+const USAGE_LIMIT_PROMPT = 'Continue where you stopped.';
+export const isUsageLimit = (request: Pick<InputRequest, 'detail'>): boolean => request.detail === 'usage_limit';
+
+/** The banner of an open usage-limit request: when it resumes by itself, or that the auto-resume limit was reached. */
+export function usageLimitText(request: Pick<InputRequest, 'resume_after'>, format: (iso: string) => string = (iso) => new Date(iso).toLocaleString()): string {
+  return request.resume_after ? `Usage limit reached: resumes at ${format(request.resume_after)}` : 'Usage limit reached: auto-resume limit reached';
+}
+
 export const FRESH_RUN_WARNING = 'clone projects are reset to the latest commit first';
 
 /** Resuming a run that was killed is experimental. */

@@ -37,6 +37,12 @@ function stripQuestion(result, question) {
   return result;
 }
 
+/** Local date and time of a reset, as the chat shows it. */
+export const formatLocalTime = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) + ` (${new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' }).formatToParts(d).find((p) => p.type === 'timeZoneName')?.value ?? 'local'})`;
+};
+
 const VERB = Object.freeze({ failed: 'failed', timeout: 'timed out' });
 
 /**
@@ -70,6 +76,12 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
       const tail = `job ${job.id} was interrupted by a service restart (resume possible)`;
       global = { text: `${request.code} ${job.repo_id} ${tail}`, request_id: request.id, options: request.options, meta: { job_id: job.id } };
       return { global, project: { ...global, text: `${request.code} ${tail}` } };
+    }
+    if (request?.detail === 'usage_limit') {
+      // Task 023: no result or error text; when it resumes (or that the auto-resume limit was reached).
+      const when = request.resume_after ? `resumes at ${formatLocalTime(request.resume_after)} (or answer now)` : 'auto-resume limit reached (answer to continue)';
+      const msg = { text: `${request.code} ${job.repo_id} hit the usage limit; ${when}`, request_id: request.id, options: request.options, meta: { job_id: job.id } };
+      return { global: msg, project: msg };
     }
     if (request) {
       let detail;
@@ -115,6 +127,16 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
   }
 
   return {
+    /**
+     * Task 023: the usage-limit timer could not answer a request (project disabled, ...): say so in the project chat. Never throws.
+     */
+    announceResumeRefused(request, error) {
+      try {
+        if (repos?.get(request.repo_id)) post(`project:${request.repo_id}`, { text: `${request.code} could not resume: ${error}`, meta: { job_id: request.job_id } });
+      } catch (err) {
+        logger.error(`[notifier] could not announce the refused resume of ${request?.id}: ${err?.message ?? err}`);
+      }
+    },
     /**
      * Startup (task 007): tell the chat about a job a restart interrupted, once. Only when its interrupted request is
      * still open (a newer interrupted job of the same project supersedes older ones). Never throws.

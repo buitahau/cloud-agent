@@ -4,7 +4,7 @@ import { Link } from 'react-router';
 import { enc, errorMessage } from '../../api/client';
 import type { OpenRequest } from '../../api/types';
 import { abandonCommand, answerCommand, optionCommand } from '../../lib/chat';
-import { CLIPPED_WARNING, INTERRUPTED_LABEL, pendingClipped, resumeOption } from '../../lib/attention';
+import { CLIPPED_WARNING, INTERRUPTED_LABEL, isUsageLimit, pendingClipped, resumeOption, USAGE_LIMIT_PROMPT, usageLimitText } from '../../lib/attention';
 
 /**
  * An input request in the chat. `request` is the current state from the requests query (undefined while loading or
@@ -47,12 +47,19 @@ export function RequestCard({ id, request, loading = false, fallbackOptions = []
         <Typography.Text code>#{id}</Typography.Text>
         {request && <Tag>{request.reason}</Tag>}
         {resume && <Tag color="orange" data-testid={`request-detail-${id}`}>{INTERRUPTED_LABEL}</Tag>}
+        {request && isUsageLimit(request) && <Tag color="orange" data-testid={`request-detail-${id}`}>Usage limit</Tag>}
         {state && state !== 'open' && <Tag color="default" data-testid={`request-state-${id}`}>{state}</Tag>}
       </Space>
       {!request && <Typography.Text type="secondary" data-testid={`request-status-${id}`} style={{ display: 'block' }}>{loading ? 'loading…' : 'request not found'}</Typography.Text>}
       {request?.question && <Typography.Paragraph style={{ whiteSpace: 'pre-wrap', margin: '4px 0' }}>{request.question}</Typography.Paragraph>}
       {open && (
         <>
+          {request && isUsageLimit(request) && (
+            <Space size={8} wrap style={{ marginBottom: 6 }}>
+              <Typography.Text data-testid={`request-usage-${id}`}>{usageLimitText(request)}</Typography.Text>
+              <Button size="small" type="primary" disabled={busy} data-testid={`request-resume-now-${id}`} onClick={() => void send(answerCommand(id, USAGE_LIMIT_PROMPT))}>Resume now</Button>
+            </Space>
+          )}
           {options.length > 0 && (
             <Space size={8} wrap style={{ marginBottom: 6 }}>
               {options.map((o, i) => (

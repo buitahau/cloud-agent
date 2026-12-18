@@ -118,3 +118,16 @@ test('isBlocking / openBlocking / openAny', () => {
     assert.equal(requests.openBlocking('web').id, blocking);
   });
 });
+test('task 023: insert stores resume_after; listOpenResumable returns open requests with a time, oldest first', () => {
+  withStore(({ requests, add }) => {
+    const a = add({ repoId: 'a', reason: 'failed', detail: 'usage_limit', resumeAfter: '2026-12-18T15:00:00.000Z' });
+    add({ repoId: 'b', reason: 'failed' });
+    const c = add({ repoId: 'c', reason: 'failed', detail: 'usage_limit', resumeAfter: '2026-12-18T16:00:00.000Z' });
+    const d = add({ repoId: 'd', reason: 'failed', detail: 'usage_limit', resumeAfter: '2026-12-18T17:00:00.000Z' });
+    requests.tx(() => requests.markAnswered(d, { actor: 'x' }));
+    assert.deepEqual(requests.get(a).resume_after, '2026-12-18T15:00:00.000Z');
+    assert.deepEqual(requests.listOpenResumable().map((r) => [r.id, r.detail, r.resume_after]), [
+      [a, 'usage_limit', '2026-12-18T15:00:00.000Z'], [c, 'usage_limit', '2026-12-18T16:00:00.000Z'],
+    ]);
+  });
+});

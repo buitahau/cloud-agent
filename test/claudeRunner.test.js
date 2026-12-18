@@ -737,3 +737,77 @@ test('task 013 AC3: fake-claude compact mode yields one compact event through th
   assert.equal(out.outcome, 'succeeded');
   assert.deepEqual(compacts, [{ trigger: 'auto', pre_tokens: 24813, post_tokens: 7300 }]);
 });
+
+// ---- interactive-long-running-jobs task 023: usage-limit classification (contract item 13) ----
+
+import { isUsageLimit, usageLimitReset, parseResetTime } from '../src/claudeRunner.js';
+
+const limitResult = (over = {}) => resultJson({ is_error: true, subtype: 'success', result: 'Claude usage limit reached.', api_error_status: 429, ...over });
+
+test('task 023 AC1: isUsageLimit: 429 or limit wording on an error; max-turns, budget, success and other errors are not', () => {
+  assert.equal(isUsageLimit(limitResult()), true);
+  assert.equal(isUsageLimit(limitResult({ api_error_status: undefined })), true);
+  assert.equal(isUsageLimit(limitResult({ api_error_status: 429, result: 'something else' })), true);
+  assert.equal(isUsageLimit(limitResult({ api_error_status: 500, result: 'Your limit resets at 5pm' })), true);
+  assert.equal(isUsageLimit(limitResult({ subtype: 'error_max_turns' })), false);
+  assert.equal(isUsageLimit(limitResult({ subtype: 'error_max_budget_usd' })), false);
+  assert.equal(isUsageLimit(limitResult({ is_error: false })), false);
+  assert.equal(isUsageLimit(limitResult({ api_error_status: 500, result: 'boom' })), false);
+  assert.equal(isUsageLimit(resultJson({ is_error: true, result: '' }), 'usage limit reached - check plan'), true);
+  assert.equal(isUsageLimit(null, 'usage limit reached'), false);
+});
+
+test('task 023 AC1: reset time: blocked rate_limit_event first, an allowed* event is ignored, then the time in the text, else null', () => {
+  const now = Date.parse('2026-12-18T10:00:00.000Z');
+  const blocked = { status: 'rejected', resetsAt: 1_800_000_000, rateLimitType: 'five_hour', unifiedWindows: { five_hour: { resetsAt: 1_800_000_500 } } };
+  assert.equal(usageLimitReset(limitResult(), blocked, now), new Date(1_800_000_500_000).toISOString());
+  assert.equal(usageLimitReset(limitResult(), { status: 'rejected', resetsAt: 1_800_000_000 }, now), new Date(1_800_000_000_000).toISOString());
+  const warn = { status: 'allowed_warning', resetsAt: 1_800_000_000 };
+  assert.equal(usageLimitReset(limitResult({ result: 'limit resets at 2026-12-18T15:00:00Z' }), warn, now), '2026-12-18T15:00:00.000Z');
+  assert.equal(usageLimitReset(limitResult(), warn, now), null);
+  assert.equal(usageLimitReset(limitResult(), null, now), null);
+});
+
+test('task 023 AC1: parseResetTime: ISO timestamps and "resets 3pm" (next local occurrence); nonsense is null', () => {
+  const now = new Date(2026, 11, 18, 10, 0, 0).getTime();
+  assert.equal(parseResetTime('Your limit resets at 2026-12-18T15:30:00Z', now), '2026-12-18T15:30:00.000Z');
+  assert.equal(parseResetTime('limit resets 3pm', now), new Date(2026, 11, 18, 15, 0).toISOString());
+  assert.equal(parseResetTime('limit resets at 9:30 am', now), new Date(2026, 11, 19, 9, 30).toISOString());
+  assert.equal(parseResetTime('limit resets at 12am', now), new Date(2026, 11, 19, 0, 0).toISOString());
+  assert.equal(parseResetTime('limit resets at 13pm', now), null);
+  assert.equal(parseResetTime('no time here', now), null);
+  assert.equal(parseResetTime(undefined, now), null);
+});
+
+test('task 023 AC1: the runner keeps outcome failed and adds meta.usage_limit (time from a blocked rate_limit_event, else the text, else null)', async () => {
+  const run = (lines, stderr = '') => createClaudeRunner({ ...baseOpts, run: async ({ onLine }) => {
+    for (const l of lines) onLine(JSON.stringify(l), 'stdout');
+    return R({ code: 1, stdout: lines.map((l) => JSON.stringify(l)).join('\n'), stderr });
+  } }).run({ prompt: 'p', cwd: '/tmp' });
+  const blocked = { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1_800_000_000, rateLimitType: 'five_hour' } };
+  let out = await run([blocked, limitResult()]);
+  assert.deepEqual([out.outcome, out.meta.usage_limit], ['failed', { resets_at: new Date(1_800_000_000_000).toISOString() }]);
+  out = await run([limitResult({ result: 'Your limit resets at 2030-01-01T00:00:00Z' })]);
+  assert.deepEqual(out.meta.usage_limit, { resets_at: '2030-01-01T00:00:00.000Z' });
+  out = await run([limitResult()]);
+  assert.deepEqual(out.meta.usage_limit, { resets_at: null });
+});
+
+test('task 023 AC1: non-limit errors, max-turns and successes carry no usage_limit', async () => {
+  const run = (parsed, code) => createClaudeRunner({ ...baseOpts, run: async ({ onLine }) => { onLine(JSON.stringify(parsed), 'stdout'); return R({ code, stdout: JSON.stringify(parsed) }); } }).run({ prompt: 'p', cwd: '/tmp' });
+  for (const [parsed, code] of [
+    [resultJson({ is_error: true, subtype: 'error_during_execution', result: 'boom' }), 1],
+    [resultJson({ is_error: true, subtype: 'error_max_turns', result: undefined }), 1],
+    [resultJson(), 0],
+  ]) {
+    const out = await run(parsed, code);
+    assert.equal(out.meta.usage_limit, undefined);
+  }
+});
+
+test('task 023 AC1: fake-claude usage_limit mode through the real runner and process', async () => {
+  const out = await createClaudeRunner(baseOpts).run({ prompt: '[[fake:usage_limit=2030-01-01T00:00:00.000Z]]', cwd: tmpdir() });
+  assert.deepEqual([out.outcome, out.meta.usage_limit], ['failed', { resets_at: '2030-01-01T00:00:00.000Z' }]);
+  const none = await createClaudeRunner(baseOpts).run({ prompt: '[[fake:usage_limit]]', cwd: tmpdir() });
+  assert.deepEqual(none.meta.usage_limit, { resets_at: null });
+});

@@ -5,7 +5,7 @@ import { ApiError } from '../api/client';
 import { useAbandonRequest, useAnswerRequest, useFreshRun } from '../api/queries';
 import type { AnswerBody, InputRequest } from '../api/types';
 import { shortId } from '../lib/format';
-import { CLIPPED_WARNING, closedSummary, FRESH_RUN_WARNING, INTERRUPTED_LABEL, outgoing, pendingClipped, REASON_LABEL, replyLabel, resumeOption } from '../lib/attention';
+import { CLIPPED_WARNING, closedSummary, FRESH_RUN_WARNING, INTERRUPTED_LABEL, isUsageLimit, outgoing, pendingClipped, REASON_LABEL, replyLabel, resumeOption, USAGE_LIMIT_PROMPT, usageLimitText } from '../lib/attention';
 import { ApiErrorAlert } from './QueryError';
 import { Panel, TimeAgo } from './ui';
 
@@ -24,6 +24,7 @@ export function AttentionPanel({ request: r, resumedBy }: { request: InputReques
   const open = r.state === 'open';
   const empty = text.trim() === '';
   const resume = resumeOption(r);
+  const usageLimit = isUsageLimit(r);
 
   const reset = () => { answer.reset(); fresh.reset(); abandon.reset(); };
   // Failures are shown from the mutation's `error`; resolving here lets the dialog close.
@@ -75,6 +76,7 @@ export function AttentionPanel({ request: r, resumedBy }: { request: InputReques
           <span className="mono" data-testid="request-code">{r.code}</span>
           <Tag color={open ? 'warning' : 'default'} data-testid="attention-reason">{REASON_LABEL[r.reason]}</Tag>
           {resume && <Tag color="orange" data-testid="attention-detail">{INTERRUPTED_LABEL}</Tag>}
+          {usageLimit && <Tag color="orange" data-testid="attention-detail">Usage limit</Tag>}
         </Space>
       }
       style={{ marginBottom: 16 }}
@@ -96,6 +98,16 @@ export function AttentionPanel({ request: r, resumedBy }: { request: InputReques
         </div>
       ) : (
         <>
+          {usageLimit && (
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} data-testid="usage-limit-banner" title={usageLimitText(r)}
+              action={(
+                // Answers at once; the timer is cancelled when the request closes.
+                <Button type="primary" disabled={busy} loading={answer.isPending} data-testid="resume-now"
+                  onClick={() => { reset(); void settle(answer.mutateAsync({ text: USAGE_LIMIT_PROMPT })); }}>
+                  Resume now
+                </Button>
+              )} />
+          )}
           {r.options.length > 0 && (
             <Space wrap style={{ marginBottom: 12 }} role="group" aria-label="Answer options">
               {r.options.map((o, i) => (
