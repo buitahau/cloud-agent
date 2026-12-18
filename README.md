@@ -587,8 +587,10 @@ agent.example.com {
 }
 ```
 
-With nginx use `proxy_buffering off;` (and a long `proxy_read_timeout`) for `/admin/api/*/stream`, `/*/events` and
-`/*/run-agent/*/events`; the service already sends `X-Accel-Buffering: no`.
+With nginx use `proxy_buffering off;` (and a `proxy_read_timeout` above the 15 s `: ping` interval, for example `1h`, since a quiet
+stream sends nothing else) for `/admin/api/*/stream`, `/*/events` and `/*/run-agent/*/events`; the service already sends
+`X-Accel-Buffering: no`. Other proxies and load balancers need the same two things: no response buffering and an idle timeout
+longer than 15 s (clients reconnect with `Last-Event-ID` after a drop).
 
 The API (`x-api-key`) and the dashboard (`https://agent.example.com/admin/`, Basic auth) are then reachable over
 HTTPS.
@@ -979,7 +981,7 @@ const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
 // split on "\n\n", parse `event:` / `data:` lines
 ```
 
-If you put a reverse proxy in front, disable response buffering (the service already sends `X-Accel-Buffering: no`).
+If you put a reverse proxy in front, disable response buffering and keep its idle timeout above the 15 s `: ping` heartbeat (the service already sends `X-Accel-Buffering: no`; see "5. Expose it with TLS").
 
 ## Tests
 
