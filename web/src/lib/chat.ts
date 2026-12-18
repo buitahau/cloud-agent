@@ -13,6 +13,10 @@ export const projectConversation = (repoId: string) => `project:${repoId}`;
 export const projectEmptyHint = (repoId: string) => `Messages about ${repoId} appear here. Plain text goes to the agent: it answers its open question or starts a new job. Repo slash commands (e.g. /implement-ticket …) work too. Use /ask <question> to ask the assistant about this project. Type /help for commands.`;
 export const DISABLED_PROJECT_NOTE = 'Project is disabled; enable it to send messages';
 
+/** Task 021 AC5: the banner text while the project has a running job, else null. `jobId`/`status` are `running_job_id`/`running_job_status` of the repo status; no banner while the job is still pulling (the server does not route messages yet). */
+export const runningJobBanner = (jobId: string | null | undefined, status?: string | null): string | null =>
+  jobId && status === 'running' ? `Job ${jobId} is running: messages go to the agent. Use /run for a new job, /cancel to stop it.` : null;
+
 export const byteLength = (s: string) => new TextEncoder().encode(s).length;
 
 /** True when the newest user message is still waiting for its reply (task 001 AC6: meta.pending). */
@@ -220,7 +224,7 @@ export const ACTION_TTL_MS = 24 * 3600 * 1000;
 export function actionOf(meta: Record<string, unknown>): ChatAction | null {
   const a = meta.action as Partial<ChatAction> | undefined;
   if (!a || typeof a !== 'object') return null;
-  if (a.type !== 'run' && a.type !== 'answer' && a.type !== 'abandon' && a.type !== 'cancel') return null;
+  if (a.type !== 'run' && a.type !== 'answer' && a.type !== 'abandon' && a.type !== 'cancel' && a.type !== 'message') return null;
   if (typeof a.project !== 'string' || typeof a.text !== 'string') return null;
   return a as ChatAction;
 }

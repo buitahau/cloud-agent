@@ -1,5 +1,5 @@
 // src/chat/actions.js
-// Pending chat actions: a `run`, `answer`, `abandon` or `cancel` that waits for a human click. Deploy projects always go through a
+// Pending chat actions: a `run`, `answer`, `abandon`, `cancel` or `message` that waits for a human click. Deploy projects always go through a
 // card (stored assistant message with meta.action and action_state 'pending'); dev projects run /run at once. Confirm
 // re-validates and executes through the same code paths as the REST routes (submitJob / answerRequest / abandonRequest),
 // cancel and expiry only change the state. Every decision is audited (`chat.confirm`, `chat.cancel`).
@@ -7,7 +7,7 @@
 import { isValidRepoId } from '../lib/validate.js';
 import { MAX_TEXT_BYTES } from './core.js';
 
-export const ACTION_TYPES = Object.freeze(['run', 'answer', 'abandon', 'cancel']);
+export const ACTION_TYPES = Object.freeze(['run', 'answer', 'abandon', 'cancel', 'message']);
 /** A pending action older than this is expired on confirm. */
 export const ACTION_TTL_MS = 24 * 3600 * 1000;
 const NOT_OPEN = 'already answered or abandoned';
@@ -26,11 +26,12 @@ const failure = (status, error, extra = {}) => ({ ok: false, status, body: { err
  * @param {(input: { id: number, body: object, actor: string }) => ReturnType<typeof import('../jobs.js').answerRequest>} deps.answer
  * @param {(id: number, ctx: { actor: string }) => boolean} deps.abandon
  * @param {(input: { id: string, actor: string }) => ReturnType<typeof import('../jobs.js').cancelJob>} [deps.cancel]   executes a `cancel` card
+ * @param {(input: { id: string, body: { text: string }, actor: string, repoId?: string }) => ReturnType<typeof import('../jobs.js').sendToJobNow>} [deps.message]   executes a `message` card (task 021)
  * @param {(entry: { actor: string, action: string, repoId?: string|null, details?: object }) => void} [deps.insertAudit]
  * @param {() => number} [deps.now]   ms clock
  * @param {{ info: Function, error: Function }} [deps.logger]
  */
-export function createChatActions({ chatStore, chat, repos, requests, submit, answer, abandon, cancel, insertAudit, now = Date.now, logger = console }) {
+export function createChatActions({ chatStore, chat, repos, requests, submit, answer, abandon, cancel, message, insertAudit, now = Date.now, logger = console }) {
   const projectOf = (id) => (isValidRepoId(id) ? repos.get(id)?.config ?? null : null);
 
   function audit(actor, action, a, details) {
@@ -61,6 +62,11 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
       const out = answer({ id: a.request_id, body: { text: a.text }, actor });
       return out.ok ? { ok: true, job: out.job, text: `#${a.request_id} answered; resume job ${out.job.id} queued` } : { ok: false, error: out.body.error };
     }
+    if (a.type === 'message') {
+      // Re-validated here: the job may have ended since the card was proposed ("job is not running").
+      const out = message({ id: a.job_id, body: { text: a.text }, actor, repoId: a.project });
+      return out.ok ? { ok: true, text: `sent to job ${a.job_id}; the agent continues with your message`, jobId: a.job_id } : { ok: false, error: out.body.error };
+    }
     if (a.type === 'cancel') {
       const out = cancel({ id: a.job_id, actor });
       return out.ok ? { ok: true, text: `cancelled job ${a.job_id}`, jobId: a.job_id } : { ok: false, error: out.body.error };
@@ -71,12 +77,12 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
   /**
    * The reply that stores a pending action card for `ctx` (a command handler returns it; nothing is executed).
    * @param {import('./core.js').InboundContext} ctx
-   * @param {{ type: 'run'|'answer'|'abandon'|'cancel', project: string, text: string, request_id?: number, job_id?: string }} action
+   * @param {{ type: 'run'|'answer'|'abandon'|'cancel'|'message', project: string, text: string, request_id?: number, job_id?: string }} action
    */
   function card(ctx, action) {
     const deploy = projectOf(action.project)?.projectType === 'deploy';
     return {
-      body: `Proposed: ${action.type} on ${action.project}`,
+      body: action.job_id ? `Proposed: ${action.type} job ${action.job_id} on ${action.project}` : `Proposed: ${action.type} on ${action.project}`,
       action: { ...action, ...(deploy ? { deploy: true } : {}) },
       actionState: 'pending',
       meta: { proposed_for: { message_id: ctx.message.id, author: ctx.author } },
@@ -91,8 +97,8 @@ export function createChatActions({ chatStore, chat, repos, requests, submit, an
   function validateProposal(raw) {
     const a = /** @type {any} */ (raw);
     if (a === null || typeof a !== 'object' || Array.isArray(a)) return { ok: false, reason: 'not an object' };
-    // `cancel` cards come only from the /cancel command, never from an LLM proposal.
-    if (!ACTION_TYPES.includes(a.type) || a.type === 'cancel') return { ok: false, reason: 'unknown action type' };
+    // `cancel` and `message` cards come only from the commands / the project agent, never from an LLM proposal.
+    if (!ACTION_TYPES.includes(a.type) || a.type === 'cancel' || a.type === 'message') return { ok: false, reason: 'unknown action type' };
     if (typeof a.project !== 'string') return { ok: false, reason: 'missing project' };
     const id = a.project.trim().toLowerCase();
     const project = projectOf(id);

@@ -79,6 +79,7 @@ export interface RepoStatus {
   last_sync: LastSync | null;
   counts: StatusCounts;
   running_job_id: string | null;
+  running_job_status?: JobStatus | null;
   queued: number;
   last_job: { id: string; status: JobStatus; created_at: string; finished_at: string | null } | null;
   enabled: boolean;
@@ -257,12 +258,12 @@ export interface EventsPage {
 export type ChatRole = 'user' | 'assistant' | 'system';
 /** `meta.action` of a chat message that asks for a confirmation (src/chat/actions.js). */
 export interface ChatAction {
-  type: 'run' | 'answer' | 'abandon' | 'cancel';
+  type: 'run' | 'answer' | 'abandon' | 'cancel' | 'message';
   project: string;
   /** The exact text that will be sent (run prompt, answer text, or `abandon #<code>`). */
   text: string;
   request_id?: number;
-  /** The job a `cancel` card stops. */
+  /** The job a `cancel` card stops or a `message` card sends its text to. */
   job_id?: string;
   /** The project is a deploy project. */
   deploy?: boolean;

@@ -743,7 +743,12 @@ unknown project gives 404 `project not found`, any other value 400 `conversation
 project conversation the commands act on that project: `/status` shows it with its status file (`/status <other>`
 still shows another one), `/running` and `/stuck` list only it, `/run <prompt>` runs on it (same dev, deploy and
 disabled rules as `/run <project> <prompt>`), and `#N`, `/answer N` and `/abandon N` only work for its own requests
-(another project's request is refused with a pointer to the global chat). **Plain text goes to the project's agent.** If
+(another project's request is refused with a pointer to the global chat). **Plain text goes to the project's agent.** While a job of the
+project is `running`, the text (also a repo slash command such as `/implement-ticket …`) is sent to that job: the reply is
+"sent to job <id>; the agent continues with your message", no new job is created; a project whose job is only `queued` or
+`pulling` replies "job <id> has not started yet; send it when it runs, or /cancel it"; a deploy project gets a `message`
+card with the exact text and only Confirm sends it ("job is not running" if the job ended meanwhile). `/run <prompt>` still
+starts a new job. The drawer shows a banner "Job <id> is running: messages go to the agent…" while the job runs. Otherwise, if
 the project has an open input request, the text answers it (the same session resumes, reply "#N answered; resume job
 <id> queued"; a bare number picks an option when the request has options, and a number outside the range is refused;
 for a `failed` or `timeout` request the reply says the job was resumed and points to `/run <prompt>` for a fresh job).

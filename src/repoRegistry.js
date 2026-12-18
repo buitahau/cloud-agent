@@ -82,6 +82,7 @@ export class RepoMutationError extends Error {
  * @property {{ at: string, ok: boolean, branch: string, commit: string|null, duration_ms: number|null, error: string|null, job_id: string }|null} last_sync
  * @property {Record<string, number>} counts   jobs per status (jobs still in memory)
  * @property {string|null} running_job_id
+ * @property {string|null} running_job_status   status of that job (`pulling` until git sync is done, then `running`)
  * @property {number} queued
  * @property {boolean} enabled
  * @property {{ kind: 'https'|'ssh'|'local', token: { set: true, hint: string, updated_at: string }|null, ssh_key_path: string|null }} auth
@@ -783,6 +784,7 @@ export function createRepoRegistry(opts) {
         last_sync: lastSync,
         counts,
         running_job_id: runningJob?.jobId ?? null,
+        running_job_status: runningJob ? (store.get(runningJob.jobId)?.status ?? null) : null,
         queued: worker.queueLength(id),
         last_job: last ? { id: last.id, status: last.status, created_at: last.created_at, finished_at: last.finished_at } : null,
         enabled: e.config.enabled,

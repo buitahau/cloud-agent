@@ -1,9 +1,10 @@
 import { Alert, Drawer, Tag } from 'antd';
+import { Link } from 'react-router';
 import { useQueryClient } from '@tanstack/react-query';
-import { sendChatMessage } from '../../api/queries';
+import { sendChatMessage, useRepo } from '../../api/queries';
 import { useProjectEvents } from '../../hooks/useProjectEvents';
 import { useChatMessages } from '../../hooks/useChatMessages';
-import { DISABLED_PROJECT_NOTE, projectConversation, projectEmptyHint } from '../../lib/chat';
+import { DISABLED_PROJECT_NOTE, projectConversation, projectEmptyHint, runningJobBanner } from '../../lib/chat';
 import { Composer } from './Composer';
 import { MessageList } from './MessageList';
 
@@ -20,6 +21,10 @@ function DrawerBody({ repoId, projectEnabled, open }: { repoId: string; projectE
   const conversation = projectConversation(repoId);
   const { messages, loaded, error, refresh, setActionState } = useChatMessages(conversation, open, repoId);
   const queryClient = useQueryClient();
+  // Follows the project channel (30 s polling while it is down), so the banner goes away when the job ends.
+  const repo = useRepo(repoId).data;
+  const runningJobId = repo?.running_job_id;
+  const banner = runningJobBanner(runningJobId, repo?.running_job_status);
   const send = async (text: string) => {
     await sendChatMessage(text, conversation);
     void refresh();
@@ -27,6 +32,10 @@ function DrawerBody({ repoId, projectEnabled, open }: { repoId: string; projectE
   };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }} data-testid="project-chat">
+      {banner && runningJobId && (
+        <Alert type="info" showIcon data-testid="running-job-banner" style={{ margin: 8 }}
+          message={<>{banner} <Link to={`/jobs/${encodeURIComponent(runningJobId)}`} className="mono">Open job</Link></>} />
+      )}
       {error && <Alert type={loaded ? 'warning' : 'error'} showIcon message={`Could not load messages: ${error}`} style={{ margin: 8 }} />}
       <MessageList messages={messages} loaded={loaded} onSend={send} onRefresh={() => void refresh()} onActionState={setActionState} emptyHint={projectEmptyHint(repoId)} />
       <Composer onSend={send} disabledNote={projectEnabled ? undefined : DISABLED_PROJECT_NOTE} />

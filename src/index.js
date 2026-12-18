@@ -18,13 +18,13 @@ import { createClaudeRunner } from './claudeRunner.js';
 import { createWorker } from './worker.js';
 import { createRequestStore, abandonRequest } from './requestStore.js';
 import { hydrateWithRestarts } from './interrupted.js';
-import { answerRequest, cancelJob, submitJob } from './jobs.js';
+import { answerRequest, cancelJob, sendToJobNow, submitJob } from './jobs.js';
 import { createChatStore, startChatPruning } from './chatStore.js';
 import { createChatCore } from './chat/core.js';
 import { createCommandHandler } from './chat/commands.js';
 import { createChatActions } from './chat/actions.js';
 import { createNotifier } from './notifier.js';
-import { createProjectAgentHandler } from './chat/projectAgent.js';
+import { createProjectAgentHandler, activeJobOf } from './chat/projectAgent.js';
 import { createOrchestrator } from './orchestrator.js';
 import { buildDigest } from './digest.js';
 import { readStatusFile } from './lib/statusFile.js';
@@ -244,12 +244,14 @@ export async function main() {
   });
   const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs, autoContinueOnMaxTurns: config.autoContinueOnMaxTurns, autoCommitWip: config.autoCommitWip, events: projectEvents });
   const cancel = (input) => cancelJob({ store, worker, requests, logger: console }, input);
+  const sendMessage = (input) => sendToJobNow({ store, worker, requests, repos, logger: console }, input);
   const chatActions = createChatActions({
     chatStore, chat, repos, requests,
     submit: (input) => submitJob({ store, worker, requests, logger: console }, input),
     answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
     abandon: (id, { actor }) => abandonRequest(requests, id, { actor, log: console }),
     cancel,
+    message: sendMessage,
     insertAudit: repoStore.insertAudit,
     logger: console,
   });
@@ -290,7 +292,8 @@ export async function main() {
   }));
   // Plain text in a project conversation goes to that project's agent: answers its open request or starts a new run.
   chat.addHandler(createProjectAgentHandler({
-    requests, actions: chatActions, repos,
+    requests, actions: chatActions, repos, sendMessage,
+    getActiveJob: (id) => activeJobOf(store.list(), id),
     answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
     getQueueInfo: (id) => worker.stats().running.filter((r) => r.repoId === id).length + worker.queueLength(id),
   }));
