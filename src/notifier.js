@@ -43,6 +43,15 @@ export const formatLocalTime = (iso) => {
   return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' }) + ` (${new Intl.DateTimeFormat(undefined, { timeZoneName: 'short' }).formatToParts(d).find((p) => p.type === 'timeZoneName')?.value ?? 'local'})`;
 };
 
+/** What a request is waiting for, in one line: the question, or the reason it stopped (task 024 reminders). */
+export function describeRequestReason(request) {
+  if (request.reason === 'asked') return request.question;
+  if (request.detail === 'usage_limit') return 'it hit the usage limit; answer to continue';
+  if (request.detail === 'interrupted') return 'it was interrupted by a service restart (resume possible)';
+  if (request.reason === 'max_turns') return 'it hit the turn limit, tell it how to continue';
+  return `the job ${VERB[request.reason] ?? request.reason} (resume possible)`;
+}
+
 const VERB = Object.freeze({ failed: 'failed', timeout: 'timed out' });
 
 /**
@@ -85,8 +94,7 @@ export function createNotifier({ chat, requests, conversations = ['web'], repos,
     }
     if (request) {
       let detail;
-      if (request.reason === 'asked') detail = ` needs your answer: ${request.question}`;
-      else if (request.reason === 'max_turns') detail = ' needs your answer: it hit the turn limit, tell it how to continue';
+      if (request.reason === 'asked' || request.reason === 'max_turns') detail = ` needs your answer: ${describeRequestReason(request)}`;
       else detail = ` ${VERB[request.reason] ?? request.reason}: ${clip(job.error ?? '', MAX_ERROR_CHARS)} (resume possible)`;
       global = { text: `${request.code} ${job.repo_id}${detail}`, request_id: request.id, options: request.options, meta: { job_id: job.id } };
     } else if (to === 'failed' || to === 'timeout') {

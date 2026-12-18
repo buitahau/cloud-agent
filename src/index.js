@@ -24,6 +24,7 @@ import { createChatStore, startChatPruning } from './chatStore.js';
 import { createChatCore } from './chat/core.js';
 import { createCommandHandler } from './chat/commands.js';
 import { createChatActions } from './chat/actions.js';
+import { createReminders } from './reminders.js';
 import { createNotifier } from './notifier.js';
 import { createProjectAgentHandler, activeJobOf } from './chat/projectAgent.js';
 import { createOrchestrator } from './orchestrator.js';
@@ -199,6 +200,8 @@ export async function main() {
   });
   /** @type {ReturnType<typeof createUsageResume>|null} */
   let usageResume = null; // created once the worker exists; the request store reports to it through the hook below
+  /** @type {ReturnType<typeof createReminders>|null} */
+  let reminders = null;
   const requests = createRequestStore({
     db,
     insertAudit: repoStore.insertAudit,
@@ -262,6 +265,8 @@ export async function main() {
     onRefused: (request, error) => notifier?.announceResumeRefused(request, error),
     logger: console,
   });
+  reminders = createReminders({ requests, chat, repos, hours: config.requestReminderHours, intervalMs: config.requestReminderCheckSeconds * 1000, logger: console });
+  reminders.start();
   const armed = usageResume.armAll();
   if (armed > 0) console.log(`Usage limit: ${armed} request(s) will resume by themselves`);
   const cancel = (input) => cancelJob({ store, worker, requests, logger: console }, input);
@@ -352,6 +357,7 @@ export async function main() {
     console.log('Shutting down');
     stopChatPruning();
     usageResume?.cancelAll();
+    reminders?.stop();
     orchestrator?.shutdown();
     server.close();
     try {
