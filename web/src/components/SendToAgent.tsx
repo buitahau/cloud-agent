@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Input, Popconfirm } from 'antd';
 import { Link, useNavigate } from 'react-router';
-import { useRepo, useSendToJob } from '../api/queries';
+import { useRepo, useSendToJob, useSummary } from '../api/queries';
 import type { ChainEntry, JobStatus } from '../api/types';
 import {
-  canSend, COMPOSER_HINT, composerMode, composerVisible, FINISHED_TEXT, counterText, DEPLOY_CONFIRM, isSendShortcut, NOT_STARTED_TEXT, overLimit, SENT_PENDING, sentText,
-  shouldAutoFollow, showHint,
+  canSend, composerMode, composerVisible, FINISHED_TEXT, counterText, DEPLOY_CONFIRM, isSendShortcut, NOT_STARTED_TEXT, overLimit, sentNotice,
+  shouldAutoFollow, showHint, hintFor,
 } from '../lib/sendToAgent';
 import { ApiErrorAlert } from './QueryError';
 import { Panel } from './ui';
@@ -20,12 +20,13 @@ export function SendToAgent({ jobId, repoId, status, continuedId, chain }: {
   jobId: string; repoId: string; status: JobStatus; continuedId: string | null; chain: ChainEntry[];
 }) {
   const [text, setText] = useState('');
-  const [sent, setSent] = useState<{ nextId: string | null; scrollY: number } | null>(null);
+  const [sent, setSent] = useState<{ nextId: string | null; scrollY: number; via?: string } | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const navigated = useRef(false);
   const navigate = useNavigate();
   const send = useSendToJob(jobId);
   const repo = useRepo(repoId);
+  const liveMode = useSummary().data?.live_input_mode;
   const deploy = repo.data?.project_type === 'deploy';
   const mode = composerMode(status);
 
@@ -41,7 +42,7 @@ export function SendToAgent({ jobId, repoId, status, continuedId, chain }: {
   const submit = () => {
     if (!canSend(status, text) || send.isPending) return;
     send.mutate({ text }, {
-      onSuccess: (r) => { setText(''); setSent({ nextId: r.next_job_id ?? null, scrollY: window.scrollY }); },
+      onSuccess: (r) => { setText(''); setSent({ nextId: r.next_job_id ?? null, scrollY: window.scrollY, via: r.delivered_via }); },
     });
   };
 
@@ -54,7 +55,7 @@ export function SendToAgent({ jobId, repoId, status, continuedId, chain }: {
         <Alert type="success" showIcon style={{ marginBottom: 12 }} data-testid="send-sent"
           title={
             <>
-              {followId ? sentText(next?.run_index ?? null) : SENT_PENDING}
+              {sentNotice(sent.via, next?.run_index ?? null, followId)}
               {followId && <> <Link to={`/jobs/${enc(followId)}`} data-testid="send-follow">Follow</Link></>}
             </>
           } />
@@ -84,7 +85,7 @@ export function SendToAgent({ jobId, repoId, status, continuedId, chain }: {
               <Button type="primary" data-testid="send-button" disabled={!canSend(status, text)} loading={send.isPending} onClick={submit}>Send</Button>
             )}
           </div>
-          {showHint(status) && <div className="muted" style={{ marginTop: 8, fontSize: 12 }} data-testid="send-hint">{COMPOSER_HINT}</div>}
+          {showHint(status) && <div className="muted" style={{ marginTop: 8, fontSize: 12 }} data-testid="send-hint">{hintFor(liveMode)}</div>}
         </>
       )}
     </Panel>

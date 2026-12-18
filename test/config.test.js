@@ -446,3 +446,12 @@ test('task 025 AC1: lane defaults and LONG_JOB_SLOTS validation', () => {
   assert.match(problemsOf({ ...BASE, MAX_CONCURRENT_JOBS: '1', LONG_JOB_SLOTS: '2' })[0], /LONG_JOB_SLOTS/);
   assert.match(problemsOf({ ...BASE, LONG_JOB_AFTER_SECONDS: '0' })[0], /LONG_JOB_AFTER_SECONDS/);
 });
+
+test('task 027 AC4: LIVE_INPUT_MODE accepts interrupt|stream (default interrupt); anything else is a startup problem', () => {
+  assert.equal(loadConfig(BASE, { cwd }).liveInputMode, 'interrupt');
+  assert.equal(loadConfig({ ...BASE, LIVE_INPUT_MODE: 'stream' }, { cwd }).liveInputMode, 'stream');
+  assert.equal(loadConfig({ ...BASE, LIVE_INPUT_MODE: 'interrupt' }, { cwd }).liveInputMode, 'interrupt');
+  const problems = problemsOf({ ...BASE, LIVE_INPUT_MODE: 'pipe' });
+  assert.equal(problems.length, 1);
+  assert.match(problems[0], /LIVE_INPUT_MODE must be one of interrupt, stream \(got "pipe"\)/);
+});

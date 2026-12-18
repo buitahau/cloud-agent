@@ -331,6 +331,13 @@ project waits until the chain ends.
 - A second message before the new run has started claude is added to the same prompt; one sent later interrupts that run.
 - If the run ends by itself first, its outcome is kept and the message still starts the next run (or answers the
   request the run opened).
+- `LIVE_INPUT_MODE=stream` (default `interrupt`, as above) runs claude with `--input-format stream-json`: the prompt is the first NDJSON user line,
+  stdin stays open while the run is active and is closed when the `result` line is read (also on timeout, cancel and abort; EOF never
+  cuts a background task off). A message to a running job is then written to that stdin: the same run goes on (no interrupt, no new run, the
+  job stays `running`), `user_message` and `message.delivered` are emitted, `job.message` is audited and the answer is
+  `delivered_via: "stream"` with `next_job_id: null`. Claude folds a line written mid-turn into the running turn (contract item 11) rather than
+  queueing it, so word it as "sent to the running agent". A message that arrives after stdin was closed falls back to the interrupt/resume path
+  above. A message written just before a timeout or restart kills the run is only in the event log, not in the resume prompt. Invalid values stop startup; `claude --help` must list `--input-format` (checked at startup in both modes).
 - HTTP: `POST /<repo>/run-agent/<id>/messages` (header `x-api-key`, actor `api`) and `POST /admin/api/jobs/<id>/messages`
   (Basic auth plus `X-Admin-Request: 1`, 403 without it; actor is the admin user). Body `{"text": "..."}` (JSON limit 1 MB, text 1 byte to 8 kB);
   401 without credentials; the public route answers 404 for a job of another repo.

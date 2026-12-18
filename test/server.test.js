@@ -739,6 +739,7 @@ test('admin: summary, repos (health from job history), repo detail, jobs list, j
     assert.deepEqual(sum.existing_source_roots, ['/srv/projects']);
     assert.equal(sum.workspace_root, ADMIN.workspaceRoot);
     assert.equal(sum.claude_permission_mode, 'acceptEdits');
+    assert.equal(sum.live_input_mode, 'interrupt');
 
     const list = await (await get(base, '/admin/api/repos', AUTH)).json();
     const web = list.find((r) => r.id === 'web');

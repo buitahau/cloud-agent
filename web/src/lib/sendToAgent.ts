@@ -6,6 +6,8 @@ export const MAX_MESSAGE_BYTES = 8 * 1024;
 
 export const COMPOSER_HINT =
   'Sending interrupts the agent; it continues with your message. Background tasks it started (for example a running workflow) are stopped and the agent is told to restart them.';
+export const STREAM_HINT = 'Your message is sent to the running agent; it reads it during its current work.';
+export const SENT_STREAM = 'Sent to the running agent';
 export const NOT_STARTED_TEXT = 'The agent has not started yet';
 export const DEPLOY_CONFIRM = 'Send this to a deploy agent?';
 export const SENT_PENDING = 'Sent; the agent continues shortly';
@@ -20,6 +22,13 @@ export function composerMode(status: JobStatus): ComposerMode {
 }
 
 /** The hint is static text shown only while the job runs. */
+/** The hint text for the service's LIVE_INPUT_MODE. */
+export const hintFor = (mode: 'interrupt' | 'stream' | undefined): string => (mode === 'stream' ? STREAM_HINT : COMPOSER_HINT);
+
+/** Sent notice when the 202 says the message went straight to the running agent. */
+export const sentNotice = (deliveredVia: string | undefined, runIndex: number | null, followId: string | null): string =>
+  deliveredVia === 'stream' ? SENT_STREAM : followId ? sentText(runIndex) : SENT_PENDING;
+
 export const showHint = (status: JobStatus): boolean => status === 'running';
 
 export const byteLength = (text: string): number => new TextEncoder().encode(text).length;

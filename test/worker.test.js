@@ -2476,7 +2476,7 @@ test('task 018 AC1/AC2/AC5/AC7: interject ends the run cancelled with continued_
     // user_message in both runs (AC5)
     assert.deepEqual(eventsOf(store, job.id, 'user_message').map((e) => e.data), [{ actor: 'ops', text: 'use tabs', truncated: false }]);
     assert.deepEqual(eventsOf(store, nextId, 'user_message').map((e) => e.data), [{ actor: 'ops', text: 'use tabs', truncated: false }]);
-    assert.deepEqual(events, [{ repo: 'default', type: 'message.delivered', data: { job_id: job.id, next_job_id: nextId } }]);
+    assert.deepEqual(events, [{ repo: 'default', type: 'message.delivered', data: { job_id: job.id, next_job_id: nextId, delivered_via: 'interrupt' } }]);
     stub.calls[1].end(sessionOk('finished'));
     await waitFor(() => other.status === 'running' || other.status === 'pulling');
     assert.equal(next.status, 'succeeded');
@@ -3229,4 +3229,69 @@ test('task 026 AC3: no warning event when the branch did not move or the check f
 test('task 026 AC3: in-place resume runs and new (non-resume) runs do no drift check', async () => {
   await driftSetup({ inPlace: true, drift: { moved: true } }, ({ job, all }) => { assert.equal(job.status, 'succeeded'); assert.deepEqual(all, []); });
   await driftSetup({ resume: false, drift: { moved: true } }, ({ job, all }) => { assert.equal(job.status, 'succeeded'); assert.deepEqual(all, []); });
+});
+
+// ---- stream input mode (interactive-long-running-jobs task 027 AC2, AC3) ----
+
+/** Like stubChainRunner, but the handle has write()/end() like a stream-mode run; `closed` makes write() say false (stdin ended). */
+function stubStreamRunner() {
+  const calls = [];
+  const runner = {
+    run: async ({ prompt, onEvent, onHandle, resumeSessionId }) => {
+      const d = deferred();
+      const call = { prompt, resumeSessionId, end: (o) => d.resolve(o), interrupts: 0, lines: [], closed: false };
+      calls.push(call);
+      onHandle({
+        interrupt: () => { call.interrupts++; d.resolve(interruptedOut()); return true; },
+        write: (l) => { if (call.closed) return false; call.lines.push(l); return true; },
+        end: () => { call.closed = true; },
+      });
+      onEvent('init', { session_id: 'sess-1' });
+      return d.promise;
+    },
+  };
+  return { runner, calls };
+}
+
+test('task 027 AC2: interject on a running stream job writes a user line, emits user_message + message.delivered, no new run, job stays running', async () => {
+  const stub = stubStreamRunner();
+  const { db, store, worker, events, transitions } = messageSetup(stub.runner);
+  try {
+    const job = await startedJob(store, worker);
+    const res = worker.interject(job.id, 'use tabs', 'ops');
+    assert.equal(res.ok, true);
+    assert.equal(res.via, 'stream');
+    assert.equal(await res.next, null);
+    assert.equal(job.status, 'running');
+    assert.equal(stub.calls.length, 1);
+    assert.equal(stub.calls[0].interrupts, 0);
+    assert.deepEqual(JSON.parse(stub.calls[0].lines[0]), { type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'Message from ops:\nuse tabs' }] } });
+    assert.deepEqual(eventsOf(store, job.id, 'user_message').map((e) => [e.data.actor, e.data.text]), [['ops', 'use tabs']]);
+    assert.deepEqual(events.map((e) => [e.type, e.data]), [['message.delivered', { job_id: job.id, next_job_id: null, delivered_via: 'stream' }]]);
+    assert.equal(job.pending_message ?? null, null);
+    stub.calls[0].end(sessionOk());
+    await worker.onIdle();
+    assert.equal(job.status, 'succeeded');
+    assert.equal(job.continued_by ?? null, null);
+    assert.ok(!transitions.some((t) => t.id !== job.id));
+  } finally { closeDb(db); }
+});
+
+test('task 027 AC3: stdin already closed (result line seen) -> the interrupt/resume path takes the message (continue_reason message)', async () => {
+  const stub = stubStreamRunner();
+  const { db, store, worker } = messageSetup(stub.runner);
+  try {
+    const job = await startedJob(store, worker);
+    stub.calls[0].closed = true;
+    const res = worker.interject(job.id, 'late news', 'ops');
+    assert.equal(res.via, 'interrupt');
+    const nextId = await res.next;
+    assert.equal(stub.calls[0].lines.length, 0);
+    assert.equal(stub.calls[0].interrupts, 1);
+    assert.equal(store.get(nextId).continue_reason, 'message');
+    assert.match(store.get(nextId).prompt, /Message from ops while you were working:\nlate news/);
+    await waitFor(() => stub.calls.length === 2);
+    stub.calls[1].end(sessionOk());
+    await worker.onIdle();
+  } finally { closeDb(db); }
 });

@@ -9,6 +9,7 @@ import { abandonRequest } from './requestStore.js';
 import { waitsForAnswer, createChainRun, ADVISORY_REASONS } from './jobs.js';
 import { sweepRunProcesses } from './lib/sweep.js';
 import { interruptJob, recoverPendingMessage, messageResumePrompt } from './interrupted.js';
+import { userLine } from './claudeRunner.js';
 import { createLiveInput, appendMessage, storedPending } from './liveInput.js';
 import { MAX_EVENT_TEXT } from './claudeRunner.js';
 
@@ -38,7 +39,7 @@ export const INTERRUPT_MESSAGE_ERROR = 'Interrupted to deliver a message';
  *           ended another way first (natural end, a user cancel), that outcome is kept: { ok: true, raced: true, outcome }. Refusals
  *           ({ ok: false, reason }) signal nothing: not running, claude not started, being cancelled, unknown reason. A repeat call while
  *           an interrupt is in progress returns the same promise.
- * @property {(id: string, text: string, actor: string) => ({ ok: true, via: 'interrupt', next: Promise<string|null> }|{ ok: false, reason: string })} interject
+ * @property {(id: string, text: string, actor: string) => ({ ok: true, via: 'interrupt'|'stream', next: Promise<string|null> }|{ ok: false, reason: string })} interject
  *           Internal (jobs.sendToJob uses it). Accept a message for a job (task 018): buffered in memory and written to the job's
  *           `pending_message` (JOBS_FILE) at once; the running claude is interrupted (task 017) and the run ends `cancelled` with
  *           `continued_by` = a chain run (`continue_reason 'message'`, prompt = the messages) that takes over the repo lock without a git
@@ -295,7 +296,7 @@ export function createWorker(deps) {
         running.delete(id);
         start(nextId, repoId, repos.get(repoId) ?? repo); // re-read: the repo may have been edited meanwhile
         if (ctl.messageHandoff) {
-          try { deps.events?.publish(repoId, 'message.delivered', { job_id: id, next_job_id: nextId }); } catch (err) { logger.error(`[worker] could not publish message.delivered for ${id}:`, err); }
+          try { deps.events?.publish(repoId, 'message.delivered', { job_id: id, next_job_id: nextId, delivered_via: 'interrupt' }); } catch (err) { logger.error(`[worker] could not publish message.delivered for ${id}:`, err); }
         }
       })
       .then(() => {
@@ -356,6 +357,13 @@ export function createWorker(deps) {
     if (!entry || job.status !== STATUS.RUNNING) return { ok: false, reason: 'job is not running' };
     const { ctl } = entry;
     if (entry.cancelledBy !== null || entry.abort.signal.aborted) return { ok: false, reason: 'job is being cancelled' };
+    // Stream input mode (task 027): claude's stdin is open, so the message reaches the same run without an interrupt. The
+    // handle has no write() in interrupt mode. After the result line stdin is closed and write() says false: the interrupt path below.
+    if (!ctl.waiter && typeof ctl.handle?.write === 'function' && ctl.handle.write(userLine(`Message from ${actor}:\n${text}`))) {
+      store.appendEvent(id, 'user_message', eventMessage(actor, text));
+      try { deps.events?.publish(entry.repoId, 'message.delivered', { job_id: id, next_job_id: null, delivered_via: 'stream' }); } catch (err) { logger.error(`[worker] could not publish message.delivered for ${id}:`, err); }
+      return { ok: true, via: 'stream', next: Promise.resolve(null) };
+    }
     // Durable before the caller is told "accepted" (AC1b): the same persisted update() as the session id (task 007).
     const buffer = liveInput.add(id, actor, text);
     try {

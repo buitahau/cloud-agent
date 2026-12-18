@@ -55,6 +55,8 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * @property {import('./lib/processRunner.js').RunFn} [run=runProcess]
  * @property {NodeJS.ProcessEnv} [baseEnv=process.env]
  * @property {string[]} [secretEnvNames=[]]   env var names to hide from claude (env vars holding a stored repo token)
+ * @property {'interrupt'|'stream'} [liveInputMode='interrupt']   LIVE_INPUT_MODE (task 027): 'stream' runs claude with
+ *           `--input-format stream-json`, writes the prompt as the first NDJSON user line and keeps stdin open until the result line
  * @property {number}      [progressIntervalMs=30000]   period of the `progress` event while claude runs (task 013)
  */
 
@@ -101,7 +103,9 @@ export function createClaudeRunner(opts) {
     baseEnv = process.env,
     secretEnvNames = [],
     progressIntervalMs = PROGRESS_INTERVAL_MS,
+    liveInputMode = 'interrupt',
   } = opts;
+  const streamInput = liveInputMode === 'stream';
 
   return {
     async run({ prompt, cwd, log = () => {}, onEvent = () => {}, signal, sessionId = null, resumeSessionId = null, runId = null, onHandle, timeoutMs: callTimeoutMs, idleTimeoutMs: callIdleMs, maxTurns: callMaxTurns }) {
@@ -121,6 +125,8 @@ export function createClaudeRunner(opts) {
       /** `rate_limit_info` of the last rate_limit_event (supporting signal for the usage-limit reset time, contract item 13) */
       let lastRateLimit = null;
       let stderrTail = '';
+      /** @type {import('./lib/processRunner.js').RunHandle|null} */
+      let handle = null;
       /** background tasks the run reports as open (task_id -> description), see trackBackground */
       const openTasks = new Map();
       const startedAt = Date.now();
@@ -137,7 +143,10 @@ export function createClaudeRunner(opts) {
         try { obj = JSON.parse(trimmed); } catch { return; }
         tally.lastOutputAt = Date.now();
         try { trackProgress(obj, tally); } catch { /* unknown shape: ignore */ }
-        if (isResult(obj)) streamResult = obj;
+        if (isResult(obj)) {
+          streamResult = obj;
+          if (streamInput) handle?.end?.(); // stream mode: the run is over, say "no more input" (EOF never cuts a background task off, contract item 11)
+        }
         if (obj.type === 'rate_limit_event' && obj.rate_limit_info && typeof obj.rate_limit_info === 'object') lastRateLimit = obj.rate_limit_info;
         try { trackBackground(obj, openTasks); } catch { /* unknown shape: ignore */ }
         let events = [];
@@ -148,7 +157,7 @@ export function createClaudeRunner(opts) {
         }
       };
       try {
-        const args = buildClaudeArgs({ permissionMode, maxTurns, sessionId, resumeSessionId });
+        const args = buildClaudeArgs({ permissionMode, maxTurns, sessionId, resumeSessionId, streamInput });
         const shown = args.map((a) => (a === PROTOCOL ? `<needs-input protocol v${PROTOCOL_VERSION}>` : a));
         safeLog(`[claude] $ ${claudeBin} ${shown.join(' ')}`);
         const r = await run({
@@ -156,12 +165,13 @@ export function createClaudeRunner(opts) {
           args,
           cwd,
           env: buildClaudeEnv(baseEnv, secretEnvNames, runId),
-          stdin: prompt,
+          stdin: streamInput ? userLine(prompt) : prompt,
+          stdinMode: streamInput ? 'open' : 'end',
           timeoutMs,
           idleTimeoutMs,
           killGraceMs,
           interruptGraceMs,
-          onSpawn: onHandle,
+          onSpawn: (h) => { handle = h; onHandle?.(h); },
           signal,
           lineStdout: true,
           onLine: (l, s) => { if (s === 'stderr') { stderrTail = l; safeLog(`[claude:stderr] ${l}`); } else onStdoutLine(l); },
@@ -258,11 +268,12 @@ function progressSnapshot(t, now) {
  * then '--max-turns', String(maxTurns) unless maxTurns is 0 (no limit)
  * then, for a resume run (resumeSessionId): '--resume', id   (no protocol: the session snapshot already holds it)
  * or, for a new run (sessionId):           '--session-id', id, '--append-system-prompt', PROTOCOL
+ * with streamInput (task 027): '--input-format', 'stream-json' (the prompt is then an NDJSON user line, see userLine)
  * Never -c/--continue: it would pick whatever session was last used in the folder.
  * (stream-json requires --verbose in print mode.)
  * (--max-turns is accepted by claude 2.x even though it's hidden from --help.)
  *
- * @param {{ permissionMode: string, maxTurns: number, sessionId?: string|null, resumeSessionId?: string|null }} p
+ * @param {{ permissionMode: string, maxTurns: number, sessionId?: string|null, resumeSessionId?: string|null, streamInput?: boolean }} p
  * @returns {string[]}
  */
 export function buildClaudeArgs(p) {
@@ -270,10 +281,19 @@ export function buildClaudeArgs(p) {
     '-p', '--output-format', 'stream-json', '--verbose',
     '--permission-mode', p.permissionMode,
   ];
+  if (p.streamInput) args.push('--input-format', 'stream-json');
   if (p.maxTurns !== 0) args.push('--max-turns', String(p.maxTurns)); // 0 = no limit
   if (p.resumeSessionId) args.push('--resume', p.resumeSessionId);
   else if (p.sessionId) args.push('--session-id', p.sessionId, '--append-system-prompt', PROTOCOL);
   return args;
+}
+
+/**
+ * One NDJSON user line for `--input-format stream-json` (contract item 11, array form), with its newline.
+ * @param {string} text
+ */
+export function userLine(text) {
+  return `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } })}\n`;
 }
 
 /**

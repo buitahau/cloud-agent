@@ -41,6 +41,12 @@
 //                      from fake claude (`setsid sleep 600 &`); open-orphan-hang: open-orphan but with the init line printed first, then hangs
 //                      like orphan-hang (an interrupt test: a started run with a task open); orphan: no background task is reported, only the
 //                      re-parented sleeper (an agent-started `nohup`); orphan-hang: orphan, then hangs (timeout tests). The sleeper pid goes to $FAKE_CLAUDE_PIDFILE.
+// `--input-format stream-json` (task 027, contract item 11): the prompt is NDJSON user lines on stdin, read until EOF. A line that arrives
+//   while a turn runs is folded into it (no second result); a line after a result starts a new turn. Each turn prints init (first turn only),
+//   one assistant text "got: <text>", then a result "echo: <texts of the turn>". A "[[fake:slow=<sec>]]" line makes the turn last <sec> s.
+//   The process exits 0 once stdin ended and the running turn is done; SIGINT exits 130. The record line's `stdin` is the first line's text.
+//   "[[fake:linger=<sec>]]" (E2E, live-input 027 AC3): after the result line the process stays alive for <sec> s with stdin already at EOF, so a
+//   message sent in that window finds the stream closed. If $FAKE_CLAUDE_RESULT_MARK is set, the file is written right after the result line.
 // With `--output-format stream-json` every mode prints NDJSON: system/init, assistant (thinking + text + tool_use),
 // user (tool_result), then the result line. With `--output-format json` (auth probe) only the result object.
 // FAKE_CLAUDE_AUTH=invalid makes every -p call return the real 401 shape (is_error:true, exit 1) — T1.
@@ -156,7 +162,59 @@ function writeSession(rec) {
   fs.writeFileSync(f, JSON.stringify(rec));
 }
 
+const userText = (l) => {
+  try {
+    const c = JSON.parse(l)?.message?.content;
+    return Array.isArray(c) ? c.map((b) => b?.text ?? '').join('') : String(c ?? '');
+  } catch { return ''; }
+};
+
+/** --input-format stream-json: see the header. */
+async function runStreamInput() {
+  process.on('SIGINT', () => process.exit(130));
+  emit.skipPrelude = true;
+  let buf = '';
+  let ended = false;
+  let turn = null; // { texts, done }
+  let turns = 0;
+  let first = true;
+  const runTurn = async (t) => {
+    if (turns === 0) line(streamLines('')[0]);
+    turns += 1;
+    const slow = /\[\[fake:slow=(\d+(?:\.\d+)?)\]\]/.exec(t.texts.join('\n'));
+    const linger = /\[\[fake:linger=(\d+(?:\.\d+)?)\]\]/.exec(t.texts.join('\n'));
+    line({ type: 'assistant', message: { content: [{ type: 'text', text: `got: ${t.texts[0]}` }], usage: { input_tokens: 1, output_tokens: 1 } } });
+    if (slow) await sleepMs(Number(slow[1]) * 1000);
+    emit({ result: `echo: ${t.texts.join('\n')}`, num_turns: t.texts.length }, 0);
+    if (linger) {
+      if (process.env.FAKE_CLAUDE_RESULT_MARK) fs.writeFileSync(process.env.FAKE_CLAUDE_RESULT_MARK, 'result');
+      await sleepMs(Number(linger[1]) * 1000);
+    }
+    turn = null;
+  };
+  const exitWhenDone = () => { if (ended && !turn) process.stdin.pause(); };
+  const onLine = (l) => {
+    if (!l.trim()) return;
+    const text = userText(l);
+    if (first) { first = false; record(text); }
+    if (turn) { turn.texts.push(text); return; }
+    turn = { texts: [text] };
+    runTurn(turn).then(exitWhenDone);
+  };
+  process.stdin.setEncoding('utf8');
+  await new Promise((resolve) => {
+    process.stdin.on('data', (c) => {
+      buf += c;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) { onLine(buf.slice(0, i)); buf = buf.slice(i + 1); }
+    });
+    process.stdin.on('end', () => { if (buf.trim()) onLine(buf); ended = true; if (!turn) resolve(); else { const wait = setInterval(() => { if (!turn) { clearInterval(wait); resolve(); } }, 20); } });
+    process.stdin.on('error', () => resolve());
+  });
+}
+
 async function runPrint() {
+  if (flagValue('--input-format') === 'stream-json') return runStreamInput();
   // Prompt: stdin, else last positional arg that isn't a flag value.
   let prompt = await readStdin();
   if (!prompt.trim()) {

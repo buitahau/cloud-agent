@@ -567,3 +567,13 @@ test('task 018 AC1b: cancelJob tells that a pending message was dropped', async 
     assert.equal(cancelJob({ ...deps, worker: { cancel: () => 'cancelled' } }, { id: plain.id, actor: 'boss' }).dropped_pending_message, undefined);
   });
 });
+
+test('task 027 AC2: sendToJob answers delivered_via stream with no next job and audits job.message', async () => {
+  const stream = { interject: () => ({ ok: true, via: 'stream', next: Promise.resolve(null) }) };
+  await messageDeps(async ({ deps, running, audit }) => {
+    const job = running();
+    const res = await sendToJob(deps, { id: job.id, body: { text: 'hey' }, actor: 'ops' });
+    assert.deepEqual(res, { ok: true, id: job.id, status: 'running', delivered_via: 'stream', next_job_id: null });
+    assert.deepEqual(audit().map((e) => [e.action, e.details]), [['job.message', { job: job.id, next_job: null, bytes: 3 }]]);
+  }, { worker: stream });
+});
