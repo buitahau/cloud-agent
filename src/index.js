@@ -256,6 +256,7 @@ export async function main() {
     maxTurns: config.claudeMaxTurns,
     timeoutMs: config.jobTimeoutMs,
     idleTimeoutMs: config.jobIdleTimeoutMs,
+    liveInputMode: config.liveInputMode,
     secretEnvNames,
   });
   const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs, longJobSlots: config.longJobSlots, longJobAfterSeconds: config.longJobAfterSeconds, autoContinueOnMaxTurns: config.autoContinueOnMaxTurns, usageLimitRetryMinutes: config.usageLimitRetryMinutes, usageLimitMaxAutoResumes: config.usageLimitMaxAutoResumes, autoCommitWip: config.autoCommitWip, events: projectEvents });

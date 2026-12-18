@@ -41,6 +41,7 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {string}      sshKeysDir           SSH_KEYS_DIR (default "/run/ssh-keys", ~-expanded): ssh keys must live inside it
  * @property {string}      claudeBin            CLAUDE_BIN (default "claude")
  * @property {string}      claudePermissionMode CLAUDE_PERMISSION_MODE (default "bypassPermissions"), one of PERMISSION_MODES
+ * @property {'interrupt'|'stream'} liveInputMode  LIVE_INPUT_MODE (default "interrupt"): how a message reaches a running job; "stream" writes it to claude's open stdin (task 027)
  * @property {number}      claudeMaxTurns       CLAUDE_MAX_TURNS (default 300), integer >= 0 (0 = no limit)
  * @property {number}      autoContinueOnMaxTurns  AUTO_CONTINUE_ON_MAX_TURNS (default 2), integer 0-20 (0 = off)
  * @property {number}      usageLimitRetryMinutes   USAGE_LIMIT_RETRY_MINUTES (default 60), integer 1-1440: wait when the usage limit gives no reset time
@@ -172,6 +173,10 @@ export function loadConfig(env, opts = {}) {
     problems.push(`CLAUDE_PERMISSION_MODE must be one of ${PERMISSION_MODES.join(', ')} (got "${claudePermissionMode}")`);
   }
 
+  const liveInputMode = get('LIVE_INPUT_MODE') ?? 'interrupt';
+  if (!['interrupt', 'stream'].includes(liveInputMode)) {
+    problems.push(`LIVE_INPUT_MODE must be one of interrupt, stream (got "${liveInputMode}")`);
+  }
   const claudeMaxTurns = int('CLAUDE_MAX_TURNS', 300, 0);
   const autoContinueOnMaxTurns = int('AUTO_CONTINUE_ON_MAX_TURNS', 2, 0, 20);
   const usageLimitRetryMinutes = int('USAGE_LIMIT_RETRY_MINUTES', 60, 1, 1440);
@@ -276,6 +281,7 @@ export function loadConfig(env, opts = {}) {
     homeDenied,
     claudeBin: get('CLAUDE_BIN') ?? 'claude',
     claudePermissionMode,
+    liveInputMode,
     claudeMaxTurns,
     autoContinueOnMaxTurns,
     usageLimitRetryMinutes,

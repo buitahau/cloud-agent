@@ -110,3 +110,11 @@ test('AC5: README documents the pinned version and the bump procedure', () => {
   assert.match(section, /re-run/i);
   assert.match(section, /CLAUDE_CODE_VERSION/);
 });
+
+test('task 027 AC4: stream mode relies on --input-format, which startup always requires (a CLI without it is refused at startup)', async () => {
+  assert.ok(REQUIRED_CLAUDE_FLAGS.includes('--input-format'));
+  await rejectsAt(
+    checkClaudeFlags({ claudeBin: FAKE_CLAUDE, baseEnv: without('--input-format') }),
+    'flags', (m) => assert.match(m, /does not list --input-format;/),
+  );
+});

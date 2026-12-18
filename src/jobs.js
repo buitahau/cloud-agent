@@ -71,7 +71,7 @@ export const MESSAGE_HANDOFF_WAIT_MS = 2000;
  * @param {string} input.actor
  * @param {string|null} [input.ip]
  * @param {string} [input.repoId]   when given, a job of another repo is "not found"
- * @returns {Promise<{ ok: true, id: string, status: string, delivered_via: 'interrupt', next_job_id: string|null }
+ * @returns {Promise<{ ok: true, id: string, status: string, delivered_via: 'interrupt'|'stream', next_job_id: string|null }
  *                  | { ok: false, status: number, body: { error: string, request?: number } }>}
  */
 export async function sendToJob(deps, input) {
@@ -128,7 +128,7 @@ function acceptMessage(deps, { id, body, actor, ip = null, repoId }) {
         logger.error(`[jobs] could not audit job.message for ${id}:`, err);
       }
     }
-    return { ok: /** @type {const} */ (true), id, status: store.get(id)?.status ?? job.status, delivered_via: /** @type {const} */ ('interrupt'), next_job_id: nextJobId };
+    return { ok: /** @type {const} */ (true), id, status: store.get(id)?.status ?? job.status, delivered_via: res.via ?? 'interrupt', next_job_id: nextJobId };
   };
   return { ok: /** @type {const} */ (true), next: res.next, finish };
 }
@@ -136,7 +136,7 @@ function acceptMessage(deps, { id, body, actor, ip = null, repoId }) {
 /**
  * Like sendToJob but synchronous: it does not wait for the resume run to exist (`next_job_id` is null). For the chat's
  * confirmation cards, whose confirm path is synchronous (task 021).
- * @returns {ReturnType<typeof refuse> | { ok: true, id: string, status: string, delivered_via: 'interrupt', next_job_id: null }}
+ * @returns {ReturnType<typeof refuse> | { ok: true, id: string, status: string, delivered_via: 'interrupt'|'stream', next_job_id: null }}
  */
 export function sendToJobNow(deps, input) {
   const accepted = acceptMessage(deps, input);

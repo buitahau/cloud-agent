@@ -29,6 +29,8 @@ export const POST_KILL_RESOLVE_MS = 2000;
  * @property {string}   [stdin]             written to child stdin then stdin is ended. If undefined, stdin is
  *                                          ended immediately (child sees EOF; never leave stdin open — claude -p
  *                                          waits on an open stdin).
+ * @property {'end'|'open'} [stdinMode='end']  'open' (task 027): `stdin` is written but NOT ended; the handle gets write(line) / end(), and
+ *                                          stdin is ended when the process is killed (timeout, idle, abort, interrupt grace) or exits.
  * @property {number}   [timeoutMs]         0/undefined = no timeout. On expiry: kill process GROUP, timedOut=true.
  * @property {number}   [idleTimeoutMs]     0/undefined = off. Kill the group (like timeoutMs) when stdout stays silent this long;
  *                                          every stdout chunk resets it, stderr does not. Sets idleTimedOut and timedOut.
@@ -50,6 +52,9 @@ export const POST_KILL_RESOLVE_MS = 2000;
  *           not exited after interruptGraceMs, escalate to SIGTERM and then SIGKILL on the group, as a timeout does. Returns false
  *           (and signals nothing) when the process has already exited or is being killed; true otherwise (also on a repeat call).
  *           The result then has `interrupted: true`, whatever the exit code.
+ * @property {(line: string) => boolean} [write]  only with stdinMode 'open': write one line (a "\n" is added) to stdin. False (nothing
+ *           written) once stdin was ended, the process is being killed or has exited.
+ * @property {() => void} [end]  only with stdinMode 'open': end stdin (EOF); a repeat does nothing
  */
 
 /**
@@ -105,6 +110,7 @@ export async function runProcess(opts) {
     cwd,
     env = process.env,
     stdin,
+    stdinMode = 'end',
     timeoutMs = 0,
     idleTimeoutMs = 0,
     killGraceMs = DEFAULT_KILL_GRACE_MS,
@@ -170,9 +176,16 @@ export async function runProcess(opts) {
     };
 
     let killing = false;
+    let stdinEnded = false;
+    const endStdin = () => {
+      if (stdinEnded) return;
+      stdinEnded = true;
+      try { child?.stdin?.end(); } catch { /* already closed */ }
+    };
     function startKill(reason) {
       if (killing || settled || !child || child.pid === undefined) return;
       killing = true;
+      endStdin();
       if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
       if (interruptTimer) { clearTimeout(interruptTimer); interruptTimer = null; }
       if (reason === 'timeout') timedOut = true;
@@ -236,6 +249,7 @@ export async function runProcess(opts) {
 
     child.on('exit', () => {
       exited = true;
+      stdinEnded = true;
       // The leader is gone; if we were killing, make sure the rest of the group is gone too.
       if (killing && child?.pid !== undefined) killGroup(child.pid, 'SIGKILL');
     });
@@ -253,12 +267,25 @@ export async function runProcess(opts) {
           return true;
         },
       };
+      if (stdinMode === 'open') {
+        handle.write = (line) => {
+          if (stdinEnded || settled || exited || killing || !child?.stdin || child.stdin.destroyed || !child.stdin.writable) return false;
+          child.stdin.write(line.endsWith('\n') ? line : `${line}\n`);
+          return true;
+        };
+        handle.end = endStdin;
+      }
       try { onSpawn(handle); } catch { /* swallowed by contract */ }
     }
 
     if (child.stdin) {
-      if (stdin !== undefined) child.stdin.end(stdin);
-      else child.stdin.end();
+      if (stdinMode === 'open') {
+        if (stdin !== undefined) child.stdin.write(stdin);
+      } else {
+        stdinEnded = true;
+        if (stdin !== undefined) child.stdin.end(stdin);
+        else child.stdin.end();
+      }
     }
 
     if (timeoutMs && timeoutMs > 0) {

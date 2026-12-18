@@ -811,3 +811,66 @@ test('task 023 AC1: fake-claude usage_limit mode through the real runner and pro
   const none = await createClaudeRunner(baseOpts).run({ prompt: '[[fake:usage_limit]]', cwd: tmpdir() });
   assert.deepEqual(none.meta.usage_limit, { resets_at: null });
 });
+
+// ---- LIVE_INPUT_MODE=stream (interactive-long-running-jobs task 027 AC1) ----
+
+import { userLine } from '../src/claudeRunner.js';
+
+test('task 027 AC1: buildClaudeArgs adds --input-format stream-json only with streamInput (new and resume runs)', () => {
+  const base = { permissionMode: 'bypassPermissions', maxTurns: 50 };
+  assert.deepEqual(buildClaudeArgs({ ...base, sessionId: 's1' }).includes('--input-format'), false);
+  const fresh = buildClaudeArgs({ ...base, sessionId: 's1', streamInput: true });
+  assert.deepEqual(fresh.slice(fresh.indexOf('--input-format'), fresh.indexOf('--input-format') + 2), ['--input-format', 'stream-json']);
+  assert.ok(fresh.includes('--session-id'));
+  const resume = buildClaudeArgs({ ...base, resumeSessionId: 's1', streamInput: true });
+  assert.ok(resume.includes('--input-format') && resume.includes('--resume'));
+});
+
+test('task 027 AC1: userLine is the contract item 11 NDJSON shape', () => {
+  assert.equal(userLine('hi "there"\nx'), '{"type":"user","message":{"role":"user","content":[{"type":"text","text":"hi \\"there\\"\\nx"}]}}\n');
+});
+
+test('task 027 AC1: stream mode sends the prompt as the first user line, closes stdin at the result line, and the run ends by itself', async () => {
+  const rec = path.join(tmpdir(), 'rec.jsonl');
+  const calls = [];
+  const runner = createClaudeRunner({ ...baseOpts, liveInputMode: 'stream', baseEnv: { ...process.env, FAKE_CLAUDE_RECORD: rec } });
+  const out = await runner.run({ prompt: 'hello stream', cwd: tmpdir(), sessionId: 'sess-st', onEvent: (t, d) => calls.push([t, d]) });
+  assert.equal(out.outcome, 'succeeded');
+  assert.equal(out.result, 'echo: hello stream');
+  const entry = JSON.parse(fs.readFileSync(rec, 'utf8').trim().split('\n')[0]);
+  assert.ok(entry.argv.includes('--input-format') && entry.argv.includes('stream-json'));
+  assert.equal(entry.stdin, 'hello stream');
+  assert.ok(calls.some(([t]) => t === 'assistant_text'));
+});
+
+test('task 027 AC1: stream mode: a line written to the handle during the turn is folded into the same run; resume run gets the flag too', async () => {
+  const runner = createClaudeRunner({ ...baseOpts, liveInputMode: 'stream' });
+  let handle;
+  const p = runner.run({ prompt: '[[fake:slow=0.6]] start', cwd: tmpdir(), resumeSessionId: 'sess-r', onHandle: (h) => { handle = h; } });
+  await new Promise((r) => setTimeout(r, 250));
+  assert.equal(handle.write(userLine('second')), true);
+  const out = await p;
+  assert.equal(out.outcome, 'succeeded');
+  assert.match(out.result, /start\nsecond/);
+  assert.equal(handle.write(userLine('after')), false); // closed at the result line
+});
+
+test('task 027 AC1: default mode is unchanged: no --input-format, stdin ended, handle without write()', async () => {
+  const rec = path.join(tmpdir(), 'rec.jsonl');
+  let handle;
+  const runner = createClaudeRunner({ ...baseOpts, baseEnv: { ...process.env, FAKE_CLAUDE_RECORD: rec } });
+  const out = await runner.run({ prompt: 'plain', cwd: tmpdir(), sessionId: 's', onHandle: (h) => { handle = h; } });
+  assert.equal(out.result, 'echo: plain');
+  assert.equal(handle.write, undefined);
+  assert.ok(!JSON.parse(fs.readFileSync(rec, 'utf8').trim().split('\n')[0]).argv.includes('--input-format'));
+});
+
+test('task 027 AC1: stream mode: a timeout kills the run and closes stdin; the API-key env vars stay stripped', async () => {
+  const rec = path.join(tmpdir(), 'rec.jsonl');
+  const runner = createClaudeRunner({ ...baseOpts, liveInputMode: 'stream', timeoutMs: 300, baseEnv: { ...process.env, ANTHROPIC_API_KEY: 'sk-x', FAKE_CLAUDE_RECORD: rec } });
+  let handle;
+  const out = await runner.run({ prompt: '[[fake:slow=30]] x', cwd: tmpdir(), onHandle: (h) => { handle = h; } });
+  assert.equal(out.outcome, 'timeout');
+  assert.equal(handle.write(userLine('x')), false);
+  assert.equal(JSON.parse(fs.readFileSync(rec, 'utf8').trim().split('\n')[0]).env.ANTHROPIC_API_KEY, null);
+});

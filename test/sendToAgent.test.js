@@ -24,6 +24,16 @@ test('AC1: hint only while running and says sending interrupts and stops backgro
   assert.match(S.COMPOSER_HINT, /Background tasks it started .* are stopped and the agent is told to restart them/);
 });
 
+test('task 027: stream mode hint and sent notice say the message goes to the running agent', () => {
+  assert.equal(S.hintFor('interrupt'), S.COMPOSER_HINT);
+  assert.equal(S.hintFor(undefined), S.COMPOSER_HINT);
+  assert.equal(S.hintFor('stream'), S.STREAM_HINT);
+  assert.doesNotMatch(S.STREAM_HINT, /interrupt|stopped/);
+  assert.equal(S.sentNotice('stream', null, null), 'Sent to the running agent');
+  assert.equal(S.sentNotice('interrupt', null, null), S.SENT_PENDING);
+  assert.equal(S.sentNotice('interrupt', 2, 'j2'), 'Sent; the agent continues as run 2');
+});
+
 test('AC1/AC4: byte counter counts UTF-8 bytes against 8 kB and blocks sending over the limit', () => {
   assert.equal(S.byteLength('abc'), 3);
   assert.equal(S.byteLength('é'), 2);

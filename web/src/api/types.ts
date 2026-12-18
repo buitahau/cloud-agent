@@ -49,6 +49,8 @@ export interface Summary {
   existing_source_roots: string[];
   workspace_root: string;
   claude_permission_mode: string | null;
+  /** LIVE_INPUT_MODE: how a message reaches a running job (task 027). */
+  live_input_mode?: 'interrupt' | 'stream';
   /** The global run limits, shown as placeholders of the per-project fields. */
   run_limits: { job_timeout_seconds: number; idle_timeout_seconds: number; max_turns: number } | null;
 }

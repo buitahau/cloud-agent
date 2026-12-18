@@ -276,3 +276,51 @@ test('task 017 AC1: a throwing onSpawn is swallowed; without interrupt() the res
   assert.equal(r.stdout, 'hi\n');
   assert.equal(r.interrupted, false);
 });
+
+// ---- stdinMode 'open' (interactive-long-running-jobs task 027 AC1) ----
+
+test('task 027 AC1: stdinMode open keeps stdin open: write(line) reaches the child, end() ends it, write after end is false', async () => {
+  let handle;
+  const p = runProcess({
+    cmd: 'sh', args: ['-c', 'while read l; do echo "got:$l"; done'], stdin: 'first\n', stdinMode: 'open',
+    onSpawn: (h) => { handle = h; },
+  });
+  assert.equal(typeof handle.write, 'function');
+  assert.equal(handle.write('second'), true); // a newline is added
+  await new Promise((r) => setTimeout(r, 100));
+  handle.end();
+  handle.end(); // a repeat does nothing
+  assert.equal(handle.write('late'), false);
+  const r = await p;
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, 'got:first\ngot:second\n');
+});
+
+test('task 027 AC1: the default (end) mode has no write()/end() on the handle and still ends stdin', async () => {
+  let handle;
+  const r = await runProcess({ cmd: 'cat', stdin: 'x', onSpawn: (h) => { handle = h; } });
+  assert.equal(r.stdout, 'x');
+  assert.equal(handle.write, undefined);
+  assert.equal(handle.end, undefined);
+});
+
+test('task 027 AC1: stdin is closed on idle timeout (write() says false afterwards)', async () => {
+  let h;
+  const r = await runProcess({ cmd: 'cat', stdin: '', stdinMode: 'open', idleTimeoutMs: 150, killGraceMs: 100, onSpawn: (x) => { h = x; } });
+  assert.equal(r.idleTimedOut ?? r.timedOut, true);
+  assert.equal(h.write('x'), false);
+});
+
+test('task 027 AC1: stdin is closed on timeout and on abort (write() says false, the process is gone)', async () => {
+  let h1;
+  const t = await runProcess({ cmd: 'cat', stdin: '', stdinMode: 'open', timeoutMs: 150, killGraceMs: 100, onSpawn: (h) => { h1 = h; } });
+  assert.equal(t.timedOut, true);
+  assert.equal(h1.write('x'), false);
+  let h2;
+  const ac = new AbortController();
+  const p = runProcess({ cmd: 'cat', stdinMode: 'open', killGraceMs: 100, signal: ac.signal, onSpawn: (h) => { h2 = h; } });
+  assert.equal(h2.write('x'), true);
+  ac.abort();
+  assert.equal(h2.write('y'), false);
+  assert.equal((await p).aborted, true);
+});

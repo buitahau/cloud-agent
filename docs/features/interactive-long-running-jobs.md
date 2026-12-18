@@ -56,7 +56,7 @@ Lets an admin or an API client start an agent job that runs for hours (for examp
 - **R15 Reminders:** `REQUEST_REMINDER_HOURS` (default 4; 0 = off): an open request older than that gets a reminder in the global and project chat, then every N hours, at most 3 times (`reminded_at`).
 - **R16 Concurrency lane:** `MAX_CONCURRENT_JOBS` default 3; `LONG_JOB_SLOTS` (default 1) caps how many **long** jobs run at once; a job is long if it or its chain root was submitted with `long: true`, or once its chain's summed run time exceeds `LONG_JOB_AFTER_SECONDS` (default 900); being a chain run alone does not make it long. Short jobs (including quick answer-resumes) can use every free slot. Still one job per project.
 - **R17 Git drift warning:** before a resume run in a clone project, `git fetch origin <branch>` (no reset); if `origin/<branch>` moved since the chain's first run, a warning line and a `warning` event say so. A fetch failure is a warning, not an error.
-- **R18 Stream input (optional):** `LIVE_INPUT_MODE=stream` runs claude with `--input-format stream-json`, keeps stdin open only while a run is active and writes messages as NDJSON user lines; stdin closes on the result line. Default `interrupt` (R11).
+- **R18 Stream input (optional):** `LIVE_INPUT_MODE=stream` runs claude with `--input-format stream-json`, keeps stdin open only while a run is active and writes messages as NDJSON user lines (claude folds a mid-turn line into the running turn, so the UI says "sent to the running agent"); stdin closes (EOF) on the result line and the runner waits for the process to exit. Default `interrupt` (R11).
 - **R19 Auth:** only the subscription login in the service user's `~/.claude` (`claude-home` volume) is used; `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` stay stripped from every run, including resume and stream runs.
 
 ### Non-functional
@@ -170,7 +170,7 @@ E2E setup: browser flows use the headless Chrome pattern of the existing dashboa
 - Q19: The project and job SSE stream cap (`SSE_MAX_STREAMS`) is per client identity, but there is one shared `API_KEY`, so every x-api-key client shares one cap. **Recommended default:** accept a service-wide cap for the public API (20 streams); key by API key plus remote IP later if one tool starves others. Assumption: shared cap (task 014).
 
 ## Completion checklist
-- [ ] [developer] All tasks in [docs/tasks/interactive-long-running-jobs/](../tasks/interactive-long-running-jobs/) are `Done` (027 may be closed as `Done` with "not built: spike says stream input is unsupported" if task 001 shows that)
+- [x] [developer] All tasks in [docs/tasks/interactive-long-running-jobs/](../tasks/interactive-long-running-jobs/) are `Done` (027 may be closed as `Done` with "not built: spike says stream input is unsupported" if task 001 shows that) — 001–027 all `Done`, 027 built · 2026-12-18
 - [ ] [developer] Every acceptance criterion (AC1–AC26) is met and ticked
 - [ ] [tester] All E2E scenarios (E2E-1 to E2E-20, including E2E-2b and E2E-5b) pass: browser flows in headless Chrome, session-continuity flows also against the real CLI (`E2E=1`)
 - [ ] [developer] Open questions Q1–Q20 resolved by the user; adopted defaults recorded as `Assumption:`
