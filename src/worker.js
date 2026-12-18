@@ -582,7 +582,15 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
         log('resume: workspace left as-is');
         commit = null;
         if (inPlace) cwd = gitSync.checkFolder();
-        else if (gitSync.checkWorkspace) await gitSync.checkWorkspace(log, signal);
+        else {
+          if (gitSync.checkWorkspace) await gitSync.checkWorkspace(log, signal);
+          // Task 026: warn when the branch moved since the chain started; never changes the tree and never fails the run.
+          const since = store.chain(id)[0]?.commit ?? null;
+          if (gitSync.checkDrift && since) {
+            const d = await gitSync.checkDrift(job.branch, since, log, signal);
+            if (d?.moved) onEvent('warning', { kind: 'drift', message: `origin/${job.branch} moved from ${d.from} to ${d.to} (${d.commits} commits) since this task started; continuing on the session's tree`, from: d.from, to: d.to, commits: d.commits });
+          }
+        }
       } else {
         if (wipEnabled) await saveWorkBeforeSync(deps, job, log, signal);
         ({ commit, cwd = workspaceDir, dirty: dirtyBefore = null } = await gitSync.sync(job.branch, log, signal));

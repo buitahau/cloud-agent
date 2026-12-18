@@ -221,6 +221,52 @@ export function createGitSync(opts) {
     }
   };
 
+  /**
+   * Task 026: before a resume run, fetch origin/<branch> (refs only: no reset, merge, checkout or clean) and compare it with
+   * the commit the chain started from. Never throws: a failure is logged as a warning and reported as `error`.
+   * @param {string} branch
+   * @param {string|null} sinceCommit  the chain root's commit (short or full); null = unknown, nothing is done
+   * @param {(line: string) => void} [log]
+   * @param {AbortSignal} [signal]
+   * @returns {Promise<{ moved: boolean, from?: string, to?: string, commits?: number, error?: string }>}
+   */
+  const checkDrift = async (branch, sinceCommit, log = () => {}, signal) => {
+    const safeLog = (line) => { try { log(line); } catch { /* ignore */ } };
+    if (!sinceCommit || !isValidBranchName(branch)) return { moved: false };
+    const ref = `origin/${branch}`;
+    try {
+      guard?.();
+      let token = null;
+      if (repoUrl.startsWith('https://')) token = getToken() ?? null;
+      const env = buildGitEnv({ baseEnv, repoUrl, sshKeyPath, token, secretEnvNames });
+      const git = async (args) => {
+        if (signal?.aborted) throw new Error('aborted');
+        safeLog(`[git] $ ${gitBin} ${args.join(' ')}`);
+        const r = await run({ cmd: gitBin, args, cwd: workspaceDir, env, timeoutMs, signal, onLine: () => {} });
+        if (r.aborted) throw new Error('aborted');
+        if (r.timedOut) throw new Error(`timed out after ${Math.round(timeoutMs / 1000)}s`);
+        if (r.spawnError) throw new Error(r.spawnError.message);
+        if (r.code !== 0) {
+          const lines = (r.stderr ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+          throw new Error(lines.at(-1) ?? `exit code ${r.code}`);
+        }
+        return r.stdout.trim();
+      };
+      await git(['fetch', '--upload-pack=git-upload-pack', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+      const from = await git(['rev-parse', '--verify', '-q', `${sinceCommit}^{commit}`]);
+      const to = await git(['rev-parse', '--verify', '-q', `refs/remotes/${ref}^{commit}`]);
+      if (from === to) return { moved: false };
+      const commits = Number(await git(['rev-list', '--count', `${from}..${to}`])) || 0;
+      const shortOf = (s) => s.slice(0, 7);
+      safeLog(`[git] warning: ${ref} moved from ${shortOf(from)} to ${shortOf(to)} (${commits} commits) since this task started; continuing on the session's tree`);
+      return { moved: true, from: shortOf(from), to: shortOf(to), commits };
+    } catch (err) {
+      const reason = String(err?.message ?? err).replace(/\s+/g, ' ').slice(0, 300);
+      safeLog(`[git] warning: could not check ${ref}: ${reason}`);
+      return { moved: false, error: reason };
+    }
+  };
+
   /** Short HEAD and porcelain line count of the clone, or null when unreadable. Read-only. */
   const headInfo = async (signal) => {
     const info = await readGitInfo(workspaceDir, { run, baseEnv, secretEnvNames, gitBin, timeoutMs, signal });
@@ -230,6 +276,7 @@ export function createGitSync(opts) {
   return {
     snapshotWip,
     headInfo,
+    checkDrift,
     ...(guard ? { checkWorkspace } : {}),
     async sync(branch, log = () => {}, signal) {
       const safeLog = (line) => { try { log(line); } catch { /* ignore */ } };

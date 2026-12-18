@@ -263,7 +263,7 @@ export interface EventDataMap {
   tool_result: { tool_use_id: string; is_error: boolean; text: string; truncated?: boolean };
   gap: { dropped: number };
   user_message: { actor: string; text: string; truncated?: boolean };
-  warning: { message: string };
+  warning: { message: string; kind?: string; from?: string; to?: string; commits?: number };
   progress: Progress;
   compact: { trigger?: string; pre_tokens?: number; post_tokens?: number };
 }

@@ -3187,3 +3187,46 @@ test('task 025 AC4: an auto-continue handoff keeps its slot and is not refused b
   assert.equal(a1.status, 'failed');
   assert.deepEqual([a2.status, a2.continue_reason, a2.long], ['succeeded', 'auto_continue', true]);
 });
+
+// ---- task 026: drift warning before a resume run ----
+async function driftSetup({ inPlace = false, resume = true, drift }, fn) {
+  const store = createJobStore();
+  const calls = [];
+  const gitSync = {
+    ...(inPlace ? { inPlace: true, checkFolder: () => '/ws', dirtyCount: async () => 0 } : { checkWorkspace: async () => {} }),
+    sync: async () => ({ commit: 'abc1234' }),
+    checkDrift: async (...a) => { calls.push(a.slice(0, 2)); return drift; },
+  };
+  const worker = createWorker({ store, repos: new Map([['p', { gitSync, workspaceDir: '/ws' }]]), logger: silent, claudeRunner: { run: async () => okOutcome() } });
+  const root = store.create({ prompt: 'task', branch: 'dev', repoId: 'p' });
+  store.update(root.id, { commit: 'abc1234' });
+  const job = resume ? store.create({ prompt: 'go on', branch: 'dev', repoId: 'p', sessionId: root.session_id, resumeOf: root.id, chainOf: root, continueReason: 'answer' }) : root;
+  if (resume) { worker.enqueue(root.id); await worker.onIdle(); }
+  const first = calls.length;
+  if (resume) worker.enqueue(job.id); else worker.enqueue(job.id);
+  await worker.onIdle();
+  await fn({ store, job, calls: calls.slice(resume ? first : 0), all: calls });
+}
+
+test('task 026 AC1/AC3: a clone resume run checks drift against the chain root commit and emits a drift warning event', async () => {
+  await driftSetup({ drift: { moved: true, from: 'abc1234', to: 'def5678', commits: 3 } }, ({ store, job, calls }) => {
+    assert.deepEqual(calls, [['dev', 'abc1234']]);
+    const [w] = store.readEvents(job.id).events.filter((e) => e.type === 'warning');
+    assert.deepEqual([w.data.kind, w.data.from, w.data.to, w.data.commits], ['drift', 'abc1234', 'def5678', 3]);
+    assert.equal(job.status, 'succeeded');
+  });
+});
+
+test('task 026 AC3: no warning event when the branch did not move or the check failed; the resume still runs', async () => {
+  for (const drift of [{ moved: false }, { moved: false, error: 'boom' }]) {
+    await driftSetup({ drift }, ({ store, job }) => {
+      assert.equal(store.readEvents(job.id).events.filter((e) => e.type === 'warning').length, 0);
+      assert.equal(job.status, 'succeeded');
+    });
+  }
+});
+
+test('task 026 AC3: in-place resume runs and new (non-resume) runs do no drift check', async () => {
+  await driftSetup({ inPlace: true, drift: { moved: true } }, ({ job, all }) => { assert.equal(job.status, 'succeeded'); assert.deepEqual(all, []); });
+  await driftSetup({ resume: false, drift: { moved: true } }, ({ job, all }) => { assert.equal(job.status, 'succeeded'); assert.deepEqual(all, []); });
+});
