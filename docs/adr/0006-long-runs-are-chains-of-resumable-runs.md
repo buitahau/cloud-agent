@@ -1,6 +1,6 @@
 # 0006. Long runs are chains of resumable runs
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-16
 - **Deciders:** repo owner (to accept)
 - **Related:** [interactive-long-running-jobs](../features/interactive-long-running-jobs.md) (Q1, decisions 1, 2 and 8), [claude-cli-contract](../architecture/claude-cli-contract.md) items 11-15, [ADR-0002](0002-resume-jobs-skip-git-sync.md), [task 001](../tasks/interactive-long-running-jobs/001-long-run-cli-spike.md)

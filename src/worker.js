@@ -81,7 +81,7 @@ export const INTERRUPT_MESSAGE_ERROR = 'Interrupted to deliver a message';
  * @property {string} [workspaceDir]
  * @property {number} [maxConcurrent=1]
  * @property {number} [longJobSlots=maxConcurrent]   LONG_JOB_SLOTS (task 025): a queued long job waits while this many long jobs run
- * @property {number} [longJobAfterSeconds=900]   LONG_JOB_AFTER_SECONDS (task 025): a chain whose summed run time passes this is long
+ * @property {number} [longJobAfterSeconds=21600]   LONG_JOB_AFTER_SECONDS (task 025): a chain whose summed run time passes this is long
  * @property {number} [killGraceMs]   SIGTERM to SIGKILL delay of the orphan sweep (tests use small values)
  * @property {import('./requestStore.js').RequestStore} [requests]   records a job that needs attention as an input request,
  *           and guards the workspace while a request waits (see pump())
@@ -110,7 +110,7 @@ export function createWorker(deps) {
   const { store } = deps;
   const maxConcurrent = Math.max(1, deps.maxConcurrent ?? 1);
   const longSlots = Math.max(1, deps.longJobSlots ?? maxConcurrent);
-  const longAfterMs = (deps.longJobAfterSeconds ?? 900) * 1000;
+  const longAfterMs = (deps.longJobAfterSeconds ?? 21600) * 1000;
   const clock = () => deps.now?.() ?? Date.now();
   const liveInput = deps.liveInput ?? createLiveInput();
   /** @type {Map<string, { pending: import('./liveInput.js').PendingMessage, background: string[] }>} message resume run id -> what its prompt is made of (until it starts claude) */

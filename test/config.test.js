@@ -438,7 +438,7 @@ test('REQUEST_REMINDER_HOURS defaults to 4 (0-168, 0 = off) and REQUEST_REMINDER
 
 test('task 025 AC1: lane defaults and LONG_JOB_SLOTS validation', () => {
   const c = loadConfig({ ...BASE }, { cwd });
-  assert.deepEqual([c.maxConcurrentJobs, c.longJobSlots, c.longJobAfterSeconds], [3, 1, 900]);
+  assert.deepEqual([c.maxConcurrentJobs, c.longJobSlots, c.longJobAfterSeconds], [3, 1, 21600]);
   const d = loadConfig({ ...BASE, MAX_CONCURRENT_JOBS: '4', LONG_JOB_SLOTS: '4', LONG_JOB_AFTER_SECONDS: '60' }, { cwd });
   assert.deepEqual([d.longJobSlots, d.longJobAfterSeconds], [4, 60]);
   assert.match(problemsOf({ ...BASE, LONG_JOB_SLOTS: '0' })[0], /LONG_JOB_SLOTS/);

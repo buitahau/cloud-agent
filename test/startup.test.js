@@ -239,7 +239,7 @@ test('old REPO_URL setup -> exits 1 pointing at the database', async () => {
 test('logs the configured repos and admin state; /admin is off without ADMIN_PASSWORD', async () => {
   const s = startService({ MAX_CONCURRENT_JOBS: '2' });
   try {
-    await s.waitFor(/Repos: one, two \(max 2 concurrent jobs; long-job lane: 1 slot, a chain is long after 900s\)/);
+    await s.waitFor(/Repos: one, two \(max 2 concurrent jobs; long-job lane: 1 slot, a chain is long after 21600s\)/);
     await s.waitFor(/Admin dashboard: disabled/);
     const port = Number((await s.waitFor(/Listening on :(\d+)/))[1]);
     assert.equal((await fetch(`http://127.0.0.1:${port}/admin/`)).status, 404);

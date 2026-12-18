@@ -393,7 +393,7 @@ curl -N -H "x-api-key: $API_KEY" localhost:8080/$REPO/events
 - Long-job lane: at most `LONG_JOB_SLOTS` (default `1`, between 1 and `MAX_CONCURRENT_JOBS`) long jobs run at once, so one
   5-hour job cannot block every project. A job is long when it or its chain root was submitted with `"long": true`
   (`POST /<repo>/run-agent`, the "Long job" box of the dashboard's Run modal; chat `/run` has no flag), or once its
-  chain's summed run time (finished runs plus the current run) passes `LONG_JOB_AFTER_SECONDS` (default `900`). Being a
+  chain's summed run time (finished runs plus the current run) passes `LONG_JOB_AFTER_SECONDS` (default `21600`, 6 h). Being a
   later run of a chain alone does not make a job long, so a quick answer-resume never waits behind a long job. A queued long
   job waits (keeping its place) while the lane is full; later short jobs start in free slots. Running jobs are never
   stopped by the lane, and interrupt/auto-continue handoffs keep their slot. `GET /admin/api/summary` shows
