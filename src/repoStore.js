@@ -25,6 +25,9 @@ export const TOKEN = 'token';
  * @property {'dev'|'deploy'} projectType
  * @property {string|null} description
  * @property {string|null} statusFile  path relative to the project workspace
+ * @property {number|null} jobTimeoutSeconds  per-project hard cap; null = global
+ * @property {number|null} idleTimeoutSeconds  per-project idle timeout (0 = off); null = global
+ * @property {number|null} maxTurns  per-project max turns (0 = no limit); null = global
  * @property {boolean} enabled
  * @property {string} createdAt  ISO timestamp
  * @property {string} updatedAt  ISO timestamp
@@ -56,6 +59,9 @@ function toRecord(row) {
     projectType: row.project_type,
     description: row.description ?? null,
     statusFile: row.status_file ?? null,
+    jobTimeoutSeconds: row.job_timeout_seconds ?? null,
+    idleTimeoutSeconds: row.idle_timeout_seconds ?? null,
+    maxTurns: row.max_turns ?? null,
     enabled: row.enabled === 1,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -72,8 +78,8 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     list: db.prepare('SELECT * FROM repos ORDER BY rowid'),
     get: db.prepare('SELECT * FROM repos WHERE id = ?'),
     insertRepo: db.prepare(
-      `INSERT INTO repos (id,url,kind,default_branch,ssh_key_path,source_path,workspace_path,project_type,description,status_file,enabled,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)`,
+      `INSERT INTO repos (id,url,kind,default_branch,ssh_key_path,source_path,workspace_path,project_type,description,status_file,job_timeout_seconds,idle_timeout_seconds,max_turns,enabled,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)`,
     ),
     secret: db.prepare('SELECT s.*, r.url FROM repo_secrets s JOIN repos r ON r.id = s.repo_id WHERE s.repo_id = ? AND s.name = ?'),
     upsertSecret: db.prepare(
@@ -86,7 +92,7 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     getMeta: db.prepare('SELECT value FROM meta WHERE key = ?'),
     setMeta: db.prepare('INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value'),
     insertAudit: db.prepare('INSERT INTO audit_log (at,actor,ip,action,repo_id,details) VALUES (?,?,?,?,?,?)'),
-    updateRepo: db.prepare('UPDATE repos SET url=?, kind=?, default_branch=?, ssh_key_path=?, source_path=?, workspace_path=?, project_type=?, description=?, status_file=?, updated_at=? WHERE id=?'),
+    updateRepo: db.prepare('UPDATE repos SET url=?, kind=?, default_branch=?, ssh_key_path=?, source_path=?, workspace_path=?, project_type=?, description=?, status_file=?, job_timeout_seconds=?, idle_timeout_seconds=?, max_turns=?, updated_at=? WHERE id=?'),
     setEnabled: db.prepare('UPDATE repos SET enabled=?, updated_at=? WHERE id=?'),
     deleteRepo: db.prepare('DELETE FROM repos WHERE id=?'),
     deleteSecret: db.prepare('DELETE FROM repo_secrets WHERE repo_id=? AND name=?'),
@@ -134,7 +140,8 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
     insertRepo(repo) {
       const t = now();
       q.insertRepo.run(repo.id, repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, repo.sourcePath ?? null,
-        repo.workspacePath ?? null, repo.projectType ?? 'dev', repo.description ?? null, repo.statusFile ?? null, t, t);
+        repo.workspacePath ?? null, repo.projectType ?? 'dev', repo.description ?? null, repo.statusFile ?? null,
+        repo.jobTimeoutSeconds ?? null, repo.idleTimeoutSeconds ?? null, repo.maxTurns ?? null, t, t);
     },
     /**
      * Encrypt and store (or replace) the https token of a repo. No transaction opened.
@@ -161,7 +168,8 @@ export function createRepoStore({ db, keyRing, now = () => new Date().toISOStrin
       const row = q.get.get(id);
       const keep = (key, column) => (key in repo ? (repo[key] ?? null) : (row?.[column] ?? null));
       q.updateRepo.run(repo.url, repo.kind, repo.defaultBranch, repo.sshKeyPath ?? null, keep('sourcePath', 'source_path'),
-        keep('workspacePath', 'workspace_path'), keep('projectType', 'project_type'), keep('description', 'description'), keep('statusFile', 'status_file'), now(), id);
+        keep('workspacePath', 'workspace_path'), keep('projectType', 'project_type'), keep('description', 'description'), keep('statusFile', 'status_file'),
+        keep('jobTimeoutSeconds', 'job_timeout_seconds'), keep('idleTimeoutSeconds', 'idle_timeout_seconds'), keep('maxTurns', 'max_turns'), now(), id);
     },
     /** @param {string} id @param {boolean} enabled */
     setEnabled(id, enabled) {

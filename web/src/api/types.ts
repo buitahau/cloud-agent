@@ -11,7 +11,11 @@ export type RepoHealth = 'ok' | 'syncing' | 'sync_error' | 'never_synced';
 export type RepoKind = 'https' | 'ssh' | 'local';
 export type ProjectType = 'dev' | 'deploy';
 /** Editable project metadata; an empty description / statusFile clears it. */
-export interface ProjectMeta { projectType?: ProjectType; description?: string; statusFile?: string }
+export interface ProjectMeta {
+  projectType?: ProjectType; description?: string; statusFile?: string;
+  /** Per-project run limits; null = use the global value. */
+  jobTimeoutSeconds?: number | null; idleTimeoutSeconds?: number | null; maxTurns?: number | null;
+}
 export interface TokenInfo { set: true; hint: string; updated_at: string }
 export interface RepoAuth { kind: RepoKind; token: TokenInfo | null; ssh_key_path: string | null }
 
@@ -44,6 +48,8 @@ export interface Summary {
   existing_source_roots: string[];
   workspace_root: string;
   claude_permission_mode: string | null;
+  /** The global run limits, shown as placeholders of the per-project fields. */
+  run_limits: { job_timeout_seconds: number; idle_timeout_seconds: number; max_turns: number } | null;
 }
 
 export interface LastSync {
@@ -66,6 +72,9 @@ export interface RepoStatus {
   project_type: ProjectType;
   description: string | null;
   status_file: string | null;
+  job_timeout_seconds: number | null;
+  idle_timeout_seconds: number | null;
+  max_turns: number | null;
   source_path: string | null;
   /** Custom clone folder of a clone project; null = default workspace or in-place. */
   workspace_path: string | null;

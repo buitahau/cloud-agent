@@ -232,7 +232,7 @@ export function createWorker(deps) {
     running.set(id, entry);
     busyRepos.add(repoId);
     const jobDeps = {
-      store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir,
+      store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir, repoConfig: repo.config,
       liveInput, resumeParts, interruptRun, killGraceMs: deps.killGraceMs, autoContinueOnMaxTurns: deps.autoContinueOnMaxTurns ?? 0, autoCommitWip: deps.autoCommitWip !== false,
       // A disabled or unknown repo does not auto-continue: it opens the normal max_turns request instead.
       canAutoContinue: () => { const r = repos.get(repoId); return !!r && r.config?.enabled !== false; },
@@ -408,6 +408,16 @@ export function createWorker(deps) {
  * @property {Array<(nextId: string|null) => void>} messageWaiters   interject() calls waiting for that handoff
  */
 
+/** Per-project run limits of a repo config as run() arguments; a missing (null) value is left out so the runner's global one applies.
+ * @param {any} config @returns {{timeoutMs?: number, idleTimeoutMs?: number, maxTurns?: number}} */
+function runLimitsOf(config) {
+  const out = {};
+  if (config?.jobTimeoutSeconds != null) out.timeoutMs = config.jobTimeoutSeconds * 1000;
+  if (config?.idleTimeoutSeconds != null) out.idleTimeoutMs = config.idleTimeoutSeconds * 1000;
+  if (config?.maxTurns != null) out.maxTurns = config.maxTurns;
+  return out;
+}
+
 /** @returns {RunControl} */
 function newRunControl() {
   return { handle: null, started: false, interruptOnStart: false, interruptFor: null, interrupted: false, waiter: null, messageHandoff: false, messageWaiters: [] };
@@ -574,7 +584,7 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
     let out;
     try {
       const session = resume ? { resumeSessionId: job.session_id } : { sessionId: job.session_id };
-      out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent: onRunEvent, signal, runId: id, onHandle: (h) => { ctl.handle = h; }, ...session });
+      out = await claudeRunner.run({ prompt: job.prompt, cwd, log, onEvent: onRunEvent, signal, runId: id, onHandle: (h) => { ctl.handle = h; }, ...session, ...runLimitsOf(deps.repoConfig) });
     } finally {
       // Every end path: nothing the agent started outlives its run, before the job leaves running and the lock is freed.
       await sweepRunProcesses(job, { log, killGraceMs: deps.killGraceMs });

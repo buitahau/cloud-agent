@@ -13,16 +13,18 @@ export const PROJECT_TYPES = Object.freeze(['dev', 'deploy']);
 export const MAX_DESCRIPTION_LENGTH = 500;
 export const MAX_STATUS_FILE_LENGTH = 200;
 export const MAX_WORKSPACE_PATH_LENGTH = 1024;
+/** Per-project run limits: [field, min, max]. null clears (= use the global value). */
+export const RUN_LIMITS = Object.freeze([['jobTimeoutSeconds', 1, 86400], ['idleTimeoutSeconds', 0, 86400], ['maxTurns', 0, 10000]]);
 
 /**
  * Project metadata. Only keys present in the input appear in the result (absent = keep the stored / default value);
  * a null or blank description / statusFile means "none".
  * @param {Record<string, unknown>} r
  * @param {string[]} problems  appended to
- * @returns {Pick<ValidRepo, 'projectType'|'description'|'statusFile'>}
+ * @returns {Pick<ValidRepo, 'projectType'|'description'|'statusFile'|'jobTimeoutSeconds'|'idleTimeoutSeconds'|'maxTurns'>}
  */
 function validateMeta(r, problems) {
-  /** @type {Pick<ValidRepo, 'projectType'|'description'|'statusFile'>} */
+  /** @type {Pick<ValidRepo, 'projectType'|'description'|'statusFile'|'jobTimeoutSeconds'|'idleTimeoutSeconds'|'maxTurns'>} */
   const meta = {};
   if (r.projectType !== undefined) {
     if (PROJECT_TYPES.includes(/** @type {string} */ (r.projectType))) meta.projectType = /** @type {'dev'|'deploy'} */ (r.projectType);
@@ -46,6 +48,16 @@ function validateMeta(r, problems) {
     else if (f.length > MAX_STATUS_FILE_LENGTH) problems.push(`statusFile must be at most ${MAX_STATUS_FILE_LENGTH} characters`);
     else if (path.isAbsolute(f) || f.split(/[\\/]/).includes('..')) problems.push('statusFile must be a relative path inside the project');
     else meta.statusFile = f || null;
+  }
+  for (const [key, min, max] of RUN_LIMITS) {
+    const v = r[key];
+    if (v === undefined) continue;
+    if (v === null) meta[key] = null;
+    else if (!Number.isInteger(v) || /** @type {number} */ (v) < min || /** @type {number} */ (v) > max) problems.push(`${key} must be an integer from ${min} to ${max}, or null`);
+    else meta[key] = /** @type {number} */ (v);
+  }
+  if (meta.jobTimeoutSeconds != null && meta.idleTimeoutSeconds != null && meta.idleTimeoutSeconds > meta.jobTimeoutSeconds) {
+    problems.push('idleTimeoutSeconds must not exceed jobTimeoutSeconds');
   }
   return meta;
 }
@@ -186,6 +198,9 @@ export function validateWorkspacePath(raw, rules, { checkFs = true } = {}) {
  * @property {'dev'|'deploy'} [projectType]  only when given
  * @property {string|null} [description]  only when given
  * @property {string|null} [statusFile]  only when given
+ * @property {number|null} [jobTimeoutSeconds]  only when given; null = global
+ * @property {number|null} [idleTimeoutSeconds]  only when given; null = global
+ * @property {number|null} [maxTurns]  only when given; null = global
  */
 
 /**

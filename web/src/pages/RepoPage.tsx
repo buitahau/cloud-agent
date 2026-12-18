@@ -20,7 +20,7 @@ import { RunModal } from '../components/RunModal';
 import { TokenModal } from '../components/TokenModal';
 import { CopyButton, PageHeader, Panel, StatTile, StatusDistribution, TimeAgo } from '../components/ui';
 import { dur, shortId } from '../lib/format';
-import { workspaceLabel } from '../lib/repoRules';
+import { runLimitsText, workspaceLabel } from '../lib/repoRules';
 
 export function RepoPage() {
   const { id = '' } = useParams();
@@ -43,6 +43,7 @@ export function RepoPage() {
   const rate = finished ? Math.round((c.succeeded / finished) * 100) : null;
   const ls = r.last_sync;
   const folder = workspaceLabel(r);
+  const limits = runLimitsText(r);
 
   return (
     <>
@@ -79,6 +80,7 @@ export function RepoPage() {
       />
 
       {r.description && <p className="muted" style={{ margin: '0 0 16px', whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>{r.description}</p>}
+      {limits && <p className="muted" style={{ margin: '0 0 16px' }} data-testid="run-limits">Run limits: {limits}</p>}
 
       {!r.enabled && (
         <Alert

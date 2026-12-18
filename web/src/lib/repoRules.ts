@@ -93,10 +93,36 @@ export function statusFileProblem(raw: string): string | null {
   return f.startsWith('/') || f.split(/[\\/]/).includes('..') ? 'The status file must be a relative path inside the project' : null;
 }
 
-export interface MetaValues { projectType?: ProjectType; description?: string; statusFile?: string }
+/** [form/API key, RepoStatus key, label, min, max] of the per-project run limits (kept in step with RUN_LIMITS in src/lib/repoValidate.js). */
+export const RUN_LIMITS = [
+  ['jobTimeoutSeconds', 'job_timeout_seconds', 'Hard cap (seconds)', 1, 86400],
+  ['idleTimeoutSeconds', 'idle_timeout_seconds', 'Idle timeout (seconds)', 0, 86400],
+  ['maxTurns', 'max_turns', 'Max turns', 0, 10000],
+] as const;
+
+/** Why the server would reject this run limit (an empty field is null = global), or null. */
+export function runLimitProblem(v: number | null | undefined, min: number, max: number): string | null {
+  if (v === null || v === undefined) return null;
+  return Number.isInteger(v) && v >= min && v <= max ? null : `Whole number from ${min} to ${max}, or empty for the global value`;
+}
+
+type RunLimitCols = Pick<RepoStatus, 'job_timeout_seconds' | 'idle_timeout_seconds' | 'max_turns'>;
+
+export type RunLimitValues = { [K in typeof RUN_LIMITS[number][0]]?: number | null };
+
+/** "Hard cap 7200 s · idle timeout off · no turn limit" of the non-default limits, or null when all use the global value. */
+export function runLimitsText(r: Pick<RepoStatus, 'job_timeout_seconds' | 'idle_timeout_seconds' | 'max_turns'>): string | null {
+  const parts: string[] = [];
+  if (r.job_timeout_seconds !== null && r.job_timeout_seconds !== undefined) parts.push(`hard cap ${r.job_timeout_seconds} s`);
+  if (r.idle_timeout_seconds !== null && r.idle_timeout_seconds !== undefined) parts.push(r.idle_timeout_seconds === 0 ? 'idle timeout off' : `idle timeout ${r.idle_timeout_seconds} s`);
+  if (r.max_turns !== null && r.max_turns !== undefined) parts.push(r.max_turns === 0 ? 'no turn limit' : `max ${r.max_turns} turns`);
+  return parts.length ? parts.join(' · ') : null;
+}
+
+export interface MetaValues extends RunLimitValues { projectType?: ProjectType; description?: string; statusFile?: string }
 
 /** The metadata fields that differ from `cur` (omit `cur` for a new project). */
-export function metaChanges(v: MetaValues, cur?: Pick<RepoStatus, 'project_type' | 'description' | 'status_file'>): ProjectMeta {
+export function metaChanges(v: MetaValues, cur?: Partial<Pick<RepoStatus, 'project_type' | 'description' | 'status_file' | 'job_timeout_seconds' | 'idle_timeout_seconds' | 'max_turns'>>): ProjectMeta {
   const out: ProjectMeta = {};
   const type = v.projectType ?? 'dev';
   const description = (v.description ?? '').replace(/\r\n/g, '\n').trim();
@@ -104,12 +130,16 @@ export function metaChanges(v: MetaValues, cur?: Pick<RepoStatus, 'project_type'
   if (type !== (cur?.project_type ?? 'dev')) out.projectType = type;
   if (description !== (cur?.description ?? '')) out.description = description;
   if (statusFile !== (cur?.status_file ?? '')) out.statusFile = statusFile;
+  for (const [key, col] of RUN_LIMITS) {
+    const next = v[key] ?? null; // an emptied field is null = use the global value
+    if (next !== (cur?.[col] ?? null)) out[key] = next;
+  }
   return out;
 }
 
 /** The PATCH body of the in-place edit form: changed metadata, plus `sourcePath` only when the trimmed path differs. */
 export function inPlacePatch(
-  repo: Pick<RepoStatus, 'source_path' | 'project_type' | 'description' | 'status_file'>,
+  repo: Pick<RepoStatus, 'source_path' | 'project_type' | 'description' | 'status_file'> & Partial<RunLimitCols>,
   values: MetaValues & { sourcePath?: string },
 ): RepoPatch {
   const patch: RepoPatch = metaChanges(values, repo);
@@ -140,7 +170,7 @@ export interface CloneValues extends MetaValues {
 
 /** The PATCH body of the clone fields and metadata, shared by the default-workspace and custom-path edit forms. */
 export function clonePatch(
-  repo: Pick<RepoStatus, 'url_display' | 'default_branch' | 'auth' | 'project_type' | 'description' | 'status_file'>,
+  repo: Pick<RepoStatus, 'url_display' | 'default_branch' | 'auth' | 'project_type' | 'description' | 'status_file'> & Partial<RunLimitCols>,
   values: CloneValues,
 ): RepoPatch {
   const patch: RepoPatch = {};

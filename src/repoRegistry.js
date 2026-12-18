@@ -49,6 +49,9 @@ export class RepoMutationError extends Error {
  * @property {'dev'|'deploy'} projectType
  * @property {string|null} description
  * @property {string|null} statusFile
+ * @property {number|null} jobTimeoutSeconds  per-project hard cap in seconds; null = global
+ * @property {number|null} idleTimeoutSeconds  per-project idle timeout in seconds (0 = off); null = global
+ * @property {number|null} maxTurns  per-project max turns (0 = no limit); null = global
  * @property {string|null} workspacePath  custom clone folder of a clone project; null = <workspaceRoot>/<id>
  * @property {boolean}     enabled
  * @property {string}      workspaceDir   ABSOLUTE: workspacePath, else <workspaceRoot>/<id>; the folder's realpath for in-place projects
@@ -73,6 +76,9 @@ export class RepoMutationError extends Error {
  * @property {'dev'|'deploy'} project_type
  * @property {string|null} description
  * @property {string|null} status_file
+ * @property {number|null} job_timeout_seconds
+ * @property {number|null} idle_timeout_seconds
+ * @property {number|null} max_turns
  * @property {string|null} source_path
  * @property {string|null} workspace_path  custom clone folder; null = default workspace or in-place
  * @property {boolean} in_place
@@ -201,6 +207,9 @@ export function createRepoRegistry(opts) {
       projectType: rec.projectType ?? 'dev',
       description: rec.description ?? null,
       statusFile: rec.statusFile ?? null,
+      jobTimeoutSeconds: rec.jobTimeoutSeconds ?? null,
+      idleTimeoutSeconds: rec.idleTimeoutSeconds ?? null,
+      maxTurns: rec.maxTurns ?? null,
       enabled: rec.enabled !== false,
       workspaceDir,
     });
@@ -229,7 +238,7 @@ export function createRepoRegistry(opts) {
   const entries = new Map();
   for (const rec of repoStore.list()) entries.set(rec.id, buildEntry(rec));
 
-  const META_FIELDS = /** @type {const} */ (['projectType', 'description', 'statusFile']);
+  const META_FIELDS = /** @type {const} */ (['projectType', 'description', 'statusFile', 'jobTimeoutSeconds', 'idleTimeoutSeconds', 'maxTurns']);
   const CREATE_FIELDS = new Set(['id', 'url', 'sourcePath', 'workspacePath', 'defaultBranch', 'sshKeyPath', 'token', ...META_FIELDS]);
   const UPDATE_FIELDS = new Set(['url', 'sourcePath', 'workspacePath', 'defaultBranch', 'sshKeyPath', 'enabled', 'token', ...META_FIELDS]);
   /** Metadata of a patched repo: the patch value where given, else the current one. @param {Record<string, any>} p @param {RepoConfig} cur */
@@ -560,7 +569,7 @@ export function createRepoRegistry(opts) {
     /**
      * Add a repo (https needs a token). Does not wipe a leftover <workspaceRoot>/<id> dir: gitSync refuses a
      * clone of another remote with an actionable message.
-     * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, token?, sourcePath?, workspacePath?, projectType?, description?, statusFile? }
+     * @param {unknown} input  { id, url, defaultBranch?, sshKeyPath?, token?, sourcePath?, workspacePath?, projectType?, description?, statusFile?, jobTimeoutSeconds?, idleTimeoutSeconds?, maxTurns? }
      * @param {MutationContext} ctx
      * @returns {RepoConfig}
      * @throws {RepoMutationError}
@@ -593,7 +602,7 @@ export function createRepoRegistry(opts) {
      * while a job is queued or running or a request is open). Moving to another https origin (or to https from ssh/local) needs
      * `token` in the same patch because the stored token is bound to the old origin; leaving https drops it.
      * @param {string} id
-     * @param {unknown} patch  { url?, defaultBranch?, sshKeyPath?, enabled?, token?, sourcePath?, workspacePath?, projectType?, description?, statusFile? }
+     * @param {unknown} patch  { url?, defaultBranch?, sshKeyPath?, enabled?, token?, sourcePath?, workspacePath?, projectType?, description?, statusFile?, jobTimeoutSeconds?, idleTimeoutSeconds?, maxTurns? }
      *   (sourcePath only for in-place projects, workspacePath only for custom-path projects; url/sshKeyPath/token/workspacePath
      *   on an in-place project, sourcePath on a clone project, workspacePath on a default-workspace project or
      *   `workspacePath: null` is a 400: mode cannot be changed)
@@ -775,6 +784,9 @@ export function createRepoRegistry(opts) {
         project_type: e.config.projectType,
         description: e.config.description,
         status_file: e.config.statusFile,
+        job_timeout_seconds: e.config.jobTimeoutSeconds,
+        idle_timeout_seconds: e.config.idleTimeoutSeconds,
+        max_turns: e.config.maxTurns,
         source_path: e.config.sourcePath,
         workspace_path: e.config.workspacePath,
         in_place: e.config.sourcePath != null,

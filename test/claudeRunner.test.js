@@ -629,3 +629,34 @@ test('task 017 AC5: fake claude exits 130 with no result line on SIGINT and reco
   assert.deepEqual(result.fake_session, { runs: 2, resumed: true, previous_interrupted: true });
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// ---- per-call limits (interactive-long-running-jobs 004 AC3) ----------------------------------------------------
+
+function recordingRun() {
+  const calls = [];
+  const run = async (o) => { calls.push(o); return { code: 0, signal: null, stdout: '', stderr: '', timedOut: false, durationMs: 1 }; };
+  return { calls, run };
+}
+
+test('per-call timeoutMs / idleTimeoutMs / maxTurns override the factory values; null and absent fall back (004 AC3)', async () => {
+  const { calls, run } = recordingRun();
+  const runner = createClaudeRunner({ claudeBin: 'claude', permissionMode: 'dontAsk', maxTurns: 50, timeoutMs: 10_000, idleTimeoutMs: 5_000, run });
+  await runner.run({ prompt: 'a', cwd: '/w', timeoutMs: 2_000, idleTimeoutMs: 1_000, maxTurns: 0 });
+  await runner.run({ prompt: 'b', cwd: '/w', timeoutMs: null, idleTimeoutMs: null, maxTurns: null });
+  await runner.run({ prompt: 'c', cwd: '/w' });
+  assert.deepEqual([calls[0].timeoutMs, calls[0].idleTimeoutMs], [2_000, 1_000]);
+  assert.ok(!calls[0].args.includes('--max-turns'), 'maxTurns 0 = no flag');
+  for (const c of calls.slice(1)) {
+    assert.deepEqual([c.timeoutMs, c.idleTimeoutMs], [10_000, 5_000]);
+    assert.deepEqual(c.args.slice(-2), ['--max-turns', '50']);
+  }
+});
+
+test('an idle timeout above the hard cap is clamped to the cap with a log line (004 edge)', async () => {
+  const { calls, run } = recordingRun();
+  const lines = [];
+  const runner = createClaudeRunner({ claudeBin: 'claude', permissionMode: 'dontAsk', maxTurns: 5, timeoutMs: 10_000, idleTimeoutMs: 5_000, run });
+  await runner.run({ prompt: 'a', cwd: '/w', timeoutMs: 3_000, log: (l) => lines.push(l) });
+  assert.equal(calls[0].idleTimeoutMs, 3_000);
+  assert.ok(lines.some((l) => /idle timeout 5s is above the hard cap 3s/.test(l)), lines.join('\n'));
+});

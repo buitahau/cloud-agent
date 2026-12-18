@@ -1253,3 +1253,47 @@ test('004 AC5: every mode switch is a 400', (t) => {
   assert.equal(f.store.get('plain').workspacePath, null);
   assert.equal(f.store.get('inplace').workspacePath, null);
 });
+
+test('run limits: create/patch round-trip, null clears, invalid -> 400 problems, audited (interactive-long-running-jobs 004 AC2)', () => {
+  const f = fixture();
+  const lim = () => {
+    const s = f.reg.status('loc', f.jobs, NO_WORKER);
+    return [s.job_timeout_seconds, s.idle_timeout_seconds, s.max_turns];
+  };
+  f.reg.create({ id: 'loc', url: '/x/a.git' }, CTX);
+  assert.deepEqual(lim(), [null, null, null]);
+
+  f.reg.update('loc', { jobTimeoutSeconds: 7200, idleTimeoutSeconds: 0, maxTurns: 0 }, CTX);
+  assert.deepEqual(lim(), [7200, 0, 0]);
+  assert.deepEqual(f.audits().at(-1).details, {
+    jobTimeoutSeconds: { from: null, to: 7200 }, idleTimeoutSeconds: { from: null, to: 0 }, maxTurns: { from: null, to: 0 },
+  });
+  assert.deepEqual(f.reg.get('loc').config && [f.reg.get('loc').config.jobTimeoutSeconds, f.reg.get('loc').config.maxTurns], [7200, 0]);
+
+  const n = f.audits().length;
+  f.reg.update('loc', { defaultBranch: 'dev' }, CTX); // unrelated patch keeps the limits
+  assert.deepEqual(lim(), [7200, 0, 0]);
+  const bad = [
+    [{ jobTimeoutSeconds: 0 }, 'jobTimeoutSeconds'], [{ jobTimeoutSeconds: 86401 }, 'jobTimeoutSeconds'], [{ idleTimeoutSeconds: -1 }, 'idleTimeoutSeconds'],
+    [{ maxTurns: 10001 }, 'maxTurns'], [{ maxTurns: 1.5 }, 'maxTurns'], [{ maxTurns: '5' }, 'maxTurns'],
+  ];
+  for (const [patch, key] of bad) {
+    const e = mutErr(() => f.reg.update('loc', patch, CTX), 400);
+    assert.match(e.problems[0], new RegExp(`^${key} must be an integer`), JSON.stringify(patch));
+  }
+  assert.equal(f.audits().length, n + 1); // only the defaultBranch patch
+  assert.deepEqual(lim(), [7200, 0, 0]);
+
+  // idle above the hard cap, both set on the project (merged with the stored value)
+  const e = mutErr(() => f.reg.update('loc', { idleTimeoutSeconds: 7201 }, CTX), 400);
+  assert.deepEqual(e.problems, ['idleTimeoutSeconds must not exceed jobTimeoutSeconds']);
+
+  f.reg.update('loc', { jobTimeoutSeconds: null, idleTimeoutSeconds: null, maxTurns: null }, CTX);
+  assert.deepEqual(lim(), [null, null, null]);
+
+  f.reg.create({ id: 'two', url: '/x/b.git', jobTimeoutSeconds: 60, maxTurns: 5 }, CTX);
+  const c = f.audits().at(-1);
+  assert.deepEqual([c.details.jobTimeoutSeconds, c.details.maxTurns], [60, 5]);
+  assert.equal(f.store.get('two').jobTimeoutSeconds, 60);
+  mutErr(() => f.reg.create({ id: 'three', url: '/x/c.git', maxTurns: -1 }, CTX), 400);
+});

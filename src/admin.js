@@ -67,6 +67,8 @@ export function adminConfigFrom(config) {
     existingSourceRoots: config.existingSourceRoots,
     workspaceRoot: config.workspaceRoot,
     claudePermissionMode: config.claudePermissionMode,
+    runLimits: config.jobTimeoutMs === undefined ? null
+      : { job_timeout_seconds: config.jobTimeoutMs / 1000, idle_timeout_seconds: (config.jobIdleTimeoutMs ?? 0) / 1000, max_turns: config.claudeMaxTurns },
   };
 }
 
@@ -130,6 +132,7 @@ export function createAdminRouter(deps) {
         existing_source_roots: config.existingSourceRoots ?? [],
         workspace_root: config.workspaceRoot,
         claude_permission_mode: config.claudePermissionMode ?? null,
+        run_limits: config.runLimits ?? null,
       });
     });
 

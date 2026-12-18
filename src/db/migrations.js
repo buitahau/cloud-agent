@@ -107,6 +107,12 @@ ALTER TABLE input_requests ADD COLUMN resume_after TEXT;
 ALTER TABLE input_requests ADD COLUMN reminded_at TEXT;
 ALTER TABLE input_requests ADD COLUMN reminder_count INTEGER NOT NULL DEFAULT 0;
 `,
+// 8 (interactive-long-running-jobs 004): per-project run limits; NULL = use the global setting
+`
+ALTER TABLE repos ADD COLUMN job_timeout_seconds INTEGER;
+ALTER TABLE repos ADD COLUMN idle_timeout_seconds INTEGER;
+ALTER TABLE repos ADD COLUMN max_turns INTEGER;
+`,
 ]);
 
 /** Schema version this code expects (= number of migrations). */
