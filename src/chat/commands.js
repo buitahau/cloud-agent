@@ -52,7 +52,7 @@ export function parseCommand(text) {
 export const KNOWN_COMMANDS = Object.freeze(['status', 'running', 'stuck', 'answer', 'abandon', 'run', 'cancel', 'ask', 'help']);
 export const isKnownCommand = (name) => name.startsWith('#') || KNOWN_COMMANDS.includes(name);
 /** The last line of `/help` in a project conversation. */
-export const PROJECT_PLAIN_TEXT_RULE = 'Plain text (and repo slash commands such as /implement-ticket …) goes to the agent: it answers the open question #N, or starts a new job.';
+export const PROJECT_PLAIN_TEXT_RULE = 'Plain text (and repo slash commands such as /implement-ticket …) goes to the agent: it answers the open question #N, or starts a new job. While a job runs, plain text goes to that job.';
 
 const text = (t, command) => ({ text: t, author: 'commands', meta: { command } });
 

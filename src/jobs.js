@@ -74,7 +74,24 @@ export const MESSAGE_HANDOFF_WAIT_MS = 2000;
  * @returns {Promise<{ ok: true, id: string, status: string, delivered_via: 'interrupt', next_job_id: string|null }
  *                  | { ok: false, status: number, body: { error: string, request?: number } }>}
  */
-export async function sendToJob(deps, { id, body, actor, ip = null, repoId }) {
+export async function sendToJob(deps, input) {
+  const accepted = acceptMessage(deps, input);
+  if (!accepted.ok) return accepted;
+  const waitMs = deps.messageHandoffWaitMs ?? MESSAGE_HANDOFF_WAIT_MS;
+  let timer;
+  const nextJobId = await Promise.race([
+    accepted.next,
+    new Promise((resolve) => { timer = setTimeout(() => resolve(null), waitMs); }),
+  ]);
+  clearTimeout(timer);
+  return accepted.finish(nextJobId);
+}
+
+/**
+ * The synchronous part of sendToJob (validation, `worker.interject`), without waiting for the handoff: the chat's
+ * confirmation cards (task 021) use it through `sendToJobNow`. `finish(nextJobId)` audits `job.message` and builds the result.
+ */
+function acceptMessage(deps, { id, body, actor, ip = null, repoId }) {
   const { store, worker, requests } = deps;
   const logger = deps.logger ?? console;
   const job = store.get(id);
@@ -99,25 +116,31 @@ export async function sendToJob(deps, { id, body, actor, ip = null, repoId }) {
     if (res.reason === 'job not found') return refuse(404, 'job not found');
     return refuse(409, res.reason);
   }
-  const waitMs = deps.messageHandoffWaitMs ?? MESSAGE_HANDOFF_WAIT_MS;
-  let timer;
-  const nextJobId = await Promise.race([
-    res.next,
-    new Promise((resolve) => { timer = setTimeout(() => resolve(null), waitMs); }),
-  ]);
-  clearTimeout(timer);
-  const bytes = Buffer.byteLength(text);
-  if (requests) {
-    // The message is accepted: a failed audit write is logged, not reported as a failed delivery.
-    try {
-      const details = { job: id, next_job: nextJobId, bytes };
-      requests.insertAudit({ actor, ip, action: 'job.message', repoId: job.repo_id, details });
-      logger.info(`[audit] ${actor}${ip ? ` (${ip})` : ''} job.message ${job.repo_id} ${JSON.stringify(details)}`);
-    } catch (err) {
-      logger.error(`[jobs] could not audit job.message for ${id}:`, err);
+  const finish = (nextJobId) => {
+    const bytes = Buffer.byteLength(text);
+    if (requests) {
+      // The message is accepted: a failed audit write is logged, not reported as a failed delivery.
+      try {
+        const details = { job: id, next_job: nextJobId, bytes };
+        requests.insertAudit({ actor, ip, action: 'job.message', repoId: job.repo_id, details });
+        logger.info(`[audit] ${actor}${ip ? ` (${ip})` : ''} job.message ${job.repo_id} ${JSON.stringify(details)}`);
+      } catch (err) {
+        logger.error(`[jobs] could not audit job.message for ${id}:`, err);
+      }
     }
-  }
-  return { ok: true, id, status: store.get(id)?.status ?? job.status, delivered_via: 'interrupt', next_job_id: nextJobId };
+    return { ok: /** @type {const} */ (true), id, status: store.get(id)?.status ?? job.status, delivered_via: /** @type {const} */ ('interrupt'), next_job_id: nextJobId };
+  };
+  return { ok: /** @type {const} */ (true), next: res.next, finish };
+}
+
+/**
+ * Like sendToJob but synchronous: it does not wait for the resume run to exist (`next_job_id` is null). For the chat's
+ * confirmation cards, whose confirm path is synchronous (task 021).
+ * @returns {ReturnType<typeof refuse> | { ok: true, id: string, status: string, delivered_via: 'interrupt', next_job_id: null }}
+ */
+export function sendToJobNow(deps, input) {
+  const accepted = acceptMessage(deps, input);
+  return accepted.ok ? accepted.finish(null) : accepted;
 }
 
 /** The 202 body of the messages routes, built in one place for the public and the admin route. */
