@@ -432,3 +432,14 @@ test('/cancel on a deploy project makes a pending cancel card; capability is run
     assert.ok(seen.includes('run'));
   });
 });
+
+test('/running shows turns and the last tool next to elapsed and silent time (task 013 AC5)', async () => {
+  await withChat({}, async ({ send, deps }) => {
+    deps.store.list()[0].progress = { elapsed_ms: 720_000, turns: 312, input_tokens: 10, output_tokens: 5, last_tool: 'Bash', silent_ms: 5000 };
+    const [r] = await send('/running');
+    assert.equal(r.text, 'alpha job_1 running 12m, 312 turns, last tool Bash, silent 1m\nbeta 2 queued (not started)');
+    deps.store.list()[0].progress = { elapsed_ms: 1, turns: 1, input_tokens: 0, output_tokens: 0, last_tool: null, silent_ms: 0 };
+    const [r2] = await send('/running');
+    assert.match(r2.text, /^alpha job_1 running 12m, 1 turn, silent 1m/);
+  });
+});

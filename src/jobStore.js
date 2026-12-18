@@ -77,6 +77,8 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     cwd          realpath claude runs in; set with the run's `init` event (task 007), null before
  * @property {{ actor: string, texts: string[] }|null} [pending_message]  a message accepted but not yet handed to a resume
  *           run (task 018); only read here: hydrate turns a leftover one into a resumable request. Present only on records that carry it.
+ * @property {{ elapsed_ms: number, turns: number, input_tokens: number, output_tokens: number, last_tool: string|null, silent_ms: number }|null} [progress]
+ *           last `progress` snapshot of the run (task 013); kept in memory while running, written with the next persist (status change)
  * @property {'message'|null} [interrupted_for]  set with status "cancelled" when the worker interrupted the run on purpose (task 017) rather
  *           than a user cancelling it: `cancelled_by` stays null. Present only on records that carry it.
  * @property {string|null}     session_id   claude session id, assigned at creation (null only for jobs persisted before it existed)
@@ -255,7 +257,7 @@ export class IllegalTransitionError extends Error {
  * @param {{ error: Function }}  [opts.logger] default console
  * @returns {JobStore}
  */
-const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'git', 'attention', 'request_id', 'cancelled_by', 'continued_by', 'cwd', 'pending_message', 'interrupted_for']);
+const PATCH_KEYS = Object.freeze(['commit', 'result', 'error', 'claude', 'workspace', 'git', 'attention', 'request_id', 'cancelled_by', 'continued_by', 'cwd', 'pending_message', 'interrupted_for', 'progress']);
 /** update() writes the job to the persistence file at once when it changes one of these (what a resume needs). */
 const PERSISTED_UPDATE_KEYS = Object.freeze(['cwd', 'claude', 'pending_message']);
 
@@ -285,10 +287,14 @@ export function createJobStore(opts = {}) {
     /** @type {JobEvent} */
     // wall clock, not the injected now(): job timestamps stay deterministic under test clocks
     const evt = { seq: st.nextSeq++, type, at: new Date().toISOString(), data };
-    st.events.push(evt);
-    st.lastEventAt = evt.at;
-    if (st.events.length > eventCapacity) st.events.shift();
-    if (onEvent && record) {
+    // progress ticks are live-only: job.progress holds the latest, and they are not activity (silence tracking)
+    const transient = type === 'progress';
+    if (!transient) {
+      st.events.push(evt);
+      st.lastEventAt = evt.at;
+      if (st.events.length > eventCapacity) st.events.shift();
+    }
+    if (onEvent && record && !transient) {
       try { onEvent(id, evt); } catch (err) { logger.error(`[jobs] onEvent hook failed for ${id}:`, err); }
     }
     for (const fn of [...st.subs]) {
@@ -339,6 +345,7 @@ export function createJobStore(opts = {}) {
       cwd: job.cwd ?? null,
       ...(job.pending_message !== undefined ? { pending_message: job.pending_message } : {}),
       ...(job.interrupted_for ? { interrupted_for: job.interrupted_for } : {}),
+      ...(job.progress ? { progress: { ...job.progress } } : {}),
       session_id: job.session_id,
       resume_of: job.resume_of,
       fresh_run_of: job.fresh_run_of,
@@ -579,6 +586,7 @@ export function createJobStore(opts = {}) {
         actor: job.actor,
         cancelled_by: job.cancelled_by,
         ...(job.interrupted_for ? { interrupted_for: job.interrupted_for } : {}),
+        progress: job.progress ? { ...job.progress } : null,
         attention: copyAttention(job.attention),
       };
     },
@@ -686,6 +694,7 @@ export function createJobStore(opts = {}) {
           cwd: typeof r.cwd === 'string' ? r.cwd : null,
           ...(r.pending_message != null || 'pending_message' in r ? { pending_message: r.pending_message ?? null } : {}),
           ...(r.interrupted_for ? { interrupted_for: r.interrupted_for } : {}),
+          ...(r.progress && typeof r.progress === 'object' ? { progress: { ...r.progress } } : {}),
           session_id: r.session_id ?? null,
           resume_of: r.resume_of ?? null,
           fresh_run_of: r.fresh_run_of ?? null,

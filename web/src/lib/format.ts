@@ -1,4 +1,4 @@
-import type { EventDataMap, EventType } from '../api/types';
+import type { EventDataMap, EventType, Progress } from '../api/types';
 
 /** Relative time: "12s ago", "5m ago", "3h ago", "4d ago", then a short date. */
 export function ago(iso: string | null | undefined, now = Date.now()): string {
@@ -53,6 +53,52 @@ export const truncate = (s: string, n: number) => (s.length > n ? `${s.slice(0, 
 export const label = (s: string) => s.replaceAll('_', ' ');
 
 export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** Token count with units: 950, 12.3K, 1.2M. */
+export function tokenCount(n: number): string {
+  if (!Number.isFinite(n) || n < 0) return '0';
+  if (n < 1000) return String(Math.round(n));
+  if (n < 999_950) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}K`;
+  return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
+}
+
+/** "12s" below a minute (no decimals, unlike dur), else "2h 14m". */
+const wholeSeconds = (ms: number) => {
+  const s = Math.floor(ms / 1000);
+  return s < 60 ? `${s}s` : dur(s * 1000);
+};
+
+/**
+ * The job page's progress line: "Running 2h 14m · 312 turns · 1.2M tokens · last tool: Bash · silent 12s".
+ * `sinceMs` is the time passed since the snapshot was taken (the page's 1 s clock), added to elapsed and silent.
+ */
+export function progressLine(p: Pick<Progress, 'elapsed_ms' | 'turns' | 'input_tokens' | 'output_tokens' | 'last_tool' | 'silent_ms'>, sinceMs = 0): string {
+  const since = Math.max(0, sinceMs);
+  const parts = [
+    `Running ${wholeSeconds(p.elapsed_ms + since)}`,
+    plural(p.turns, 'turn'),
+    `${tokenCount(p.input_tokens + p.output_tokens)} tokens`,
+  ];
+  if (p.last_tool) parts.push(`last tool: ${p.last_tool}`);
+  parts.push(`silent ${wholeSeconds(p.silent_ms + since)}`);
+  return parts.join(' · ');
+}
+
+/**
+ * The progress line text for the page clock `now`. `takenAt` is when the live snapshot arrived (ms, null when none);
+ * without it the age is derived from the run start. With no snapshot at all, only the elapsed run time is shown.
+ */
+export function progressText(
+  snap: Parameters<typeof progressLine>[0] | null,
+  takenAt: number | null,
+  runningAt: string | undefined,
+  now: number,
+): string {
+  const started = runningAt ? Date.parse(runningAt) : NaN;
+  if (!snap) return `Running ${dur(Number.isNaN(started) ? null : Math.max(0, now - started))}`;
+  const age = takenAt !== null ? now - takenAt : Number.isNaN(started) ? 0 : Math.max(0, now - started - snap.elapsed_ms);
+  return progressLine(snap, age);
+}
 
 /** One-line text for an SSE event. */
 export function describe<K extends EventType>(type: K, data: EventDataMap[K]): string {

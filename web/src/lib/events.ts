@@ -1,4 +1,4 @@
-import type { EventDataMap, JobEvent } from '../api/types';
+import type { EventDataMap, JobEvent, Progress } from '../api/types';
 
 type Ev<K extends keyof EventDataMap> = Extract<JobEvent, { type: K }>;
 
@@ -13,7 +13,8 @@ export type StreamItem =
   | { kind: 'gap'; key: string; seq: number | null; ev: Ev<'gap'> }
   | { kind: 'result'; key: string; seq: number | null; ev: Ev<'result'> }
   | { kind: 'user'; key: string; seq: number | null; ev: Ev<'user_message'> }
-  | { kind: 'warning'; key: string; seq: number | null; ev: Ev<'warning'> };
+  | { kind: 'warning'; key: string; seq: number | null; ev: Ev<'warning'> }
+  | { kind: 'compact'; key: string; seq: number | null; ev: Ev<'compact'> };
 
 export type Category = 'messages' | 'thinking' | 'tools' | 'logs' | 'system';
 export const CATEGORIES: { key: Category; label: string }[] = [
@@ -73,6 +74,8 @@ export function groupEvents(events: JobEvent[]): StreamItem[] {
       case 'result': out.push({ kind: 'result', key: e.key, seq: e.seq, ev: e }); break;
       case 'user_message': out.push({ kind: 'user', key: e.key, seq: e.seq, ev: e }); break;
       case 'warning': out.push({ kind: 'warning', key: e.key, seq: e.seq, ev: e }); break;
+      case 'compact': out.push({ kind: 'compact', key: e.key, seq: e.seq, ev: e }); break;
+      // 'progress' is not listed: it feeds the progress line (task 013)
     }
   }
   return out;
@@ -96,9 +99,19 @@ export function itemText(it: StreamItem): string {
     case 'gap': s = 'gap dropped'; break;
     case 'user': s = `${it.ev.data.actor ?? ''} ${it.ev.data.text ?? ''}`; break;
     case 'warning': s = it.ev.data.message ?? ''; break;
+    case 'compact': s = 'context compacted'; break;
     case 'result': s = `${it.ev.data.status} ${it.ev.data.error ?? ''} ${it.ev.data.result ?? ''}`; break;
   }
   return s.toLowerCase();
+}
+
+/** The newest `progress` snapshot in the events, with the time it was taken (ISO), or null. */
+export function latestProgress(events: JobEvent[]): { data: Progress; at: string | null } | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (e.type === 'progress') return { data: e.data, at: e.at ?? null };
+  }
+  return null;
 }
 
 /**

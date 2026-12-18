@@ -144,6 +144,12 @@ const Item = memo(function Item({ it, live, openAll }: { it: StreamItem; live: b
           <Alert type="warning" showIcon banner title={it.ev.data.message ?? ''} />
         </div>
       );
+    case 'compact':
+      return (
+        <div style={{ padding: '4px 16px 4px 60px' }} data-testid="event-compact">
+          <Alert type="info" showIcon banner title="Context compacted" />
+        </div>
+      );
     case 'thinking':
       return (
         <div className="ev">

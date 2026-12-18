@@ -249,7 +249,7 @@ test('via fake (stream-json): onEvent receives init/thinking/text/tool_use/tool_
   });
   assert.equal(out.outcome, 'succeeded');
   assert.equal(out.result, 'echo: do it');
-  assert.deepEqual(events.map((e) => e[0]), ['init', 'thinking', 'assistant_text', 'tool_use', 'tool_result', 'assistant_text']);
+  assert.deepEqual(events.map((e) => e[0]), ['init', 'thinking', 'assistant_text', 'tool_use', 'tool_result', 'assistant_text', 'progress']); // progress: the end-of-run snapshot (task 013)
   assert.equal(events[3][1].name, 'Bash');
 });
 
@@ -659,4 +659,81 @@ test('an idle timeout above the hard cap is clamped to the cap with a log line (
   await runner.run({ prompt: 'a', cwd: '/w', timeoutMs: 3_000, log: (l) => lines.push(l) });
   assert.equal(calls[0].idleTimeoutMs, 3_000);
   assert.ok(lines.some((l) => /idle timeout 5s is above the hard cap 3s/.test(l)), lines.join('\n'));
+});
+
+// ---- task 013: progress and compact events ----
+
+test('task 013 AC1: progress every 30 s with elapsed, turns, tokens, last tool, silent time; once more at the end; timer cleared', async (t) => {
+  const { mock } = await import('node:test');
+  mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1_000_000 });
+  t.after(() => mock.timers.reset());
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const stub = async (o) => {
+    o.onLine(JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' }), 'stdout');
+    mock.timers.tick(10_000);
+    o.onLine(JSON.stringify({ type: 'assistant', message: { id: 'm1', usage: { input_tokens: 100, output_tokens: 20 }, content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: {} }] } }), 'stdout');
+    // the same message split over a second line counts once
+    o.onLine(JSON.stringify({ type: 'assistant', message: { id: 'm1', usage: { input_tokens: 100, output_tokens: 20 }, content: [{ type: 'text', text: 'hi' }] } }), 'stdout');
+    o.onLine(JSON.stringify({ type: 'assistant', message: { id: 'm2', usage: { input_tokens: 50, output_tokens: 5 }, content: [{ type: 'tool_use', id: 't2', name: 'Read', input: {} }] } }), 'stdout');
+    mock.timers.tick(20_000); // 30 s since the start: first tick
+    await gate;
+    mock.timers.tick(30_000); // second tick
+    o.onLine(JSON.stringify(resultJson()), 'stdout');
+    return R({ stdout: JSON.stringify(resultJson()) });
+  };
+  const runner = createClaudeRunner({ ...baseOpts, run: stub });
+  const events = [];
+  const p = runner.run({ prompt: 'x', cwd: '/w', onEvent: (type, data) => { if (type === 'progress') events.push(data); } });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(events, [{ elapsed_ms: 30_000, turns: 2, input_tokens: 150, output_tokens: 25, last_tool: 'Read', silent_ms: 20_000 }]);
+  release();
+  const out = await p;
+  assert.equal(out.outcome, 'succeeded');
+  assert.equal(events.length, 3); // one at 60 s plus the final one
+  assert.equal(events[1].elapsed_ms, 60_000);
+  assert.equal(events[1].silent_ms, 50_000); // last line at +10 s
+  assert.equal(events[2].turns, 2);
+  mock.timers.tick(120_000);
+  assert.equal(events.length, 3, 'no progress after the run ended');
+});
+
+test('task 013 AC1: no progress before the run starts (nothing is emitted for a job that never reaches claude)', async () => {
+  const runner = createClaudeRunner({ ...baseOpts, run: async () => R({ stdout: JSON.stringify(resultJson()) }) });
+  const events = [];
+  await runner.run({ prompt: 'x', cwd: '/w', onEvent: (type) => events.push(type) });
+  assert.deepEqual(events, ['progress']); // only the end-of-run snapshot
+});
+
+test('task 013 AC1: real fake-claude run reports usage tokens in the final progress', async () => {
+  const runner = createClaudeRunner(baseOpts);
+  const progress = [];
+  const dir = tmpdir();
+  const out = await runner.run({ prompt: '[[fake:stream]]', cwd: dir, onEvent: (type, data) => { if (type === 'progress') progress.push(data); } });
+  assert.equal(out.outcome, 'succeeded');
+  const last = progress[progress.length - 1];
+  assert.equal(last.turns, 2);
+  assert.equal(last.input_tokens, 15);
+  assert.equal(last.output_tokens, 10);
+  assert.equal(last.last_tool, 'Bash');
+});
+
+test('task 013 AC3: compact_boundary becomes a compact event; status lines and unknown shapes yield nothing', async () => {
+  const { toEvents } = await import('../src/claudeRunner.js');
+  assert.deepEqual(
+    toEvents({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'auto', pre_tokens: 24813, post_tokens: 7300, duration_ms: 3 } }),
+    [['compact', { trigger: 'auto', pre_tokens: 24813, post_tokens: 7300 }]],
+  );
+  assert.deepEqual(toEvents({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: 'manual' } }), [['compact', { trigger: 'manual' }]]);
+  assert.deepEqual(toEvents({ type: 'system', subtype: 'compact_boundary' }), []);
+  assert.deepEqual(toEvents({ type: 'system', subtype: 'compact_boundary', compact_metadata: 'x' }), []);
+  assert.deepEqual(toEvents({ type: 'system', subtype: 'status', status: 'compacting' }), []);
+});
+
+test('task 013 AC3: fake-claude compact mode yields one compact event through the runner', async () => {
+  const runner = createClaudeRunner(baseOpts);
+  const compacts = [];
+  const out = await runner.run({ prompt: '[[fake:compact=auto]]', cwd: tmpdir(), onEvent: (type, data) => { if (type === 'compact') compacts.push(data); } });
+  assert.equal(out.outcome, 'succeeded');
+  assert.deepEqual(compacts, [{ trigger: 'auto', pre_tokens: 24813, post_tokens: 7300 }]);
 });

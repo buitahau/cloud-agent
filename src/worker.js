@@ -570,6 +570,10 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
     // kill during the run still leaves it behind (task 007).
     const onRunEvent = (type, data) => {
       onEvent(type, data);
+      if (type === 'progress') {
+        try { store.update(id, { progress: data }); } catch (err) { logger.error(`[worker] job ${id} could not store its progress:`, err); }
+        return;
+      }
       if (type === 'init') {
         ctl.started = true;
         if (ctl.interruptOnStart && ctl.handle && deps.interruptRun) { ctl.interruptOnStart = false; deps.interruptRun(id, { reason: 'message' }); }
