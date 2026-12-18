@@ -198,7 +198,7 @@ export function loadConfig(env, opts = {}) {
   const maxJobsValid = problems.length === problemsBeforeMax;
   const longJobSlots = int('LONG_JOB_SLOTS', 1, 1, 32);
   if (maxJobsValid && longJobSlots > maxConcurrentJobs) problems.push(`LONG_JOB_SLOTS (${longJobSlots}) must be between 1 and MAX_CONCURRENT_JOBS (${maxConcurrentJobs})`);
-  const longJobAfterSeconds = int('LONG_JOB_AFTER_SECONDS', 900, 1);
+  const longJobAfterSeconds = int('LONG_JOB_AFTER_SECONDS', 21600, 1);
   const sseMaxStreams = int('SSE_MAX_STREAMS', 20, 1, 1000);
   const jobRetentionMax = int('JOB_RETENTION_MAX', 1000, 1, 1_000_000);
   const orchestratorTimeoutSeconds = int('ORCHESTRATOR_TIMEOUT_SECONDS', 120, 10, 600);

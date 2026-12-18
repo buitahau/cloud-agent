@@ -1,6 +1,6 @@
 # 0007. Auto-commit uncommitted work to local cloud-agent/* branches
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-18)
 - **Date:** 2026-12-18
 - **Deciders:** repo owner
 - **Related:** [ADR-0005](0005-keep-env-files-on-sync.md), [ADR-0006](0006-long-runs-are-chains-of-resumable-runs.md), [interactive-long-running-jobs](../features/interactive-long-running-jobs.md) (R7, Q2), task 010
