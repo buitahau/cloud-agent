@@ -106,6 +106,9 @@ export interface JobSummary {
   cancelled_by: string | null;
   /** This job opened an input request that is still open. */
   needs_input: boolean;
+  /** Position in the run chain (1 = first run). */
+  run_index?: number;
+  chain_id?: string;
 }
 
 export interface JobPage {
@@ -179,6 +182,18 @@ export interface Digest { projects: DigestProject[] }
 /** In-place jobs only: porcelain line counts around the run. */
 export interface JobWorkspace { in_place: true; dirty_before: number | null; dirty_after: number | null }
 
+/** One run of a chain (src/jobStore.js ChainEntry). */
+export interface ChainEntry {
+  id: string;
+  status: JobStatus;
+  run_index: number;
+  continue_reason: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  num_turns: number | null;
+  cost_usd: number | null;
+}
+
 export interface JobDetail {
   id: string;
   status: JobStatus;
@@ -205,6 +220,12 @@ export interface JobDetail {
   /** The request this job opened, whatever its state. */
   input_request: InputRequest | null;
   resumed_by: string | null;
+  chain_id?: string;
+  run_index?: number;
+  continued_by?: string | null;
+  continue_reason?: string | null;
+  chain?: ChainEntry[];
+  chain_truncated?: true;
 }
 
 // ---- SSE events (src/server.js, src/jobStore.js, src/claudeRunner.js toEvents) ----

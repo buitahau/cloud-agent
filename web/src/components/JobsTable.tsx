@@ -3,6 +3,7 @@ import { Button, Empty, Select, Skeleton, Table, Tooltip, type TableColumnsType 
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { useJobsInfinite, useRepos } from '../api/queries';
 import { JOB_STATUSES, type JobStatus, type JobSummary } from '../api/types';
+import { showRunIndex } from '../lib/chain';
 import { dur, label, money, shortId } from '../lib/format';
 import { QueryError } from './QueryError';
 import { NeedsInputTag, StatusTag } from './StatusTag';
@@ -81,6 +82,7 @@ export function JobsTable({ fixedRepo }: { fixedRepo?: string }) {
           {j.error_preview && <span className="job-cell-err ellipsis" title={j.error_preview}>{j.error_preview}</span>}
           <div className="job-cell-meta">
             <Tooltip title={j.id}><span className="mono">{shortId(j.id)}</span></Tooltip>
+            {showRunIndex(j.run_index) && <span data-testid="run-index">run {j.run_index}</span>}
             {!fixedRepo && (
               <Link to={`/repos/${enc(j.repo_id)}`} className="idlink" onClick={(e) => e.stopPropagation()}>{j.repo_id}</Link>
             )}

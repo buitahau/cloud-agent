@@ -3,6 +3,7 @@ import { enc, getJson, sendJson } from './client';
 import { useProjectEvents } from '../hooks/useProjectEvents';
 import { liveInterval } from '../lib/projectEvents';
 import { CHAT_PAGE_SIZE, WEB_CONVERSATION } from '../lib/chat';
+import { TERMINAL } from './types';
 import type {
   AnswerBody, AuditPage, ChatMessage, Digest, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, RequestList, RunRepoRequest, RunRepoResponse, Summary,
 } from './types';
@@ -45,8 +46,12 @@ export const useJob = (id: string) =>
   useQuery({
     queryKey: keys.job(id),
     queryFn: () => getJson<JobDetail>(`/jobs/${enc(id)}`),
-    // An open request can be answered or superseded elsewhere.
-    refetchInterval: (query) => (query.state.data?.input_request?.state === 'open' ? POLL_MS : false),
+    // An open request can be answered or superseded elsewhere; a chain with a live run changes under us (task 016).
+    refetchInterval: (query) => {
+      const d = query.state.data;
+      const liveChain = (d?.chain?.length ?? 0) > 1 && d?.chain?.some((e) => !TERMINAL.includes(e.status));
+      return d?.input_request?.state === 'open' || liveChain ? POLL_MS : false;
+    },
     retry: (n, err) => (err as { status?: number }).status !== 404 && n < 2,
   });
 
