@@ -45,6 +45,8 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {number}      autoContinueOnMaxTurns  AUTO_CONTINUE_ON_MAX_TURNS (default 2), integer 0-20 (0 = off)
  * @property {number}      usageLimitRetryMinutes   USAGE_LIMIT_RETRY_MINUTES (default 60), integer 1-1440: wait when the usage limit gives no reset time
  * @property {number}      usageLimitMaxAutoResumes USAGE_LIMIT_MAX_AUTO_RESUMES (default 5), integer 0-50 (0 = off): timed resumes per chain
+ * @property {number}      requestReminderHours     REQUEST_REMINDER_HOURS (default 4), number 0-168 (0 = off): hours an open request waits before each reminder (at most 3)
+ * @property {number}      requestReminderCheckSeconds REQUEST_REMINDER_CHECK_SECONDS (default 600), integer 1-3600: how often reminders are checked (test-only knob)
  * @property {boolean}     autoCommitWip  AUTO_COMMIT_WIP (default true): save uncommitted work of clone projects to local cloud-agent/<chain> branches (task 010)
  * @property {boolean}     claudeAuthProbe      CLAUDE_AUTH_PROBE (default true); accepts true/false/1/0/yes/no (case-insensitive)
  * @property {number}      jobTimeoutMs         JOB_TIMEOUT_SECONDS (default 21600) * 1000, hard cap, integer seconds >= 1
@@ -131,6 +133,16 @@ export function loadConfig(env, opts = {}) {
     }
     return n;
   };
+  const number = (key, def, min, max) => {
+    const raw = get(key);
+    if (raw === null) return def;
+    const n = /^\d+(\.\d+)?$/.test(raw.trim()) ? Number(raw) : NaN;
+    if (!Number.isFinite(n) || n < min || n > max) {
+      problems.push(`${key} must be a number between ${min} and ${max} (got "${raw}")`);
+      return def;
+    }
+    return n;
+  };
   const bool = (key, def) => {
     const raw = get(key);
     if (raw === null) return def;
@@ -164,6 +176,8 @@ export function loadConfig(env, opts = {}) {
   const autoContinueOnMaxTurns = int('AUTO_CONTINUE_ON_MAX_TURNS', 2, 0, 20);
   const usageLimitRetryMinutes = int('USAGE_LIMIT_RETRY_MINUTES', 60, 1, 1440);
   const usageLimitMaxAutoResumes = int('USAGE_LIMIT_MAX_AUTO_RESUMES', 5, 0, 50);
+  const requestReminderHours = number('REQUEST_REMINDER_HOURS', 4, 0, 168);
+  const requestReminderCheckSeconds = int('REQUEST_REMINDER_CHECK_SECONDS', 600, 1, 3600);
   const autoCommitWip = bool('AUTO_COMMIT_WIP', true);
   const jobTimeoutSeconds = int('JOB_TIMEOUT_SECONDS', 21600, 1);
   const jobIdleTimeoutSeconds = int('JOB_IDLE_TIMEOUT_SECONDS', Math.min(1800, jobTimeoutSeconds), 0); // unset: the default never exceeds a small hard cap
@@ -261,6 +275,8 @@ export function loadConfig(env, opts = {}) {
     autoContinueOnMaxTurns,
     usageLimitRetryMinutes,
     usageLimitMaxAutoResumes,
+    requestReminderHours,
+    requestReminderCheckSeconds,
     autoCommitWip,
     claudeAuthProbe,
     jobTimeoutMs: jobTimeoutSeconds * 1000,

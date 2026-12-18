@@ -284,6 +284,12 @@ All three apply to the claude step only (git sync has its own `GIT_TIMEOUT_SECON
   without a git sync, at most this many times per chain. The next turn-limit stop opens the blocking `max_turns` request.
   Each handoff is audited `job.auto_continue` (actor `system`).
 
+- `REQUEST_REMINDER_HOURS` (default `4`, `0`-`168`, `0` = off): an open request nobody answered for this many hours gets a
+  chat reminder ("Reminder: #N <project> is waiting for your answer since <time>: <question>") in `web` and the project chat,
+  then again every N hours, at most 3 times. Requests with a usage-limit timer still in the future are not reminded.
+  The counters are stored, so a restart does not repeat a reminder. `REQUEST_REMINDER_CHECK_SECONDS` (default `600`) is a
+  test-only knob for how often the check runs.
+
 - `USAGE_LIMIT_RETRY_MINUTES` (default `60`, `1`-`1440`) and `USAGE_LIMIT_MAX_AUTO_RESUMES` (default `5`, `0`-`50`, `0` = off):
   a run that stops at the Claude subscription usage limit ends `failed` ("Usage limit reached; resumes at <time>") and opens an
   advisory request (`detail = 'usage_limit'`) with `resume_after` = the reset time from the result, else now + the retry

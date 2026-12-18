@@ -426,3 +426,12 @@ test('USAGE_LIMIT_RETRY_MINUTES defaults to 60 (1-1440) and USAGE_LIMIT_MAX_AUTO
     assert.match(problemsOf({ ...BASE, [k]: v })[0], new RegExp(k));
   }
 });
+
+test('REQUEST_REMINDER_HOURS defaults to 4 (0-168, 0 = off) and REQUEST_REMINDER_CHECK_SECONDS to 600 (task 024)', () => {
+  const c = loadConfig({ ...BASE }, { cwd });
+  assert.deepEqual([c.requestReminderHours, c.requestReminderCheckSeconds], [4, 600]);
+  assert.equal(loadConfig({ ...BASE, REQUEST_REMINDER_HOURS: '0' }, { cwd }).requestReminderHours, 0);
+  for (const [k, v] of [['REQUEST_REMINDER_HOURS', '-1'], ['REQUEST_REMINDER_HOURS', 'x'], ['REQUEST_REMINDER_HOURS', '169'], ['REQUEST_REMINDER_CHECK_SECONDS', '0']]) {
+    assert.match(problemsOf({ ...BASE, [k]: v })[0], new RegExp(k));
+  }
+});

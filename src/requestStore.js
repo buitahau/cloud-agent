@@ -79,6 +79,11 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
       'SELECT * FROM input_requests WHERE (? IS NULL OR state = ?) AND (? IS NULL OR repo_id = ?) ORDER BY id DESC',
     ),
     openResumable: db.prepare("SELECT * FROM input_requests WHERE state = 'open' AND resume_after IS NOT NULL ORDER BY id"),
+    dueReminder: db.prepare(
+      `SELECT * FROM input_requests WHERE state='open' AND reminder_count < ? AND COALESCE(reminded_at, created_at) <= ?
+         AND (resume_after IS NULL OR resume_after <= ?) ORDER BY id`,
+    ),
+    markReminded: db.prepare("UPDATE input_requests SET reminded_at=?, reminder_count=reminder_count+1 WHERE id=? AND state='open'"),
     clearResume: db.prepare("UPDATE input_requests SET resume_after=NULL, updated_at=? WHERE id=? AND state='open'"),
     byJob: db.prepare('SELECT * FROM input_requests WHERE job_id = ? ORDER BY id DESC LIMIT 1'),
     openAny: db.prepare("SELECT * FROM input_requests WHERE repo_id = ? AND state = 'open'"),
@@ -149,6 +154,13 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
     listOpen: ({ repoId = null } = {}) => list({ state: 'open', repoId }),
     /** Every open request with a `resume_after` time (task 023 re-arms their timers at startup), oldest first. */
     listOpenResumable: () => q.openResumable.all().map(toRequest),
+    /**
+     * Open requests that have waited since `cutoffIso` (opened or last reminded) with fewer than `max` reminders, and
+     * no usage-limit timer in the future (task 024). Oldest first.
+     */
+    dueForReminder: (cutoffIso, max, nowIso = now()) => q.dueReminder.all(max, cutoffIso, nowIso).map(toRequest),
+    /** Count one reminder; false if the request is no longer open (nothing changed). Call inside tx(). */
+    markReminded: (id, at = now()) => Number(q.markReminded.run(at, id).changes) === 1,
     /** Drop the timer time of an open request (the timed resume was refused): it then waits for a person. */
     clearResumeAfter(id) { q.clearResume.run(now(), id); },
     /** The project's open request, whatever its reason. */
