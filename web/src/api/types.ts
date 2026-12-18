@@ -39,8 +39,9 @@ export interface AuditPage { entries: AuditEntry[]; next: number | null }
 export interface Summary {
   uptime_s: number;
   max_concurrent: number;
+  long_slots: number;
   queued: number;
-  running: { job_id: string; repo_id: string }[];
+  running: { job_id: string; repo_id: string; long: boolean }[];
   counts: StatusCounts;
   last_24h: StatusCounts;
   repos: number;
@@ -167,7 +168,7 @@ export type OpenRequest = Omit<InputRequest, 'fresh_run_prefix'>;
 export interface RequestList { requests: OpenRequest[] }
 
 /** POST /admin/api/repos/:id/run */
-export interface RunRepoRequest { prompt: string; force?: boolean }
+export interface RunRepoRequest { prompt: string; force?: boolean; long?: boolean }
 export interface RunRepoResponse { job_id: string }
 
 /** Body of the answer and fresh-run routes. */

@@ -79,6 +79,8 @@ export const INTERRUPT_MESSAGE_ERROR = 'Interrupted to deliver a message';
  * @property {import('./gitSync.js').GitSync} [gitSync]
  * @property {string} [workspaceDir]
  * @property {number} [maxConcurrent=1]
+ * @property {number} [longJobSlots=maxConcurrent]   LONG_JOB_SLOTS (task 025): a queued long job waits while this many long jobs run
+ * @property {number} [longJobAfterSeconds=900]   LONG_JOB_AFTER_SECONDS (task 025): a chain whose summed run time passes this is long
  * @property {number} [killGraceMs]   SIGTERM to SIGKILL delay of the orphan sweep (tests use small values)
  * @property {import('./requestStore.js').RequestStore} [requests]   records a job that needs attention as an input request,
  *           and guards the workspace while a request waits (see pump())
@@ -106,6 +108,9 @@ export function createWorker(deps) {
   const logger = deps.logger ?? console;
   const { store } = deps;
   const maxConcurrent = Math.max(1, deps.maxConcurrent ?? 1);
+  const longSlots = Math.max(1, deps.longJobSlots ?? maxConcurrent);
+  const longAfterMs = (deps.longJobAfterSeconds ?? 900) * 1000;
+  const clock = () => deps.now?.() ?? Date.now();
   const liveInput = deps.liveInput ?? createLiveInput();
   /** @type {Map<string, { pending: import('./liveInput.js').PendingMessage, background: string[] }>} message resume run id -> what its prompt is made of (until it starts claude) */
   const resumeParts = new Map();
@@ -200,7 +205,31 @@ export function createWorker(deps) {
     }
   }
 
+  /**
+   * Task 025: a job is long when it or its chain (the field is copied to every run) was submitted with `long: true`, or when the
+   * chain's summed run time (finished runs plus a running run's elapsed time) passes LONG_JOB_AFTER_SECONDS. Being a later
+   * run of a chain does not make it long.
+   */
+  function isLong(job) {
+    if (job.long || store.get(job.chain_id)?.long) return true;
+    const t = clock();
+    let total = 0;
+    for (const j of store.chain(job.id)) {
+      const from = j.started_at ? Date.parse(j.started_at) : NaN;
+      if (!Number.isFinite(from)) continue;
+      const to = j.finished_at ? Date.parse(j.finished_at) : t;
+      if (to > from) total += to - from;
+    }
+    return total > longAfterMs;
+  }
+  const runningLongCount = () => {
+    let n = 0;
+    for (const id of running.keys()) { const j = store.get(id); if (j && isLong(j)) n++; }
+    return n;
+  };
+
   function pump() {
+    let longRunning = -1; // computed lazily, only when a queued long job is looked at; bumped as long jobs start
     for (let i = 0; i < queue.length && !stopped;) {
       const id = queue[i];
       const job = store.get(id);
@@ -217,9 +246,16 @@ export function createWorker(deps) {
       const waiting = refusal(job); // before the skip: a refused job takes no slot and no repo lock
       if (waiting) { queue.splice(i, 1); failQueued(id, waiting); continue; }
       if (running.size >= maxConcurrent || busyRepos.has(job.repo_id)) { i++; continue; }
+      // A long job keeps its FIFO place while the long lane is full; later short jobs may pass it (task 025).
+      const long = isLong(job);
+      if (long) {
+        if (longRunning < 0) longRunning = runningLongCount();
+        if (longRunning >= longSlots) { i++; continue; }
+      }
       queue.splice(i, 1);
       abandonAdvisory(job);
       start(id, job.repo_id, repo);
+      if (long && longRunning >= 0) longRunning++;
     }
   }
 
@@ -378,8 +414,9 @@ export function createWorker(deps) {
     runningJobIds: () => [...running.keys()],
     stats: () => ({
       maxConcurrent,
+      longSlots,
       queued: queue.length,
-      running: [...running].map(([jobId, r]) => ({ jobId, repoId: r.repoId })),
+      running: [...running].map(([jobId, r]) => { const j = store.get(jobId); return { jobId, repoId: r.repoId, long: j ? isLong(j) : false }; }),
     }),
     onIdle() {
       if (isIdle()) return Promise.resolve();

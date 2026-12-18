@@ -403,7 +403,7 @@ const ADMIN_FIXTURE = new URL('../test-support/admin-fixture/', import.meta.url)
 async function withAdmin(fn, { publicDir = ADMIN_FIXTURE } = {}) {
   const store = createJobStore();
   const registry = repos();
-  const worker = { enqueue() {}, stats: () => ({ maxConcurrent: 2, queued: 0, running: [] }), queueLength: () => 0, poke() {} };
+  const worker = { enqueue() {}, stats: () => ({ maxConcurrent: 2, longSlots: 1, queued: 0, running: [{ jobId: 'j1', repoId: 'web', long: true }] }), queueLength: () => 0, poke() {} };
   const adminRouter = createAdminRouter({ config: ADMIN, store, worker, repos: registry, persistence: true, publicDir });
   const app = createApp({ config: { apiKey: KEY }, store, worker, repos: registry, logger: silent, adminRouter });
   const server = await startServer(app, 0, '127.0.0.1');
@@ -729,6 +729,8 @@ test('admin: summary, repos (health from job history), repo detail, jobs list, j
 
     const sum = await (await get(base, '/admin/api/summary', AUTH)).json();
     assert.equal(sum.max_concurrent, 2);
+    assert.equal(sum.long_slots, 1);
+    assert.deepEqual(sum.running, [{ job_id: 'j1', repo_id: 'web', long: true }]);
     assert.equal(sum.counts.succeeded, 1);
     assert.equal(sum.counts.failed, 1);
     assert.equal(sum.last_24h.failed, 1);
@@ -1459,6 +1461,21 @@ test('force that is not a boolean is a 400 on both routes; nothing is abandoned 
       }
     }
     assert.deepEqual([requests.get(id).state, calls], ['open', []]);
+  });
+});
+
+test('long: stored on the job by both routes; a non-boolean is a 400 and nothing is queued (task 025 AC2)', async () => {
+  await withRun(async ({ base, run, calls, store }) => {
+    const a = await (await post(base, { prompt: 'p', long: true })).json();
+    const b = await (await run({ prompt: 'p', long: true })).json();
+    const c = await (await post(base, { prompt: 'p' })).json();
+    assert.deepEqual([store.get(a.id).long, store.get(b.job_id).long, store.get(c.id).long], [true, true, undefined]);
+    const before = calls.length;
+    for (const res of [await run({ prompt: 'p', long: 'yes' }), await post(base, { prompt: 'p', long: 1 })]) {
+      assert.equal(res.status, 400);
+      assert.deepEqual(await res.json(), { error: 'long must be a boolean' });
+    }
+    assert.equal(calls.length, before);
   });
 });
 

@@ -16,9 +16,9 @@ test('isValidBranchName rejects "", "-rf", "/a", "a/", "a..b", "a//b", "a@{1}", 
 });
 
 test('validateRunAgentBody: ok with prompt only -> branch null; ok with branch', () => {
-  assert.deepEqual(validateRunAgentBody({ prompt: ' hi ' }), { ok: true, prompt: ' hi ', branch: null });
-  assert.deepEqual(validateRunAgentBody({ prompt: 'hi', branch: 'dev', extra: 1 }), { ok: true, prompt: 'hi', branch: 'dev' });
-  assert.deepEqual(validateRunAgentBody({ prompt: 'hi', branch: null }), { ok: true, prompt: 'hi', branch: null });
+  assert.deepEqual(validateRunAgentBody({ prompt: ' hi ' }), { ok: true, prompt: ' hi ', branch: null, long: false });
+  assert.deepEqual(validateRunAgentBody({ prompt: 'hi', branch: 'dev', extra: 1 }), { ok: true, prompt: 'hi', branch: 'dev', long: false });
+  assert.deepEqual(validateRunAgentBody({ prompt: 'hi', branch: null }), { ok: true, prompt: 'hi', branch: null, long: false });
 });
 
 test('validateRunAgentBody: missing/empty/whitespace/non-string prompt -> error', () => {
@@ -116,4 +116,12 @@ test('validateJobListQuery: status list, limit range, before cursor', async () =
   assert.equal(validateJobListQuery({ limit: '201' }, S).ok, false);
   assert.equal(validateJobListQuery({ before: '../x' }, S).ok, false);
   assert.equal(validateJobListQuery({ status: ['a'] }, S).ok, false);
+});
+
+test('task 025 AC2: long must be a boolean when present', () => {
+  assert.equal(validateRunAgentBody({ prompt: 'p', long: true }).long, true);
+  assert.equal(validateRunAgentBody({ prompt: 'p', long: false }).long, false);
+  assert.equal(validateRunAgentBody({ prompt: 'p' }).long, false);
+  assert.equal(validateRunAgentBody({ prompt: 'p', long: null }).long, false);
+  for (const long of ['true', 1, {}]) assert.deepEqual(validateRunAgentBody({ prompt: 'p', long }), { ok: false, error: 'long must be a boolean' });
 });

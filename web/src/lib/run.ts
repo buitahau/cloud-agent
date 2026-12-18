@@ -17,6 +17,7 @@ export function requestNotice(request: Pick<OpenRequest, 'code' | 'blocking'> | 
 }
 
 /** `forcedId` is the request whose "Force" box is ticked: a tick never carries over to a newer request. */
-export function runBody(prompt: string, request: Pick<OpenRequest, 'id' | 'blocking'> | undefined, forcedId: number | null): RunRepoRequest {
-  return request?.blocking && request.id === forcedId ? { prompt, force: true } : { prompt };
+export function runBody(prompt: string, request: Pick<OpenRequest, 'id' | 'blocking'> | undefined, forcedId: number | null, long = false): RunRepoRequest {
+  const body: RunRepoRequest = request?.blocking && request.id === forcedId ? { prompt, force: true } : { prompt };
+  return long ? { ...body, long: true } : body;
 }

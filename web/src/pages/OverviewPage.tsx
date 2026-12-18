@@ -58,6 +58,7 @@ export function OverviewPage() {
   const problems = d.failed + d.timeout;
   const rate = finished ? Math.round((d.succeeded / finished) * 100) : null;
   const running = s.running.length;
+  const longRunning = s.running.filter((r) => r.long);
   const util = s.max_concurrent ? Math.round((running / s.max_concurrent) * 100) : 0;
   const runs = new Map(digest.data?.projects.map((p) => [p.id, p.run]));
 
@@ -96,7 +97,19 @@ export function OverviewPage() {
             value={running}
             unit={`/ ${s.max_concurrent} slots`}
             to="/jobs?status=pulling,running"
-            foot={<Progress percent={util} showInfo={false} size="small" strokeColor={token.colorPrimary} aria-label={`${util}% of worker slots busy`} />}
+            foot={(
+              <>
+                <Progress percent={util} showInfo={false} size="small" strokeColor={token.colorPrimary} aria-label={`${util}% of worker slots busy`} />
+                {longRunning.length > 0 && (
+                  <div className="muted" data-testid="running-long" style={{ fontSize: 12 }}>
+                    {longRunning.map((r) => (
+                      <div key={r.job_id}><Link to={`/jobs/${encodeURIComponent(r.job_id)}`}>{r.job_id}</Link> · long</div>
+                    ))}
+                    <div>long lane {longRunning.length} / {s.long_slots}</div>
+                  </div>
+                )}
+              </>
+            )}
           />
         </Col>
         <Col xs={12} lg={6}>

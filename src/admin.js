@@ -123,8 +123,9 @@ export function createAdminRouter(deps) {
       res.json({
         uptime_s: Math.round((now() - startedAt) / 1000),
         max_concurrent: stats.maxConcurrent,
+        long_slots: stats.longSlots,
         queued: stats.queued,
-        running: stats.running.map((r) => ({ job_id: r.jobId, repo_id: r.repoId })),
+        running: stats.running.map((r) => ({ job_id: r.jobId, repo_id: r.repoId, long: r.long })),
         counts,
         last_24h: last24h,
         repos: repos.ids().length,

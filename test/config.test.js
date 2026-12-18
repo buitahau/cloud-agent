@@ -37,7 +37,7 @@ test('minimal valid env (API_KEY + MASTER_KEY) -> defaults applied', () => {
   assert.equal(c.logsTailLines, 50);
   assert.equal(c.port, 8080);
   assert.equal(c.claudeAuthProbe, true);
-  assert.equal(c.maxConcurrentJobs, 1);
+  assert.equal(c.maxConcurrentJobs, 3);
   assert.equal(c.jobsFile, null);
   assert.equal(c.jobRetentionMax, 1000);
   assert.equal(c.adminUser, 'admin');
@@ -65,7 +65,7 @@ test('empty / whitespace values count as unset', () => {
   const c = loadConfig({ ...BASE, PORT: '', CLAUDE_BIN: ' ', MAX_CONCURRENT_JOBS: '  ' }, { cwd });
   assert.equal(c.port, 8080);
   assert.equal(c.claudeBin, 'claude');
-  assert.equal(c.maxConcurrentJobs, 1);
+  assert.equal(c.maxConcurrentJobs, 3);
 });
 
 test('MASTER_KEY: format, must differ from API_KEY, PREVIOUS without current, key ring of two', () => {
@@ -434,4 +434,15 @@ test('REQUEST_REMINDER_HOURS defaults to 4 (0-168, 0 = off) and REQUEST_REMINDER
   for (const [k, v] of [['REQUEST_REMINDER_HOURS', '-1'], ['REQUEST_REMINDER_HOURS', 'x'], ['REQUEST_REMINDER_HOURS', '169'], ['REQUEST_REMINDER_CHECK_SECONDS', '0']]) {
     assert.match(problemsOf({ ...BASE, [k]: v })[0], new RegExp(k));
   }
+});
+
+test('task 025 AC1: lane defaults and LONG_JOB_SLOTS validation', () => {
+  const c = loadConfig({ ...BASE }, { cwd });
+  assert.deepEqual([c.maxConcurrentJobs, c.longJobSlots, c.longJobAfterSeconds], [3, 1, 900]);
+  const d = loadConfig({ ...BASE, MAX_CONCURRENT_JOBS: '4', LONG_JOB_SLOTS: '4', LONG_JOB_AFTER_SECONDS: '60' }, { cwd });
+  assert.deepEqual([d.longJobSlots, d.longJobAfterSeconds], [4, 60]);
+  assert.match(problemsOf({ ...BASE, LONG_JOB_SLOTS: '0' })[0], /LONG_JOB_SLOTS/);
+  assert.match(problemsOf({ ...BASE, LONG_JOB_SLOTS: '4' })[0], /LONG_JOB_SLOTS \(4\).*MAX_CONCURRENT_JOBS \(3\)/);
+  assert.match(problemsOf({ ...BASE, MAX_CONCURRENT_JOBS: '1', LONG_JOB_SLOTS: '2' })[0], /LONG_JOB_SLOTS/);
+  assert.match(problemsOf({ ...BASE, LONG_JOB_AFTER_SECONDS: '0' })[0], /LONG_JOB_AFTER_SECONDS/);
 });

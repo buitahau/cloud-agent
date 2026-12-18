@@ -90,6 +90,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {string|null}     continued_by id of the next run of the chain; null while none
  * @property {string|null}     continue_reason  why this run continues the previous one ('answer', 'message',
  *           'auto_continue', 'usage_limit', 'resume'); null for a root run
+ * @property {boolean}         [long]       task 025: submitted with `long: true` (copied to every run of the chain); present only when true
  * @property {boolean}         [handoff]    internal, not persisted; a run the worker starts itself, so pump() skips it
  * @property {number|null}     request_id   input request this job opened (set with its terminal status). A resume job
  *           starts with the request it answers, and keeps it unless it opens a new one. null if none
@@ -162,7 +163,7 @@ export class IllegalTransitionError extends Error {
  * @property {(input: { prompt: string, branch: string, repoId?: string, actor?: string|null, sessionId?: string,
  *                      resumeOf?: string|null, requestId?: number|null, freshRunOf?: number|null,
  *                      chainOf?: { id?: string, chain_id: string, run_index: number }|null, continueReason?: string|null,
- *                      handoff?: boolean }) => Job} create
+ *                      handoff?: boolean, long?: boolean }) => Job} create
  *           `chainOf` (the previous run) makes this run its successor: same chain_id, run_index + 1.
  *           New job with status "queued", created_at = now, a fresh session_id (unless sessionId is given, for a
  *           resume), the other nullable fields null, fresh LogBuffer.
@@ -346,6 +347,7 @@ export function createJobStore(opts = {}) {
       cwd: job.cwd ?? null,
       ...(job.pending_message !== undefined ? { pending_message: job.pending_message } : {}),
       ...(job.interrupted_for ? { interrupted_for: job.interrupted_for } : {}),
+      ...(job.long ? { long: true } : {}),
       ...(job.progress ? { progress: { ...job.progress } } : {}),
       session_id: job.session_id,
       resume_of: job.resume_of,
@@ -408,7 +410,7 @@ export function createJobStore(opts = {}) {
   }
 
   return {
-    create({ prompt, branch, repoId = 'default', actor = null, sessionId = randomUUID(), resumeOf = null, requestId = null, freshRunOf = null, chainOf = null, continueReason = null, handoff = false }) {
+    create({ prompt, branch, repoId = 'default', actor = null, sessionId = randomUUID(), resumeOf = null, requestId = null, freshRunOf = null, chainOf = null, continueReason = null, handoff = false, long = false }) {
       const id = genId();
       const createdAt = now().toISOString();
       /** @type {Job} */
@@ -440,6 +442,7 @@ export function createJobStore(opts = {}) {
         cancelled_by: null,
         attention: null,
         ...(handoff ? { handoff: true } : {}),
+        ...(long || chainOf?.long ? { long: true } : {}),
         enqueue_seq: ++lastSeq,
         log: new LogBuffer(logCapacity),
         history: [{ status: STATUS.QUEUED, at: createdAt }],
@@ -587,6 +590,7 @@ export function createJobStore(opts = {}) {
         actor: job.actor,
         cancelled_by: job.cancelled_by,
         ...(job.interrupted_for ? { interrupted_for: job.interrupted_for } : {}),
+        ...(job.long ? { long: true } : {}),
         progress: job.progress ? { ...job.progress } : null,
         attention: copyAttention(job.attention),
       };
@@ -695,6 +699,7 @@ export function createJobStore(opts = {}) {
           cwd: typeof r.cwd === 'string' ? r.cwd : null,
           ...(r.pending_message != null || 'pending_message' in r ? { pending_message: r.pending_message ?? null } : {}),
           ...(r.interrupted_for ? { interrupted_for: r.interrupted_for } : {}),
+          ...(r.long === true ? { long: true } : {}),
           ...(r.progress && typeof r.progress === 'object' ? { progress: { ...r.progress } } : {}),
           session_id: r.session_id ?? null,
           resume_of: r.resume_of ?? null,
