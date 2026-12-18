@@ -18,6 +18,7 @@ import { createClaudeRunner } from './claudeRunner.js';
 import { createWorker } from './worker.js';
 import { createRequestStore, abandonRequest } from './requestStore.js';
 import { hydrateWithRestarts } from './interrupted.js';
+import { createUsageResume } from './usageResume.js';
 import { answerRequest, cancelJob, sendToJobNow, submitJob } from './jobs.js';
 import { createChatStore, startChatPruning } from './chatStore.js';
 import { createChatCore } from './chat/core.js';
@@ -196,7 +197,19 @@ export async function main() {
       return notifier?.onTransition(job, from, to);
     },
   });
-  const requests = createRequestStore({ db, insertAudit: repoStore.insertAudit, onEvent: (repoId, type, data) => projectEvents.publish(repoId, type, data) }); // before hydrate: interrupted jobs get requests
+  /** @type {ReturnType<typeof createUsageResume>|null} */
+  let usageResume = null; // created once the worker exists; the request store reports to it through the hook below
+  const requests = createRequestStore({
+    db,
+    insertAudit: repoStore.insertAudit,
+    onEvent: (repoId, type, data) => {
+      projectEvents.publish(repoId, type, data);
+      try { // task 023: a usage-limit request gets a timer when it opens, and loses it when it closes
+        if (type === 'request.opened' && data.detail === 'usage_limit') usageResume?.arm(requests.get(data.request_id));
+        else if (type === 'request.closed') usageResume?.cancel(data.request_id);
+      } catch (err) { console.error('[usage-resume] could not update the timer:', err); }
+    },
+  }); // before hydrate: interrupted jobs get requests
   /** Jobs a restart stopped (task 007); announced in the chat once the notifier exists. */
   const interruptedJobs = [];
   if (persistence) {
@@ -242,7 +255,15 @@ export async function main() {
     idleTimeoutMs: config.jobIdleTimeoutMs,
     secretEnvNames,
   });
-  const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs, autoContinueOnMaxTurns: config.autoContinueOnMaxTurns, autoCommitWip: config.autoCommitWip, events: projectEvents });
+  const worker = createWorker({ store, repos, claudeRunner: runner, requests, maxConcurrent: config.maxConcurrentJobs, autoContinueOnMaxTurns: config.autoContinueOnMaxTurns, usageLimitRetryMinutes: config.usageLimitRetryMinutes, usageLimitMaxAutoResumes: config.usageLimitMaxAutoResumes, autoCommitWip: config.autoCommitWip, events: projectEvents });
+  usageResume = createUsageResume({
+    requests,
+    answer: (input) => answerRequest({ store, worker, requests, repos, logger: console }, input),
+    onRefused: (request, error) => notifier?.announceResumeRefused(request, error),
+    logger: console,
+  });
+  const armed = usageResume.armAll();
+  if (armed > 0) console.log(`Usage limit: ${armed} request(s) will resume by themselves`);
   const cancel = (input) => cancelJob({ store, worker, requests, logger: console }, input);
   const sendMessage = (input) => sendToJobNow({ store, worker, requests, repos, logger: console }, input);
   const chatActions = createChatActions({
@@ -330,6 +351,7 @@ export async function main() {
     shuttingDown = true;
     console.log('Shutting down');
     stopChatPruning();
+    usageResume?.cancelAll();
     orchestrator?.shutdown();
     server.close();
     try {

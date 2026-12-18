@@ -417,3 +417,12 @@ test('AUTO_COMMIT_WIP defaults to true and accepts false (task 010)', () => {
   assert.equal(loadConfig({ ...BASE }, { cwd }).autoCommitWip, true);
   assert.equal(loadConfig({ ...BASE, AUTO_COMMIT_WIP: 'false' }, { cwd }).autoCommitWip, false);
 });
+test('USAGE_LIMIT_RETRY_MINUTES defaults to 60 (1-1440) and USAGE_LIMIT_MAX_AUTO_RESUMES to 5 (0-50) (task 023)', () => {
+  const c = loadConfig({ ...BASE }, { cwd });
+  assert.deepEqual([c.usageLimitRetryMinutes, c.usageLimitMaxAutoResumes], [60, 5]);
+  const d = loadConfig({ ...BASE, USAGE_LIMIT_RETRY_MINUTES: '1440', USAGE_LIMIT_MAX_AUTO_RESUMES: '0' }, { cwd });
+  assert.deepEqual([d.usageLimitRetryMinutes, d.usageLimitMaxAutoResumes], [1440, 0]);
+  for (const [k, v] of [['USAGE_LIMIT_RETRY_MINUTES', '0'], ['USAGE_LIMIT_RETRY_MINUTES', '1441'], ['USAGE_LIMIT_MAX_AUTO_RESUMES', '51'], ['USAGE_LIMIT_MAX_AUTO_RESUMES', 'x']]) {
+    assert.match(problemsOf({ ...BASE, [k]: v })[0], new RegExp(k));
+  }
+});

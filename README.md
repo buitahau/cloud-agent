@@ -284,6 +284,14 @@ All three apply to the claude step only (git sync has its own `GIT_TIMEOUT_SECON
   without a git sync, at most this many times per chain. The next turn-limit stop opens the blocking `max_turns` request.
   Each handoff is audited `job.auto_continue` (actor `system`).
 
+- `USAGE_LIMIT_RETRY_MINUTES` (default `60`, `1`-`1440`) and `USAGE_LIMIT_MAX_AUTO_RESUMES` (default `5`, `0`-`50`, `0` = off):
+  a run that stops at the Claude subscription usage limit ends `failed` ("Usage limit reached; resumes at <time>") and opens an
+  advisory request (`detail = 'usage_limit'`) with `resume_after` = the reset time from the result, else now + the retry
+  minutes. At that time the service answers it itself ("Continue where you stopped.", actor `system`, audited
+  `job.auto_resume`) unless it was answered or abandoned meanwhile; timers survive a restart. After the maximum number of
+  usage-limit resumes in one chain (a manual "Resume now" counts too) the request stays open without a timer ("auto-resume limit reached"). The dashboard offers
+  "Resume now" and Abandon. Other queued jobs are not paused.
+
 - `AUTO_COMMIT_WIP` (default `true`): for clone projects (never in-place), the service saves the whole working tree to the
   local branch `cloud-agent/<chain_id>` (a commit on top of HEAD) at the end of every run, and before a new job's sync
   would reset a dirty or ahead workspace. HEAD, the index and the working tree are not touched, `.env` and `.env.*` (files and directories) are

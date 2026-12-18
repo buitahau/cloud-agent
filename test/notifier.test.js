@@ -368,3 +368,30 @@ test('task 018 AC4/AC7: a run that ended by itself and handed over to a message 
   finish(store, b, 'succeeded', { result: 'plain' });
   assert.equal(messages('project:web').length, 1);
 }, { repos: new Map([['web', {}]]) }));
+// ---- task 023: usage-limit wording ----
+import { formatLocalTime } from '../src/notifier.js';
+
+test('task 023 AC5: a usage-limit request tells project and global chat when it resumes (or to answer now)', () => setup(({ store, requests, messages }) => {
+  const job = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const at = '2026-12-18T15:00:00.000Z';
+  const rid = mkRequest(requests, job, 'failed', { detail: 'usage_limit', resumeAfter: at });
+  finish(store, job, 'failed', { attention: { reason: 'failed' }, request_id: rid, error: `Usage limit reached; resumes at ${at}`, result: 'Claude usage limit reached.' });
+  const text = `#${rid} project-a hit the usage limit; resumes at ${formatLocalTime(at)} (or answer now)`;
+  assert.deepEqual(messages().map((m) => m.text), [text]);
+  assert.deepEqual(messages('project:project-a').map((m) => m.text), [text]);
+  assert.equal(messages()[0].meta.request_id, rid);
+}, { repos: { get: () => ({}) } }));
+
+test('task 023 AC4: without a timer the chat says "auto-resume limit reached"', () => setup(({ store, requests, messages }) => {
+  const job = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const rid = mkRequest(requests, job, 'failed', { detail: 'usage_limit' });
+  finish(store, job, 'failed', { attention: { reason: 'failed' }, request_id: rid, error: 'Usage limit reached; auto-resume limit reached' });
+  assert.deepEqual(messages().map((m) => m.text), [`#${rid} project-a hit the usage limit; auto-resume limit reached (answer to continue)`]);
+}));
+
+test('task 023 edge: announceResumeRefused tells the project chat "could not resume: project is disabled"', () => setup(({ store, requests, messages, notifier }) => {
+  const job = store.create({ prompt: 'p', branch: 'main', repoId: 'project-a' });
+  const rid = mkRequest(requests, job, 'failed', { detail: 'usage_limit', resumeAfter: '2026-12-18T15:00:00.000Z' });
+  notifier.announceResumeRefused(requests.get(rid), 'project is disabled');
+  assert.deepEqual(messages('project:project-a').map((m) => m.text), [`#${rid} could not resume: project is disabled`]);
+}, { repos: { get: () => ({}) } }));

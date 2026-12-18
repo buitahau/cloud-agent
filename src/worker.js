@@ -84,6 +84,9 @@ export const INTERRUPT_MESSAGE_ERROR = 'Interrupted to deliver a message';
  *           and guards the workspace while a request waits (see pump())
  * @property {number} [autoContinueOnMaxTurns=0]   AUTO_CONTINUE_ON_MAX_TURNS (task 009): how many times a chain may restart
  *           itself after a turn-limit stop before the blocking `max_turns` request opens. 0 = off.
+ * @property {number} [usageLimitRetryMinutes=60]   USAGE_LIMIT_RETRY_MINUTES (task 023): wait when the limit names no reset time
+ * @property {number} [usageLimitMaxAutoResumes=0]   USAGE_LIMIT_MAX_AUTO_RESUMES (task 023): timed resumes per chain; 0 = no timer
+ * @property {() => number} [now]   clock in ms (tests)
  * @property {{ publish: (repoId: string, type: string, data: object) => void }} [events]   project event bus: `message.delivered`
  * @property {{ add: Function, take: Function, clear: Function }} [liveInput]   message buffer (task 018; tests inject one)
  * @property {{ info: Function, warn: Function, error: Function }} [logger=console]
@@ -234,6 +237,7 @@ export function createWorker(deps) {
     const jobDeps = {
       store, claudeRunner: deps.claudeRunner, requests: deps.requests, logger, gitSync: repo.gitSync, workspaceDir: repo.workspaceDir, repoConfig: repo.config,
       liveInput, resumeParts, interruptRun, killGraceMs: deps.killGraceMs, autoContinueOnMaxTurns: deps.autoContinueOnMaxTurns ?? 0, autoCommitWip: deps.autoCommitWip !== false,
+      usageLimitRetryMinutes: deps.usageLimitRetryMinutes ?? 60, usageLimitMaxAutoResumes: deps.usageLimitMaxAutoResumes ?? 0, now: deps.now,
       // A disabled or unknown repo does not auto-continue: it opens the normal max_turns request instead.
       canAutoContinue: () => { const r = repos.get(repoId); return !!r && r.config?.enabled !== false; },
     };
@@ -641,7 +645,9 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
     // end of the run takes the continuation instead: it answers the turn-limit request (task 018 AC4).
     const auto = !pending && attention?.reason === 'max_turns' ? planAutoContinue(deps, id, logger) : null;
     // No await between the insert and the transition: no other job of this project can start before the row exists.
-    const requestId = attention && !auto && deps.requests ? recordRequest(deps.requests, job, usedCwd, attention, logger) : null;
+    // A usage-limit stop (task 023) keeps outcome `failed` but opens an advisory request with a resume time.
+    const usage = attention?.reason === 'failed' && out.meta?.usage_limit ? planUsageLimit(deps, job, out.meta.usage_limit.resets_at) : null;
+    const requestId = attention && !auto && deps.requests ? recordRequest(deps.requests, job, usedCwd, attention, logger, usage?.request) : null;
     // Raced path (AC4): the run's own outcome stays, and the message is delivered as an answer to the request it opened,
     // or as a plain message run. The chain run is created and persisted before the terminal transition (AC1b).
     let run = null;
@@ -652,7 +658,7 @@ export async function processJob(deps, id, signal, cancelledBy = () => null, ctl
       run = planMessageRun(deps, id, pending, background, requestId === null ? null : { id: requestId, reason: attention.reason }, logger);
     }
     const patch = {
-      result: out.result, error: out.error, claude: out.meta, attention: auto ? null : attention,
+      result: out.result, error: usage?.error ?? out.error, claude: out.meta, attention: auto ? null : attention,
       ...(requestId === null ? {} : { request_id: requestId }),
       ...(auto ? auto.prevPatch : {}),
     };
@@ -724,6 +730,25 @@ async function recordCloneEnd(deps, job, wipEnabled, log, logger) {
   } catch (err) {
     logger.error(`[worker] job ${job.id} could not record its git state:`, err);
   }
+}
+
+/**
+ * Task 023: what a usage-limit stop records. `resume_after` is the reset time (when it is a valid future time), else now +
+ * USAGE_LIMIT_RETRY_MINUTES; none when the chain already used USAGE_LIMIT_MAX_AUTO_RESUMES timed resumes (the request then
+ * waits for a human). The runs counted are this chain's usage-limit resumes (timed or "Resume now") up to and including this one, taken from the
+ * job store: a very long chain whose old runs were pruned counts low (acceptable for a PoC).
+ * @returns {{ error: string, request: { detail: 'usage_limit', resumeAfter: string|null } }}
+ */
+function planUsageLimit(deps, job, resetsAt) {
+  const now = deps.now?.() ?? Date.now();
+  const used = deps.store.chain(job.id).filter((j) => j.continue_reason === 'usage_limit' && j.run_index <= job.run_index).length;
+  if (used >= (deps.usageLimitMaxAutoResumes ?? 0)) {
+    return { error: 'Usage limit reached; auto-resume limit reached', request: { detail: 'usage_limit', resumeAfter: null } };
+  }
+  const reset = resetsAt ? Date.parse(resetsAt) : NaN;
+  const at = Number.isFinite(reset) && reset > now ? reset : now + (deps.usageLimitRetryMinutes ?? 60) * 60_000;
+  const iso = new Date(at).toISOString();
+  return { error: `Usage limit reached; resumes at ${iso}`, request: { detail: 'usage_limit', resumeAfter: iso } };
 }
 
 /** Prompt of the auto-continue run (task 009). */
@@ -812,7 +837,7 @@ function realpath(dir) {
 }
 
 /** @returns {number|null} the new request's id; null (logged) if it could not be stored, so the job still finishes */
-function recordRequest(requests, job, cwd, attention, logger) {
+function recordRequest(requests, job, cwd, attention, logger, extra = {}) {
   try {
     // A resume job's prompt is only the answer, and a fresh run's wraps the original: a follow-up question keeps the
     // original task's prompt.
@@ -822,7 +847,7 @@ function recordRequest(requests, job, cwd, attention, logger) {
       try { prompt = requests.get(answers)?.prompt || prompt; } catch { /* best-effort: keep job.prompt */ }
     }
     return requests.tx(() => requests.insert({
-      repoId: job.repo_id, jobId: job.id, sessionId: job.session_id, cwd, prompt, ...attention,
+      repoId: job.repo_id, jobId: job.id, sessionId: job.session_id, cwd, prompt, ...attention, ...extra,
     }));
   } catch (err) {
     logger.error(`[worker] job ${job.id} could not store its input request:`, err);

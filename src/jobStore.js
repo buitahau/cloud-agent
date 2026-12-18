@@ -45,6 +45,7 @@ export const TRANSITIONS = Object.freeze({
  * @property {number|null}  duration_ms
  * @property {string|null}  subtype       e.g. "success", "error_max_turns", "error_during_execution"
  * @property {boolean|null} is_error
+ * @property {{ resets_at: string|null }} [usage_limit]  set when the run stopped at the subscription usage limit (task 023); resets_at ISO or null
  */
 
 /**

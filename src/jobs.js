@@ -232,10 +232,11 @@ export function submitJob(deps, { repo, body, ignoreBranch = false, actor, ip = 
  * @param {unknown} input.body       { text: string } or { option: n } (1-based index into the request's options)
  * @param {string} input.actor
  * @param {string|null} [input.ip]
+ * @param {string} [input.action='job.resume']   audit action (`job.auto_resume` for the usage-limit timer, task 023)
  * @throws {Error} if the answer cannot be stored or queued (logged; the resume job is failed)
  * @returns {{ ok: true, job: import('./jobStore.js').Job } | { ok: false, status: number, body: { error: string, fallback?: 'fresh-run' } }}
  */
-export function answerRequest(deps, { id, body, actor, ip = null }) {
+export function answerRequest(deps, { id, body, actor, ip = null, action = 'job.resume' }) {
   const { store, requests, repos } = deps;
   const request = id === null ? null : requests.get(id);
   if (!request) return refuse(404, 'request not found');
@@ -253,7 +254,7 @@ export function answerRequest(deps, { id, body, actor, ip = null }) {
     request,
     actor,
     ip,
-    action: 'job.resume',
+    action,
     details: { request: request.id },
     job: {
       prompt: answer.prompt,
@@ -263,7 +264,7 @@ export function answerRequest(deps, { id, body, actor, ip = null }) {
         id: request.job_id, chain_id: request.job_id, run_index: 1, repo_id: request.repo_id,
         session_id: request.session_id, branch: repo.config.defaultBranch, status: STATUS.SUCCEEDED,
       },
-      reason: ADVISORY_REASONS.has(request.reason) ? 'resume' : 'answer',
+      reason: request.detail === 'usage_limit' ? 'usage_limit' : ADVISORY_REASONS.has(request.reason) ? 'resume' : 'answer',
     },
     claim: (jobId) => requests.markAnswered(request.id, { actor, answerJobId: jobId }),
   });

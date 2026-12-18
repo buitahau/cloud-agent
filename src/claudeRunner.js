@@ -118,6 +118,9 @@ export function createClaudeRunner(opts) {
       let streamResult = null;
       /** session id from the init event: all we know about a run that is killed before its result line */
       let initSessionId = null;
+      /** `rate_limit_info` of the last rate_limit_event (supporting signal for the usage-limit reset time, contract item 13) */
+      let lastRateLimit = null;
+      let stderrTail = '';
       /** background tasks the run reports as open (task_id -> description), see trackBackground */
       const openTasks = new Map();
       const startedAt = Date.now();
@@ -135,6 +138,7 @@ export function createClaudeRunner(opts) {
         tally.lastOutputAt = Date.now();
         try { trackProgress(obj, tally); } catch { /* unknown shape: ignore */ }
         if (isResult(obj)) streamResult = obj;
+        if (obj.type === 'rate_limit_event' && obj.rate_limit_info && typeof obj.rate_limit_info === 'object') lastRateLimit = obj.rate_limit_info;
         try { trackBackground(obj, openTasks); } catch { /* unknown shape: ignore */ }
         let events = [];
         try { events = toEvents(obj); } catch { /* unknown shape: ignore */ }
@@ -160,7 +164,7 @@ export function createClaudeRunner(opts) {
           onSpawn: onHandle,
           signal,
           lineStdout: true,
-          onLine: (l, s) => { if (s === 'stderr') safeLog(`[claude:stderr] ${l}`); else onStdoutLine(l); },
+          onLine: (l, s) => { if (s === 'stderr') { stderrTail = l; safeLog(`[claude:stderr] ${l}`); } else onStdoutLine(l); },
         });
         const parsed = streamResult ?? parseClaudeJson(r.stdout);
         if (!parsed && r.stdout.trim()) {
@@ -173,6 +177,12 @@ export function createClaudeRunner(opts) {
           + ` cost_usd=${parsed?.total_cost_usd ?? '-'} duration_ms=${parsed?.duration_ms ?? r.durationMs}`,
         );
         const out = classifyClaudeRun(r, parsed, timeoutMs, idleTimeoutMs);
+        // Task 023: the outcome stays `failed`; meta.usage_limit tells the worker to open the timed usage-limit request.
+        if (out.outcome === 'failed' && out.meta && isUsageLimit(parsed, stderrTail)) {
+          const resetsAt = usageLimitReset(parsed, lastRateLimit);
+          out.meta = { ...out.meta, usage_limit: { resets_at: resetsAt } };
+          safeLog(`[claude] usage limit reached; resets_at=${resetsAt ?? 'unknown'}`);
+        }
         if (openTasks.size) {
           for (const [id, desc] of openTasks) safeLog(`[claude] background task still running at the end of the run: ${id}${desc ? ` (${desc})` : ''}`);
           // Marker wins (stays 'asked'); otherwise a "success" with an open background task was cut off.
@@ -360,6 +370,68 @@ export function classifyClaudeRun(r, parsed, timeoutMs, idleTimeoutMs = 0) {
     'failed',
     `claude exited with ${r.code ?? r.signal}; unparseable output: ${lastNonEmptyLine(r.stderr) ?? 'no stderr'}`,
   );
+}
+
+const USAGE_LIMIT_TEXT = /usage limit|rate limit|limit reached|limit resets/i;
+const NOT_A_LIMIT_SUBTYPES = new Set(['error_max_turns', 'error_max_budget_usd']);
+
+/**
+ * Whether a result line is a subscription usage-limit stop (contract item 13, fallback shape): an error that is not a
+ * turn or budget stop, and either HTTP 429 or limit wording in the result text (stderr's last line when there is no text).
+ * @param {ClaudeJsonResult|null} parsed
+ * @param {string} [stderrTail]
+ */
+export function isUsageLimit(parsed, stderrTail = '') {
+  if (!parsed || parsed.is_error !== true || NOT_A_LIMIT_SUBTYPES.has(parsed.subtype)) return false;
+  if (parsed.api_error_status === 429) return true;
+  const text = typeof parsed.result === 'string' && parsed.result.trim() ? parsed.result : String(stderrTail ?? '');
+  return USAGE_LIMIT_TEXT.test(text);
+}
+
+/**
+ * The reset instant (ISO) of a usage-limit stop, or null when unknown. A blocked `rate_limit_event` (status not
+ * `allowed*`) is trusted first (`resetsAt`, epoch seconds, of the window named by `rateLimitType`); otherwise the time in the result text.
+ * An `allowed*` event is not used: its window is usually the weekly one, days away.
+ * @param {ClaudeJsonResult|null} parsed
+ * @param {{ status?: string, resetsAt?: number, rateLimitType?: string, unifiedWindows?: Record<string, { resetsAt?: number }> }|null} [rateLimit]
+ * @param {number} [nowMs]
+ * @returns {string|null}
+ */
+export function usageLimitReset(parsed, rateLimit = null, nowMs = Date.now()) {
+  if (rateLimit && typeof rateLimit.status === 'string' && !rateLimit.status.startsWith('allowed')) {
+    const window = rateLimit.rateLimitType ? rateLimit.unifiedWindows?.[rateLimit.rateLimitType] : null;
+    const epoch = [window?.resetsAt, rateLimit.resetsAt].find((v) => typeof v === 'number' && Number.isFinite(v) && v > 0);
+    if (epoch !== undefined) return new Date(epoch * 1000).toISOString();
+  }
+  return parseResetTime(parsed?.result, nowMs);
+}
+
+/**
+ * The reset time named in a limit message: an ISO timestamp, or "resets 3pm" / "resets at 3:30 pm" (next occurrence of that
+ * local time). Null when the text has neither.
+ * @param {unknown} text
+ * @param {number} [nowMs]
+ * @returns {string|null}
+ */
+export function parseResetTime(text, nowMs = Date.now()) {
+  if (typeof text !== 'string') return null;
+  const iso = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?/.exec(text);
+  if (iso) {
+    const t = new Date(iso[0]).getTime();
+    if (Number.isFinite(t)) return new Date(t).toISOString();
+  }
+  const clock = /resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(text);
+  if (clock) {
+    let h = Number(clock[1]);
+    const m = Number(clock[2] ?? 0);
+    if (h < 1 || h > 12 || m > 59) return null;
+    h = (h % 12) + (clock[3].toLowerCase() === 'pm' ? 12 : 0);
+    const d = new Date(nowMs);
+    d.setHours(h, m, 0, 0);
+    if (d.getTime() <= nowMs) d.setDate(d.getDate() + 1);
+    return d.toISOString();
+  }
+  return null;
 }
 
 /**

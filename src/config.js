@@ -43,6 +43,8 @@ export const PERMISSION_MODES = Object.freeze([
  * @property {string}      claudePermissionMode CLAUDE_PERMISSION_MODE (default "bypassPermissions"), one of PERMISSION_MODES
  * @property {number}      claudeMaxTurns       CLAUDE_MAX_TURNS (default 300), integer >= 0 (0 = no limit)
  * @property {number}      autoContinueOnMaxTurns  AUTO_CONTINUE_ON_MAX_TURNS (default 2), integer 0-20 (0 = off)
+ * @property {number}      usageLimitRetryMinutes   USAGE_LIMIT_RETRY_MINUTES (default 60), integer 1-1440: wait when the usage limit gives no reset time
+ * @property {number}      usageLimitMaxAutoResumes USAGE_LIMIT_MAX_AUTO_RESUMES (default 5), integer 0-50 (0 = off): timed resumes per chain
  * @property {boolean}     autoCommitWip  AUTO_COMMIT_WIP (default true): save uncommitted work of clone projects to local cloud-agent/<chain> branches (task 010)
  * @property {boolean}     claudeAuthProbe      CLAUDE_AUTH_PROBE (default true); accepts true/false/1/0/yes/no (case-insensitive)
  * @property {number}      jobTimeoutMs         JOB_TIMEOUT_SECONDS (default 21600) * 1000, hard cap, integer seconds >= 1
@@ -160,6 +162,8 @@ export function loadConfig(env, opts = {}) {
 
   const claudeMaxTurns = int('CLAUDE_MAX_TURNS', 300, 0);
   const autoContinueOnMaxTurns = int('AUTO_CONTINUE_ON_MAX_TURNS', 2, 0, 20);
+  const usageLimitRetryMinutes = int('USAGE_LIMIT_RETRY_MINUTES', 60, 1, 1440);
+  const usageLimitMaxAutoResumes = int('USAGE_LIMIT_MAX_AUTO_RESUMES', 5, 0, 50);
   const autoCommitWip = bool('AUTO_COMMIT_WIP', true);
   const jobTimeoutSeconds = int('JOB_TIMEOUT_SECONDS', 21600, 1);
   const jobIdleTimeoutSeconds = int('JOB_IDLE_TIMEOUT_SECONDS', Math.min(1800, jobTimeoutSeconds), 0); // unset: the default never exceeds a small hard cap
@@ -255,6 +259,8 @@ export function loadConfig(env, opts = {}) {
     claudePermissionMode,
     claudeMaxTurns,
     autoContinueOnMaxTurns,
+    usageLimitRetryMinutes,
+    usageLimitMaxAutoResumes,
     autoCommitWip,
     claudeAuthProbe,
     jobTimeoutMs: jobTimeoutSeconds * 1000,

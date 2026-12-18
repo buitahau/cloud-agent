@@ -19,6 +19,7 @@
 //   error            is_error:true, subtype "error_during_execution", exit 1
 //   max_turns        is_error:true, subtype "error_max_turns", no result text, errors[], exit 1
 //   needs_input      result ends with "NEEDS_INPUT: <question>" + "OPTIONS: a | b"; needs_input=no_options omits OPTIONS
+//   usage_limit[=<iso>]  is_error:true, api_error_status 429, result "Claude usage limit reached. Your limit resets at <iso>" (no time without =<iso>), exit 1
 //   garbage          non-JSON on stdout, "boom" on stderr, exit 2
 //   stderr           3 lines on stderr ("fake stderr line 1..3"), then success
 //   sleep=<sec>      spawns a grandchild `sleep <sec>` (same process group), writes "<selfPid> <grandchildPid>"
@@ -292,6 +293,11 @@ async function runPrint() {
       emit.skipPrelude = true;
       return emit({ result: 'compacted' }, 0);
     }
+    case 'usage_limit': // usage_limit[=<iso reset>]: the subscription usage limit (contract item 13 fallback shape)
+      return emit({
+        subtype: 'success', is_error: true, api_error_status: 429,
+        result: arg ? `Claude usage limit reached. Your limit resets at ${arg}` : 'Claude usage limit reached.',
+      }, 1);
     case 'junk': {
       const cwd = process.cwd();
       fs.writeFileSync(path.join(cwd, 'junk.txt'), 'junk\n');

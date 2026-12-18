@@ -26,7 +26,7 @@ export const isBlocking = (reason) => BLOCKING_REASONS.includes(reason);
  * @property {boolean} blocking
  * @property {string} question        "" unless reason is `asked`
  * @property {string[]} options
- * @property {string|null} detail         'interrupted' for a job a service restart stopped; null otherwise
+ * @property {string|null} detail         'interrupted' for a job a service restart stopped, 'usage_limit' for a subscription limit stop; null otherwise
  * @property {string|null} resume_after   ISO time a later task resumes the request at; null if none
  * @property {string|null} reminded_at
  * @property {number} reminder_count
@@ -70,14 +70,16 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
   const q = {
     supersede: db.prepare("UPDATE input_requests SET state='superseded', updated_at=? WHERE repo_id=? AND state='open'"),
     insert: db.prepare(
-      `INSERT INTO input_requests (repo_id,job_id,session_id,cwd,prompt,reason,question,options,detail,created_at,updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      `INSERT INTO input_requests (repo_id,job_id,session_id,cwd,prompt,reason,question,options,detail,resume_after,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
     ),
     setOptions: db.prepare("UPDATE input_requests SET options=?, updated_at=? WHERE id=? AND state='open'"),
     get: db.prepare('SELECT * FROM input_requests WHERE id = ?'),
     list: db.prepare(
       'SELECT * FROM input_requests WHERE (? IS NULL OR state = ?) AND (? IS NULL OR repo_id = ?) ORDER BY id DESC',
     ),
+    openResumable: db.prepare("SELECT * FROM input_requests WHERE state = 'open' AND resume_after IS NOT NULL ORDER BY id"),
+    clearResume: db.prepare("UPDATE input_requests SET resume_after=NULL, updated_at=? WHERE id=? AND state='open'"),
     byJob: db.prepare('SELECT * FROM input_requests WHERE job_id = ? ORDER BY id DESC LIMIT 1'),
     openAny: db.prepare("SELECT * FROM input_requests WHERE repo_id = ? AND state = 'open'"),
     pendingResume: db.prepare(
@@ -114,15 +116,15 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
      * Supersede the project's open request (if any) and insert a new open one. Call inside tx() so both happen
      * together.
      * @param {{ repoId: string, jobId: string, sessionId: string, cwd: string, prompt: string,
-     *           reason: InputRequest['reason'], question?: string|null, options?: string[], detail?: string|null }} r
+     *           reason: InputRequest['reason'], question?: string|null, options?: string[], detail?: string|null, resumeAfter?: string|null }} r
      * @returns {number} the new id (AUTOINCREMENT, never reused)
      */
-    insert({ repoId, jobId, sessionId, cwd, prompt, reason, question = null, options = [], detail = null }) {
+    insert({ repoId, jobId, sessionId, cwd, prompt, reason, question = null, options = [], detail = null, resumeAfter = null }) {
       const t = now();
       const previous = onEvent ? q.openAny.get(repoId) : null;
       q.supersede.run(t, repoId);
       const res = q.insert.run(
-        repoId, jobId, sessionId, cwd, clipBytes(prompt, MAX_PROMPT_BYTES), reason, question ?? '', JSON.stringify(options), detail, t, t,
+        repoId, jobId, sessionId, cwd, clipBytes(prompt, MAX_PROMPT_BYTES), reason, question ?? '', JSON.stringify(options), detail, resumeAfter, t, t,
       );
       const id = Number(res.lastInsertRowid);
       if (onEvent) {
@@ -145,6 +147,10 @@ export function createRequestStore({ db, insertAudit, now = () => new Date().toI
     list,
     /** @param {{ repoId?: string|null }} [o] */
     listOpen: ({ repoId = null } = {}) => list({ state: 'open', repoId }),
+    /** Every open request with a `resume_after` time (task 023 re-arms their timers at startup), oldest first. */
+    listOpenResumable: () => q.openResumable.all().map(toRequest),
+    /** Drop the timer time of an open request (the timed resume was refused): it then waits for a person. */
+    clearResumeAfter(id) { q.clearResume.run(now(), id); },
     /** The project's open request, whatever its reason. */
     openAny,
     /** The project's open request, only if it is blocking. */
