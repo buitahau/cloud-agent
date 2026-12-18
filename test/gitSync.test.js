@@ -1001,3 +1001,68 @@ test('snapshotWip never runs git push and headInfo reports short head and dirty 
     assert.match(info.head, /^[0-9a-f]{4,40}$/);
   } finally { fx.cleanup(); }
 });
+
+// ---- task 026: checkDrift ----
+const driftState = (dir) => ({
+  head: git(['rev-parse', 'HEAD'], dir),
+  status: git(['status', '--porcelain'], dir),
+  branch: git(['symbolic-ref', 'HEAD'], dir),
+});
+
+test('task 026 AC1/AC2: a moved branch is reported with the commit count; HEAD, index and tree are untouched', async () => {
+  const calls = [];
+  const { fx, gs } = setup({ run: (spec) => { calls.push(spec.args); return runProcess(spec); } });
+  try {
+    const { commit } = await gs.sync('main');
+    fx.commit('main', 'one.txt', '1\n');
+    const to = fx.commit('main', 'two.txt', '2\n');
+    fs.writeFileSync(path.join(fx.workspaceDir, 'wip.txt'), 'uncommitted\n');
+    const before = driftState(fx.workspaceDir);
+    const lines = [];
+    calls.length = 0; // the commands of sync() above are not part of the check
+    const r = await gs.checkDrift('main', commit, (l) => lines.push(l));
+    assert.deepEqual([r.moved, r.from, r.to, r.commits], [true, commit.slice(0, 7), to.slice(0, 7), 2]);
+    assert.match(lines.join('\n'), new RegExp(`\\[git\\] warning: origin/main moved from ${commit.slice(0, 7)} to ${to.slice(0, 7)} \\(2 commits\\) since this task started; continuing on the session's tree`));
+    assert.deepEqual(driftState(fx.workspaceDir), before);
+    assert.equal(read(fx, 'wip.txt'), 'uncommitted\n');
+    assert.equal(fs.existsSync(path.join(fx.workspaceDir, 'one.txt')), false);
+    for (const forbidden of ['reset', 'merge', 'rebase', 'checkout', 'clean', 'pull', 'push']) assert.ok(!calls.some((a) => a[0] === forbidden), forbidden);
+  } finally { fx.cleanup(); }
+});
+
+test('task 026 AC1: an unchanged branch gives no warning; an unknown start commit does nothing', async () => {
+  const calls = [];
+  const { fx, gs } = setup({ run: (spec) => { calls.push(spec.args); return runProcess(spec); } });
+  try {
+    const { commit } = await gs.sync('main');
+    const lines = [];
+    assert.deepEqual(await gs.checkDrift('main', commit, (l) => lines.push(l)), { moved: false });
+    assert.ok(!lines.some((l) => /warning/.test(l)));
+    calls.length = 0;
+    assert.deepEqual(await gs.checkDrift('main', null, (l) => lines.push(l)), { moved: false });
+    assert.deepEqual(calls, []);
+  } finally { fx.cleanup(); }
+});
+
+test('task 026 AC3: a fetch failure is logged as a warning, never thrown', async () => {
+  const { fx, gs } = setup();
+  try {
+    const { commit } = await gs.sync('main');
+    fs.rmSync(fx.originUrl, { recursive: true, force: true });
+    const lines = [];
+    const r = await gs.checkDrift('main', commit, (l) => lines.push(l));
+    assert.equal(r.moved, false);
+    assert.ok(r.error);
+    assert.ok(lines.some((l) => l.startsWith('[git] warning: could not check origin/main: ')));
+  } finally { fx.cleanup(); }
+});
+
+test('task 026 AC3: a fetch timeout is logged as a warning', async () => {
+  const { fx, gs } = setup({ run: async () => ({ timedOut: true, code: null, stdout: '', stderr: '' }) });
+  try {
+    const lines = [];
+    const r = await gs.checkDrift('main', 'abc1234', (l) => lines.push(l));
+    assert.equal(r.moved, false);
+    assert.ok(lines.some((l) => /could not check origin\/main: timed out after 30s/.test(l)));
+  } finally { fx.cleanup(); }
+});

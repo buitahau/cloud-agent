@@ -1,6 +1,6 @@
 # Feature progress
 
-_Last updated: 2026-12-16_
+_Last updated: 2026-12-18_
 
 Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 
@@ -15,7 +15,7 @@ Statuses: `Todo` · `In progress` · `In review` · `Done` · `Blocked`
 | chat-channel-zalo | Todo | 0 / 5 | | [spec](chat-channel-zalo.md) |
 | default-workspace-option | Done | 2 / 2 | | [spec](default-workspace-option.md) |
 | custom-workspace-path | Done | 7 / 7 | Signed off 2026-12-11; resume jobs now check the folder's `origin` (AC8) | [spec](custom-workspace-path.md) |
-| interactive-long-running-jobs | In progress | 25 / 27 | | [spec](interactive-long-running-jobs.md) |
+| interactive-long-running-jobs | In progress | 26 / 27 | | [spec](interactive-long-running-jobs.md) |
 
 Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and agent-resume-needs-input 001 (CLI spike) can start in parallel; then agent-resume-needs-input (Must, MVP) and project-status-digest (Must, MVP; can start after its 001, inputs from the other features are injected) → orchestrator-chat (Must; 001–006 MVP, 007–008 LLM right after) → chat-channel-zalo (Could, later). default-workspace-option (Must; UI redesign of the existing-source-folder checkbox, no backend change beyond `workspace_root` in the summary) is Done (001 then 002). custom-workspace-path (Must; reverses the 2026-12-10 "unticked = in place" decision: unticked clones into or reuses any custom folder): MVP 001–007: 001 → 002 and 007 (parallel) → 003 and 004 (parallel, after 002) → 005 → 006; release to `main` only after 006 and 007. Project chat extension (2026-12-14, orchestrator-chat 009–013, also closes agent-resume-needs-input AC17–AC18): 009 first → 010 and 011 (parallel) → 012 → 013; 009–012 Must (MVP), 013 Should. Design notes and E2E knobs: [in-place-projects-and-orchestrator](../architecture/in-place-projects-and-orchestrator.md). interactive-long-running-jobs (Must; 2026-12-15): 001 spike first (blocks 002, 017, 023, 027); M1 002–010, M2 011–016, M3 017–022 (017 interrupt → 018 message delivery → 019–022), M4 023–026, 027 Could. MVP: 001–003, 005–012, 014–022; Should: 004, 013, 023–026. Tasks 003, 005, 007, 008, 011, 014 and 020 can start beside the spike.
 
@@ -132,5 +132,5 @@ Priority (MoSCoW) and suggested order: existing-source-folder (Must, MVP) and ag
 | 023 | [Resume after the usage limit resets](../tasks/interactive-long-running-jobs/023-usage-limit-auto-resume.md) | Done | `feat/usage-limit-auto-resume` | Should (M4); depends on 001, 007, 008; all checklist items ticked (unit 1161/1161, type-check and build pass; review approve-with-fixes cycle 2, 0 🔴 / 0 🟡); tester: E2E 5/5 passed (E2E-1, E2E-2 plus gap tests G1–G3, `test/e2e-usage-limit-auto-resume.test.js`, headless Chrome with fake claude) · 2026-12-18 |
 | 024 | [Reminders for open requests](../tasks/interactive-long-running-jobs/024-request-reminders.md) | Done | `feat/request-reminders` | Should (M4); depends on 007; all checklist items ticked (unit 1170/1170, type-check and build pass; review approve cycle 1, 0 🔴 / 0 🟡); tester: E2E 1/1 scenario passed (E2E-1 plus gap tests G1, G3–G6, `test/e2e-request-reminders.test.js`, headless Chrome with fake claude) · 2026-12-18 |
 | 025 | [Concurrency: more slots and a long-job lane](../tasks/interactive-long-running-jobs/025-long-job-concurrency-lane.md) | Done | `feat/long-job-lane` | Should (M4); depends on 008; feature Q4 (long = `long: true` root or chain time, not `run_index > 1`); all checklist items ticked (unit 1180/1180, type-check and build pass; review approve cycle 1, 0 🔴 / 0 🟡); tester: E2E 3/3 scenarios passed (6/6 tests incl. gaps G1–G3, `test/e2e-long-job-lane.test.js`, headless Chrome with fake claude) · 2026-12-18 |
-| 026 | [Warn when the branch moved before a resume](../tasks/interactive-long-running-jobs/026-git-drift-warning-before-resume.md) | Todo | | Should (M4); depends on 008 |
+| 026 | [Warn when the branch moved before a resume](../tasks/interactive-long-running-jobs/026-git-drift-warning-before-resume.md) | Done | `feat/resume-drift-warning` | Should (M4); depends on 008; all checklist items ticked (unit 1187/1187, type-check and build pass; review approve cycle 1, 0 🔴 / 0 🟡); tester: E2E 1/1 scenario passed (E2E-20 plus gap tests, `test/e2e-drift-warning-dashboard.test.js`, headless Chrome with fake claude) · 2026-12-18 |
 | 027 | [Optional `LIVE_INPUT_MODE=stream`](../tasks/interactive-long-running-jobs/027-live-input-stream-mode.md) | Todo | | Could; depends on 001 (item 11 Verified), 018, 019 |

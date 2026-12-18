@@ -99,7 +99,10 @@ says why a job failed. More options (branch, live progress) are under [API](#api
 
 - **Dashboard:** [Overview, jobs and repo settings](#admin-dashboard).
 - **When the agent needs a decision:** a warning appears on Overview. Answer it on the job page or in the chat, and
-  the same session resumes (see [Answering a request](#answering-a-request)).
+  the same session resumes (see [Answering a request](#answering-a-request)). A resume run continues on the tree the
+  session left; in a clone project it first fetches `origin/<branch>` (no reset or merge) and, if the branch moved since the
+  task started, logs "[git] warning: origin/<branch> moved from <old> to <new> (<n> commits) …" and shows a yellow
+  warning in the job's event stream. In-place projects run no fetch; a failed check only logs a warning.
 - **Chat** (`/admin/chat`): type `/status`, `/running`, `/stuck` or `/run <project> <prompt>`, or ask a question in
   your own words (in a project chat, `/ask <question>` does this for that project). `/help` lists the [commands](#chat-commands).
 - **Project chat:** the "Chat" button next to "Run" on a repo page (`/admin/repos/<id>?chat=1`) opens a drawer with that
