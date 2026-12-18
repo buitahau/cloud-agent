@@ -1,12 +1,12 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownOutlined, BulbOutlined, CheckOutlined, CloseOutlined, CodeOutlined, EditOutlined, FileTextOutlined,
-  GlobalOutlined, LoadingOutlined, MessageOutlined, ProfileOutlined, RightOutlined, SearchOutlined, ToolOutlined,
+  GlobalOutlined, LoadingOutlined, MessageOutlined, ProfileOutlined, RightOutlined, SearchOutlined, ToolOutlined, UserOutlined,
 } from '@ant-design/icons';
 import { Alert, Button, Empty, Input, Tooltip, theme } from 'antd';
 import type { JobEvent } from '../api/types';
 import { CATEGORIES, categoryOf, groupEvents, itemText, type Category, type StreamItem } from '../lib/events';
-import { label, prettyJson, toolSummary } from '../lib/format';
+import { clock, label, prettyJson, toolSummary } from '../lib/format';
 import { StatusTag } from './StatusTag';
 import { TextBlock } from './TextBlock';
 import { CopyButton } from './ui';
@@ -121,6 +121,27 @@ const Item = memo(function Item({ it, live, openAll }: { it: StreamItem; live: b
           <Seq seq={it.seq} />
           <Icon color={token.colorPrimary} label="assistant message"><MessageOutlined /></Icon>
           <div className="ev-body"><TextBlock text={it.ev.data.text ?? ''} limit={1500} /></div>
+        </div>
+      );
+    case 'user':
+      return (
+        <div className="ev" data-testid="user-message">
+          <Seq seq={it.seq} />
+          <Icon color={token.colorSuccess} label="message to the agent"><UserOutlined /></Icon>
+          <div className="ev-body">
+            <div className="muted" style={{ fontSize: 12 }}>
+              <strong>{it.ev.data.actor ?? 'someone'}</strong>{it.ev.at ? <> · {clock(it.ev.at)}</> : null}
+            </div>
+            <div style={{ background: 'color-mix(in srgb, var(--ant-color-success, #52c41a) 10%, transparent)', borderRadius: 8, padding: '6px 10px', marginTop: 2 }}>
+              <TextBlock text={it.ev.data.text ?? ''} limit={1500} />
+            </div>
+          </div>
+        </div>
+      );
+    case 'warning':
+      return (
+        <div style={{ padding: '4px 16px 4px 60px' }} data-testid="event-warning">
+          <Alert type="warning" showIcon banner title={it.ev.data.message ?? ''} />
         </div>
       );
     case 'thinking':

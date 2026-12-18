@@ -225,6 +225,11 @@ export const useAbandonRequest = (jobId: string, requestId: number) =>
 export const useCancelJob = (jobId: string) =>
   useRequestMutation(jobId, () => sendJson<{ id: string; status: string }>('POST', `/jobs/${enc(jobId)}/cancel`, {}));
 
+/** Send text to a running job (task 019). Refetches also after a refusal: a 409 means the job finished under us. */
+export const useSendToJob = (jobId: string) =>
+  useRequestMutation(jobId, (body: { text: string }) =>
+    sendJson<{ id: string; status: string; delivered_via: string; next_job_id: string | null }>('POST', `/jobs/${enc(jobId)}/messages`, body));
+
 // ---- chat ----
 
 export const chatKey = ['chat', 'web'] as const;

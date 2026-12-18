@@ -11,6 +11,7 @@ import { keys, useCancelJob, useJob } from '../api/queries';
 import { TERMINAL, type JobDetail, type JobEvent } from '../api/types';
 import { AttentionPanel } from '../components/AttentionPanel';
 import { ChainPanel, ContinuedBanner } from '../components/ChainPanel';
+import { SendToAgent } from '../components/SendToAgent';
 import { EventStream } from '../components/EventStream';
 import { QueryError } from '../components/QueryError';
 import { Dot, StatusTag, statusTone } from '../components/StatusTag';
@@ -287,6 +288,8 @@ export function JobPage() {
           ]}
         />
       </section>
+
+      <SendToAgent key={j.id} jobId={j.id} repoId={j.repo_id} status={j.status} continuedId={continuedNext?.id ?? null} chain={chain} />
     </>
   );
 }

@@ -11,7 +11,9 @@ export type StreamItem =
   | { kind: 'status'; key: string; seq: number | null; ev: Ev<'status'> }
   | { kind: 'init'; key: string; seq: number | null; ev: Ev<'init'> }
   | { kind: 'gap'; key: string; seq: number | null; ev: Ev<'gap'> }
-  | { kind: 'result'; key: string; seq: number | null; ev: Ev<'result'> };
+  | { kind: 'result'; key: string; seq: number | null; ev: Ev<'result'> }
+  | { kind: 'user'; key: string; seq: number | null; ev: Ev<'user_message'> }
+  | { kind: 'warning'; key: string; seq: number | null; ev: Ev<'warning'> };
 
 export type Category = 'messages' | 'thinking' | 'tools' | 'logs' | 'system';
 export const CATEGORIES: { key: Category; label: string }[] = [
@@ -24,7 +26,7 @@ export const CATEGORIES: { key: Category; label: string }[] = [
 
 export function categoryOf(it: StreamItem): Category {
   switch (it.kind) {
-    case 'text': return 'messages';
+    case 'text': case 'user': return 'messages';
     case 'thinking': return 'thinking';
     case 'tool': return 'tools';
     case 'logs': return 'logs';
@@ -69,6 +71,8 @@ export function groupEvents(events: JobEvent[]): StreamItem[] {
       case 'init': out.push({ kind: 'init', key: e.key, seq: e.seq, ev: e }); break;
       case 'gap': out.push({ kind: 'gap', key: e.key, seq: e.seq, ev: e }); break;
       case 'result': out.push({ kind: 'result', key: e.key, seq: e.seq, ev: e }); break;
+      case 'user_message': out.push({ kind: 'user', key: e.key, seq: e.seq, ev: e }); break;
+      case 'warning': out.push({ kind: 'warning', key: e.key, seq: e.seq, ev: e }); break;
     }
   }
   return out;
@@ -90,6 +94,8 @@ export function itemText(it: StreamItem): string {
     case 'status': s = `${it.ev.data.from ?? ''} ${it.ev.data.status}`; break;
     case 'init': s = `${it.ev.data.model ?? ''} ${(it.ev.data.tools ?? []).join(' ')}`; break;
     case 'gap': s = 'gap dropped'; break;
+    case 'user': s = `${it.ev.data.actor ?? ''} ${it.ev.data.text ?? ''}`; break;
+    case 'warning': s = it.ev.data.message ?? ''; break;
     case 'result': s = `${it.ev.data.status} ${it.ev.data.error ?? ''} ${it.ev.data.result ?? ''}`; break;
   }
   return s.toLowerCase();
