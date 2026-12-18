@@ -90,7 +90,7 @@ export function createCommandHandler({ getDigest, requests, answer, abandon, act
     for (const p of getDigest(ctx.project ? { project: ctx.project } : undefined).projects) {
       const r = p.run;
       if (r.state === 'running') {
-        lines.push(`${p.id} ${r.job_id} running ${duration(r.elapsed_seconds)}, silent ${duration(r.silent_seconds)}${r.queued ? ` (+${r.queued} queued)` : ''}`);
+        lines.push(`${p.id} ${r.job_id} running ${duration(r.elapsed_seconds)}${r.turns != null ? `, ${r.turns} turn${r.turns === 1 ? '' : 's'}` : ''}${r.last_tool ? `, last tool ${r.last_tool}` : ''}, silent ${duration(r.silent_seconds)}${r.queued ? ` (+${r.queued} queued)` : ''}`);
       } else if (r.state === 'queued') {
         lines.push(`${p.id} ${r.count} queued (not started)`);
       }

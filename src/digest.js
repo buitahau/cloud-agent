@@ -135,6 +135,7 @@ export function buildDigest(deps, { view = 'admin', project = null } = {}) {
         job_id: jobId,
         elapsed_seconds: secondsSince(job?.started_at, nowMs),
         silent_seconds: secondsSince(store.lastEventAt(jobId), nowMs),
+        ...(job?.progress ? { turns: job.progress.turns ?? null, last_tool: job.progress.last_tool ?? null } : {}),
         ...(queued > 0 ? { queued } : {}),
       };
     }

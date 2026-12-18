@@ -19,7 +19,8 @@ import { CopyButton, PageHeader, Panel, TimeAgo, useNow } from '../components/ui
 import { useJobEvents } from '../hooks/useJobEvents';
 import { useProjectEvents } from '../hooks/useProjectEvents';
 import { jobRefreshOn, nextRun } from '../lib/chain';
-import { clock, dur, label, money, shortId, stamp } from '../lib/format';
+import { latestProgress } from '../lib/events';
+import { clock, dur, label, money, progressText, shortId, stamp } from '../lib/format';
 import { cancelErrorText, isCancellable } from '../lib/jobs';
 import { changesText } from '../lib/repoRules';
 
@@ -73,6 +74,16 @@ function Phases({ j, terminal }: { j: JobDetail; terminal: boolean }) {
       </div>
     </div>
   );
+}
+
+/** "Running 2h 14m · 312 turns · …": the last progress snapshot, advanced by the page's 1 s clock (task 013). */
+function ProgressLine({ j, events, now }: { j: JobDetail; events: JobEvent[]; now: number }) {
+  const ev = latestProgress(events);
+  const snap = ev?.data ?? j.progress ?? null;
+  const takenAt = ev?.at ? Date.parse(ev.at) : null;
+  const runningAt = j.history.find((h) => h.status === 'running')?.at;
+  const text = progressText(snap, takenAt, runningAt, now);
+  return <div className="muted num" style={{ marginBottom: 12 }} data-testid="progress-line" aria-live="off">{text}</div>;
 }
 
 function modelOf(events: JobEvent[]) {
@@ -186,6 +197,8 @@ export function JobPage() {
 
       {(chain.length > 1 || j.chain_truncated) && <ChainPanel chain={chain} currentId={j.id} truncated={Boolean(j.chain_truncated)} />}
 
+      {j.status === 'running' && <ProgressLine j={j} events={events} now={now} />}
+
       <div className="facts">
         <Fact icon={<ClockCircleOutlined />} label={terminal ? 'Total time' : 'Elapsed'} hint="From creation to finish">
           <span style={{ color: terminal ? undefined : token.colorPrimaryText }}>{dur(elapsed)}</span>
@@ -239,7 +252,7 @@ export function JobPage() {
               key: 'events',
               label: (
                 <span data-testid="events-tab" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  Activity <span className="muted num" data-testid="events-count">{events.length}</span>
+                  Activity <span className="muted num" data-testid="events-count">{events.filter((e) => e.type !== 'progress').length}</span>
                   {live && <Dot color={token.colorPrimary} live />}
                 </span>
               ),

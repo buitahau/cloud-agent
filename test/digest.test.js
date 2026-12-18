@@ -171,6 +171,20 @@ test('AC3: silent_seconds comes from the last event, and status changes are even
   assert.equal(buildDigest(deps).projects[0].run.silent_seconds, 7);
 });
 
+test('task 013: progress ticks are not activity, so silent_seconds keeps growing', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: NOW - 900_000 });
+  const store = createJobStore();
+  const j = store.create({ prompt: 'p', branch: 'main', repoId: 'a' });
+  store.transition(j.id, 'pulling');
+  store.transition(j.id, 'running');
+  const deps = { ...fixture({ projects: { a: {} }, running: [{ repoId: 'a', jobId: j.id }] }), store };
+  t.mock.timers.setTime(NOW - 300_000);
+  store.appendEvent(j.id, 'progress', { elapsed_ms: 1 });
+  t.mock.timers.setTime(NOW);
+  store.appendEvent(j.id, 'progress', { elapsed_ms: 2 });
+  assert.equal(buildDigest(deps).projects[0].run.silent_seconds, 900);
+});
+
 test('AC4: external view drops result and dirty counts, strips paths/URLs, masks tokens, clips the question', () => {
   const secrets = [
     `ghp_${'a1B2'.repeat(9)}`, `github_pat_${'A1_b'.repeat(8)}`, 'sk-ant-REDACTED',

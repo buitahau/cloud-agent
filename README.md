@@ -923,6 +923,8 @@ curl -N -H "x-api-key: $API_KEY" localhost:8080/$REPO/run-agent/$ID/events
 | `thinking` | `{text, truncated, redacted}` — only when the model emits thinking; may be summarized/redacted |
 | `tool_use` | `{id, name, input}` |
 | `tool_result` | `{tool_use_id, is_error, text, truncated}` (text clipped to 4000 chars) |
+| `progress` | `{elapsed_ms, turns, input_tokens, output_tokens, last_tool, silent_ms}` — every 30 s while claude runs and once at the end of the run; the last one is also the job's `progress` field in the job APIs (`null` before the first). `turns` counts assistant messages, `input_tokens` sums `input_tokens + cache_read_input_tokens + cache_creation_input_tokens` (context use), `output_tokens` the output; progress events go to live subscribers only (not the replay log or the silence clock) |
+| `compact` | `{trigger, pre_tokens, post_tokens}` — claude compacted the context (from `system/compact_boundary`; fields only when sent) |
 | `result` | `{status, result, error, claude}` — **terminal**: the server closes the stream after it |
 | `gap` | `{dropped}` — events that neither the 2000-event buffer nor the event log (see "Event log") still had when you (re)connected |
 

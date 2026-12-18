@@ -24,7 +24,10 @@
 //   sleep=<sec>      spawns a grandchild `sleep <sec>` (same process group), writes "<selfPid> <grandchildPid>"
 //                    to $FAKE_CLAUDE_PIDFILE if set, waits for it, then success. Used for T10 tree-kill.
 //   idle=<sec>       prints the init line, then nothing for <sec> s, then success (idle-timeout tests)
+//   active=<sec>     the stream prelude (init, two assistant lines with usage, a Bash tool_use), then silent for <sec> s, then success
+//                    (a running job with turns, tokens and a last tool, for the progress line: interactive-long-running-jobs 013)
 //   long=<n>         n assistant lines, 100 ms apart, then success (long run that keeps streaming)
+//   compact[=<trigger>]  like stream, with the system/compact_boundary line (contract item 14) after the first assistant line
 //   junk             creates junk.txt, junkdir/a.txt, node_modules/keep.txt in cwd and modifies a tracked
 //                    file README.md (appends a line) if present, then success. Used for T12.
 //   pwd              result = process.cwd()
@@ -114,9 +117,9 @@ function streamLines(prompt) {
       { type: 'thinking', thinking: 'I should look at the repo first.' },
       { type: 'text', text: `Working on: ${String(prompt).slice(0, 80)}` },
       { type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'ls' } },
-    ] } },
+    ], usage: { input_tokens: 10, output_tokens: 7 } } },
     { type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'README.md\n' }] } },
-    { type: 'assistant', message: { content: [{ type: 'text', text: 'Done looking.' }] } },
+    { type: 'assistant', message: { content: [{ type: 'text', text: 'Done looking.' }], usage: { input_tokens: 5, output_tokens: 3 } } },
   ];
 }
 
@@ -263,15 +266,31 @@ async function runPrint() {
       emit.skipPrelude = true;
       return emit({ result: `idled ${arg}s` }, 0);
     }
+    case 'active': {
+      for (const l of streamLines(prompt)) line(l);
+      await sleepMs(Number(arg || '1') * 1000);
+      emit.skipPrelude = true;
+      return emit({ result: `active ${arg}s` }, 0);
+    }
     case 'long': {
       const n = Number(arg || '5');
       line(streamLines(prompt)[0]);
       for (let i = 1; i <= n; i++) {
-        line({ type: 'assistant', message: { content: [{ type: 'text', text: `step ${i}` }] } });
+        line({ type: 'assistant', message: { content: [{ type: 'text', text: `step ${i}` }], usage: { input_tokens: 2, output_tokens: 1 } } });
         await sleepMs(100);
       }
       emit.skipPrelude = true;
       return emit({ result: `long ${n}` }, 0);
+    }
+    case 'compact': { // the compaction line of contract item 14, between two assistant lines
+      const [init, ...rest] = streamLines(prompt);
+      line(init);
+      line(rest[0]);
+      line({ type: 'system', subtype: 'status', status: 'compacting' });
+      line({ type: 'system', subtype: 'compact_boundary', compact_metadata: { trigger: arg || 'manual', pre_tokens: 24813, post_tokens: 7300, cumulative_dropped_tokens: 17513, duration_ms: 3723 } });
+      for (const l of rest.slice(1)) line(l);
+      emit.skipPrelude = true;
+      return emit({ result: 'compacted' }, 0);
     }
     case 'junk': {
       const cwd = process.cwd();

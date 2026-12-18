@@ -55,6 +55,7 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * @property {import('./lib/processRunner.js').RunFn} [run=runProcess]
  * @property {NodeJS.ProcessEnv} [baseEnv=process.env]
  * @property {string[]} [secretEnvNames=[]]   env var names to hide from claude (env vars holding a stored repo token)
+ * @property {number}      [progressIntervalMs=30000]   period of the `progress` event while claude runs (task 013)
  */
 
 /**
@@ -99,6 +100,7 @@ export function createClaudeRunner(opts) {
     run = runProcess,
     baseEnv = process.env,
     secretEnvNames = [],
+    progressIntervalMs = PROGRESS_INTERVAL_MS,
   } = opts;
 
   return {
@@ -118,11 +120,20 @@ export function createClaudeRunner(opts) {
       let initSessionId = null;
       /** background tasks the run reports as open (task_id -> description), see trackBackground */
       const openTasks = new Map();
+      const startedAt = Date.now();
+      const tally = newProgressTally(startedAt);
+      const emitProgress = () => {
+        try { onEvent('progress', progressSnapshot(tally, Date.now())); } catch { /* never throw from event delivery */ }
+      };
+      const ticker = setInterval(emitProgress, progressIntervalMs);
+      ticker.unref?.();
       const onStdoutLine = (line) => {
         const trimmed = line.trim();
         if (!trimmed.startsWith('{')) return;
         let obj;
         try { obj = JSON.parse(trimmed); } catch { return; }
+        tally.lastOutputAt = Date.now();
+        try { trackProgress(obj, tally); } catch { /* unknown shape: ignore */ }
         if (isResult(obj)) streamResult = obj;
         try { trackBackground(obj, openTasks); } catch { /* unknown shape: ignore */ }
         let events = [];
@@ -173,12 +184,59 @@ export function createClaudeRunner(opts) {
         // Names of the background tasks still open when the run ended (task 018 AC8); only present when there were any.
         if (openTasks.size) out.background_tasks = [...openTasks].map(([id, desc]) => desc || id);
         if (initSessionId && !out.meta?.session_id) out.meta = { ...(out.meta ?? toMeta({})), session_id: initSessionId };
+        emitProgress(); // the final snapshot of the run
         return out;
       } catch (err) {
         // `run` must never reject, but a buggy injected stub might; keep the contract.
         return { outcome: 'failed', result: null, error: `Internal error: ${err?.message ?? err}`, meta: null };
+      } finally {
+        clearInterval(ticker);
       }
     },
+  };
+}
+
+/** Period of the `progress` event (task 013 AC1). */
+export const PROGRESS_INTERVAL_MS = 30_000;
+
+/** Running totals of a claude run, kept by trackProgress and read by progressSnapshot. */
+function newProgressTally(now) {
+  return { startedAt: now, lastOutputAt: now, turns: 0, inputTokens: 0, outputTokens: 0, lastTool: null, seen: new Set() };
+}
+
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+
+/**
+ * Update the tally from one stream line: an assistant line is one turn (a message split over several lines, same
+ * message.id, counts once), its `usage` adds to the tokens, its last tool_use names the last tool. Never throws on odd shapes.
+ * @param {any} obj
+ * @param {ReturnType<typeof newProgressTally>} t
+ */
+export function trackProgress(obj, t) {
+  if (obj === null || typeof obj !== 'object' || obj.type !== 'assistant') return;
+  const m = obj.message;
+  const id = typeof m?.id === 'string' ? m.id : null;
+  if (id === null || !t.seen.has(id)) {
+    if (id !== null) t.seen.add(id);
+    t.turns += 1;
+    // context use: cache reads and cache writes count as input
+    t.inputTokens += num(m?.usage?.input_tokens) + num(m?.usage?.cache_read_input_tokens) + num(m?.usage?.cache_creation_input_tokens);
+    t.outputTokens += num(m?.usage?.output_tokens);
+  }
+  if (Array.isArray(m?.content)) {
+    for (const b of m.content) if (b?.type === 'tool_use' && typeof b.name === 'string') t.lastTool = b.name;
+  }
+}
+
+/** The `progress` event data. */
+function progressSnapshot(t, now) {
+  return {
+    elapsed_ms: Math.max(0, now - t.startedAt),
+    turns: t.turns,
+    input_tokens: t.inputTokens,
+    output_tokens: t.outputTokens,
+    last_tool: t.lastTool,
+    silent_ms: Math.max(0, now - t.lastOutputAt),
   };
 }
 
@@ -347,6 +405,7 @@ const clip = (v, max = MAX_EVENT_TEXT) => {
  *                                                                      may be summarized / redacted by the API)
  *  assistant tool_use     -> tool_use { id, name, input }              (input truncated, see MAX_EVENT_INPUT)
  *  user tool_result       -> tool_result { tool_use_id, is_error, text, truncated }
+ *  system/compact_boundary -> compact { trigger, pre_tokens, post_tokens }   (fields present only when claude sent them; contract item 14)
  *  result                 -> (none; the job store emits the terminal `result` event on the status transition)
  *
  * @param {any} obj
@@ -356,6 +415,15 @@ export function toEvents(obj) {
   if (obj === null || typeof obj !== 'object') return [];
   if (obj.type === 'system' && obj.subtype === 'init') {
     return [['init', { session_id: obj.session_id ?? null, model: obj.model ?? null, tools: Array.isArray(obj.tools) ? obj.tools : [] }]];
+  }
+  if (obj.type === 'system' && obj.subtype === 'compact_boundary') {
+    const meta = obj.compact_metadata;
+    if (meta === null || typeof meta !== 'object') return [];
+    const data = {};
+    if (typeof meta.trigger === 'string') data.trigger = meta.trigger;
+    if (typeof meta.pre_tokens === 'number') data.pre_tokens = meta.pre_tokens;
+    if (typeof meta.post_tokens === 'number') data.post_tokens = meta.post_tokens;
+    return [['compact', data]];
   }
   const content = obj.message?.content;
   if ((obj.type !== 'assistant' && obj.type !== 'user') || !Array.isArray(content)) return [];

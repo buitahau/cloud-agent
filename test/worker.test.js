@@ -2990,3 +2990,37 @@ test('004 AC3: a chain run (interjected message) re-reads the repo, so it gets t
   assert.deepEqual(limits, [{ timeoutMs: 7_200_000, maxTurns: 10 }, { timeoutMs: 90_000, maxTurns: 4 }]);
   worker.shutdown?.();
 });
+
+test('task 013 AC2: the last progress event is stored on the job and returned by toPublic', async () => {
+  const store = createJobStore();
+  const gate = deferred();
+  const snap = (turns) => ({ elapsed_ms: 30_000 * turns, turns, input_tokens: 10, output_tokens: 5, last_tool: 'Bash', silent_ms: 1200 });
+  const deps = {
+    store,
+    gitSync: { sync: async () => ({ commit: 'abc1234' }) },
+    claudeRunner: {
+      run: async ({ onEvent }) => {
+        onEvent('progress', snap(1));
+        onEvent('progress', snap(2));
+        await gate.promise;
+        return okOutcome();
+      },
+    },
+    workspaceDir: '/ws',
+    logger: silent,
+  };
+  const worker = createWorker(deps);
+  const job = store.create({ prompt: 'p', branch: 'dev' });
+  assert.equal(store.toPublic(job).progress, null);
+  worker.enqueue(job.id);
+  await tick(); await tick(); await tick();
+  assert.equal(job.status, 'running');
+  assert.deepEqual(store.toPublic(job).progress, snap(2)); // a page opened mid-run sees it at once
+  assert.equal(store.snapshot(job).progress.turns, 2);
+  gate.resolve();
+  await worker.onIdle();
+  assert.deepEqual(store.toPublic(job).progress, snap(2));
+  const restored = createJobStore();
+  restored.hydrate([JSON.parse(JSON.stringify(store.snapshot(job)))]);
+  assert.deepEqual(restored.toPublic(restored.get(job.id)).progress, snap(2));
+});

@@ -26,7 +26,7 @@ test('toPublic returns exactly the spec keys (+ logs_tail, claude) in order', ()
   const store = createJobStore();
   const pub = store.toPublic(store.create({ prompt: 'p', branch: 'main' }));
   assert.deepEqual(Object.keys(pub),
-    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'git', 'session_id', 'resume_of', 'fresh_run_of', 'chain_id', 'run_index', 'continued_by', 'continue_reason', 'request_id', 'actor', 'cancelled_by', 'attention']);
+    ['id', 'status', 'prompt', 'repo_id', 'branch', 'commit', 'created_at', 'started_at', 'finished_at', 'result', 'error', 'logs_tail', 'claude', 'workspace', 'git', 'session_id', 'resume_of', 'fresh_run_of', 'chain_id', 'run_index', 'continued_by', 'continue_reason', 'request_id', 'actor', 'cancelled_by', 'progress', 'attention']);
   assert.equal(pub.logs_tail, '');
   assert.equal(pub.claude, null);
   assert.doesNotThrow(() => JSON.stringify(pub));
@@ -629,4 +629,19 @@ test('task 018: amendPrompt changes the prompt of a queued or pulling job, persi
   store.transition(j.id, 'running');
   assert.throws(() => store.amendPrompt(j.id, 'd'), /prompt cannot change/);
   assert.equal(j.prompt, 'c');
+});
+
+test('task 013: progress events reach subscribers but are not kept in the ring, the log hook or the silence clock', () => {
+  const seen = [];
+  const hooked = [];
+  const store = createJobStore({ onEvent: (id, e) => hooked.push(e.type) });
+  const job = store.create({ prompt: 'p', branch: 'dev' });
+  store.appendLog(job.id, 'a');
+  const before = store.lastEventAt(job.id);
+  store.subscribe(job.id, (e) => seen.push(e.type));
+  store.appendEvent(job.id, 'progress', { elapsed_ms: 1 });
+  assert.deepEqual(seen, ['progress']);
+  assert.equal(store.lastEventAt(job.id), before);
+  assert.ok(!store.readEvents(job.id).events.some((e) => e.type === 'progress'));
+  assert.ok(!hooked.includes('progress'));
 });

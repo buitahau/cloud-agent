@@ -177,7 +177,7 @@ export type AnswerBody = { text: string } | { option: number };
 export type DigestRun =
   | { state: 'idle' }
   | { state: 'queued'; count: number }
-  | { state: 'running'; job_id: string; elapsed_seconds: number; silent_seconds: number; queued?: number };
+  | { state: 'running'; job_id: string; elapsed_seconds: number; silent_seconds: number; queued?: number; turns?: number | null; last_tool?: string | null };
 export interface DigestOpenRequest {
   code: string;
   job_id: string;
@@ -223,6 +223,8 @@ export interface JobDetail {
   log: string[];
   events_buffered: number;
   attention: Attention | null;
+  /** Last progress snapshot of a running job; null before the first one. */
+  progress?: Progress | null;
   resume_of: string | null;
   fresh_run_of: number | null;
   request_id: number | null;
@@ -238,6 +240,16 @@ export interface JobDetail {
   chain_truncated?: true;
 }
 
+/** Last `progress` snapshot of a running job (src/claudeRunner.js, task 013). */
+export interface Progress {
+  elapsed_ms: number;
+  turns: number;
+  input_tokens: number;
+  output_tokens: number;
+  last_tool: string | null;
+  silent_ms: number;
+}
+
 // ---- SSE events (src/server.js, src/jobStore.js, src/claudeRunner.js toEvents) ----
 export interface EventDataMap {
   status: { status: JobStatus; from: JobStatus | null };
@@ -251,9 +263,11 @@ export interface EventDataMap {
   gap: { dropped: number };
   user_message: { actor: string; text: string; truncated?: boolean };
   warning: { message: string };
+  progress: Progress;
+  compact: { trigger?: string; pre_tokens?: number; post_tokens?: number };
 }
 export type EventType = keyof EventDataMap;
-export const EVENT_TYPES: EventType[] = ['status', 'init', 'assistant_text', 'thinking', 'tool_use', 'tool_result', 'log', 'gap', 'result', 'user_message', 'warning'];
+export const EVENT_TYPES: EventType[] = ['status', 'init', 'assistant_text', 'thinking', 'tool_use', 'tool_result', 'log', 'gap', 'result', 'user_message', 'warning', 'progress', 'compact'];
 
 export type JobEvent = {
   [K in EventType]: { key: string; seq: number | null; type: K; data: EventDataMap[K]; /** ISO time, when known */ at?: string };
