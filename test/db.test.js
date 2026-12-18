@@ -363,6 +363,7 @@ test('migration 6 (custom-workspace-path 001 AC1) adds workspace_path on a copy 
     const idx = db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='repos_workspace_path'").get();
     assert.match(idx.sql, /UNIQUE INDEX .*\(workspace_path\) WHERE workspace_path IS NOT NULL/);
     assert.equal(count(db, 'repo_secrets'), 2);
+    migrate(db); // later migrations: the store reads their columns
     const store = createRepoStore({ db, keyRing: ring });
     for (const r of store.list()) {
       assert.equal(r.workspacePath, null);
@@ -383,8 +384,7 @@ test('migration 7 (interactive-long-running-jobs 007 AC1) adds detail, resume_af
     db.prepare("INSERT INTO repos (id,url,kind,created_at,updated_at) VALUES ('web','https://github.com/o/web.git','https','t','t')").run();
     db.prepare(`INSERT INTO input_requests (repo_id,job_id,session_id,cwd,prompt,reason,question,options,created_at,updated_at)
                 VALUES ('web','job_1','s1','/ws','p','asked','Q?','[]','t','t')`).run();
-    assert.deepEqual(migrate(db), { from: 6, to: 7 });
-    assert.equal(SCHEMA_VERSION, 7);
+    assert.deepEqual(migrate(db, MIGRATIONS.slice(0, 7)), { from: 6, to: 7 });
     const cols = Object.fromEntries(db.prepare('PRAGMA table_info(input_requests)').all().map((c) => [c.name, c]));
     for (const name of ['detail', 'resume_after', 'reminded_at']) {
       assert.equal(cols[name].type, 'TEXT');
@@ -400,5 +400,37 @@ test('migration 7 (interactive-long-running-jobs 007 AC1) adds detail, resume_af
     const id = requests.insert({ repoId: 'web', jobId: 'job_2', sessionId: 's2', cwd: '/ws', prompt: 'p', reason: 'failed', detail: 'interrupted' });
     assert.equal(requests.get(id).detail, 'interrupted');
     assert.throws(() => db.prepare("UPDATE input_requests SET reason = 'interrupted' WHERE id = ?").run(id));
+  } finally { closeDb(db); }
+});
+
+test('migration 8 (interactive-long-running-jobs 004 AC1) adds nullable run limits; existing rows read null and every token is kept', async () => {
+  const { createKeyRing, encryptSecret, originOf } = await import('../src/secrets.js');
+  const { createRepoStore } = await import('../src/repoStore.js');
+  const ring = createKeyRing(Buffer.alloc(32, 12));
+  const db = openDb(':memory:');
+  try {
+    migrate(db, MIGRATIONS.slice(0, 7));
+    for (const id of ['one', 'two']) {
+      const url = `https://github.com/o/${id}.git`;
+      db.prepare("INSERT INTO repos (id,url,kind,created_at,updated_at) VALUES (?,?,'https','t','t')").run(id, url);
+      const e = encryptSecret(ring, `ghp_token_${id}_1234567890`, { repoId: id, name: 'token', origin: originOf(url) });
+      db.prepare('INSERT INTO repo_secrets (repo_id,name,alg,key_id,iv,ciphertext,tag,hint,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
+        .run(id, 'token', e.alg, e.key_id, e.iv, e.ciphertext, e.tag, e.hint, 't');
+    }
+    const before = db.prepare('SELECT * FROM repo_secrets ORDER BY repo_id').all();
+    assert.deepEqual(migrate(db), { from: 7, to: 8 });
+    assert.equal(SCHEMA_VERSION, 8);
+    const cols = Object.fromEntries(db.prepare('PRAGMA table_info(repos)').all().map((c) => [c.name, c]));
+    for (const name of ['job_timeout_seconds', 'idle_timeout_seconds', 'max_turns']) {
+      assert.equal(cols[name].type, 'INTEGER');
+      assert.equal(cols[name].notnull, 0);
+    }
+    assert.deepEqual(db.prepare('SELECT job_timeout_seconds a, idle_timeout_seconds b, max_turns c FROM repos').all().map((r) => [r.a, r.b, r.c]), [[null, null, null], [null, null, null]]);
+    assert.deepEqual(db.prepare('SELECT * FROM repo_secrets ORDER BY repo_id').all(), before);
+    const store = createRepoStore({ db, keyRing: ring });
+    assert.equal(store.getToken('one'), 'ghp_token_one_1234567890');
+    assert.deepEqual(store.verifySecrets(), []);
+    const r = store.list()[0];
+    assert.deepEqual([r.jobTimeoutSeconds, r.idleTimeoutSeconds, r.maxTurns], [null, null, null]);
   } finally { closeDb(db); }
 });

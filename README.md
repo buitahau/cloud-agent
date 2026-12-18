@@ -293,6 +293,8 @@ All three apply to the claude step only (git sync has its own `GIT_TIMEOUT_SECON
   files (for example `credentials.json`, `*.pem`) and untracked, non-ignored folders such as `node_modules` are included in the local commit: `.gitignore` them
   ([ADR-0007](docs/adr/0007-auto-commit-wip-branches.md)). Clone-project jobs also report `git: { head_after, dirty_after }`.
 
+A project can override all three in the dashboard or admin API (see "Managing repos (admin API)").
+
 Both timeouts end the job `timeout`, which opens an advisory request, so the run can be resumed. Startup prints the
 values in its `Config:` line.
 
@@ -650,8 +652,8 @@ project folder (the server logs why). The full digest never includes file conten
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/admin/api/repos` | `{id,url,defaultBranch?,sshKeyPath?,workspacePath?,token?,projectType?,description?,statusFile?}` → 201 + repo status (https needs `token`) |
-| PATCH | `/admin/api/repos/<id>` | `{url?,defaultBranch?,sshKeyPath?,workspacePath?,enabled?,token?,projectType?,description?,statusFile?}` → 200 (`workspacePath` only for custom-path repos) |
+| POST | `/admin/api/repos` | `{id,url,defaultBranch?,sshKeyPath?,workspacePath?,token?,projectType?,description?,statusFile?,jobTimeoutSeconds?,idleTimeoutSeconds?,maxTurns?}` → 201 + repo status (https needs `token`) |
+| PATCH | `/admin/api/repos/<id>` | `{url?,defaultBranch?,sshKeyPath?,workspacePath?,enabled?,token?,projectType?,description?,statusFile?,jobTimeoutSeconds?,idleTimeoutSeconds?,maxTurns?}` → 200 (`workspacePath` only for custom-path repos) |
 | PUT | `/admin/api/repos/<id>/token` | `{token}` → 204, never echoed back |
 | DELETE | `/admin/api/repos/<id>` | 204, or 409 |
 | GET | `/admin/api/audit?repo=&limit=&before=` | `{entries, next}` |
@@ -683,6 +685,15 @@ through the proxy alone (compose binds 127.0.0.1).
   500 characters (newlines allowed, no other control characters); `statusFile` is a relative path inside the project,
   at most 200 characters, without `..`. An empty string clears `description` or `statusFile`. Repo status returns
   them as `project_type`, `description`, `status_file`.
+- Run limits per project: `jobTimeoutSeconds` (1-86400), `idleTimeoutSeconds` (0-86400, 0 = off) and `maxTurns` (0-10000,
+  0 = no limit) override the global `JOB_TIMEOUT_SECONDS`, `JOB_IDLE_TIMEOUT_SECONDS` and `CLAUDE_MAX_TURNS` for that
+  project's runs (new, resume and chain runs); `null` clears one (back to the global value). Invalid values give 400 with
+  `problems`, as does an idle timeout above the hard cap when both are set on the project (a global hard cap lower than
+  a project's idle timeout clamps the idle timeout at run time, with a log line). A change applies to runs that start
+  after it. Repo status returns them as `job_timeout_seconds`, `idle_timeout_seconds`, `max_turns` (null = global); the
+  summary has the globals as `run_limits`. Changes are audited like other repo edits. In the dashboard, the create and
+  edit forms have a collapsed "Run limits" section (empty = global, shown as the placeholder) and the repo page lists
+  the non-default values.
 - Delete needs no queued or running jobs (disable first). It removes the repo, its token and its clone; job history
   stays. A custom workspace folder (`workspacePath`) is never deleted.
 - A URL change is refused while a job runs or a resume job (an answered request) is queued. A different remote wipes the clone (re-cloned by the next job). For a custom workspace folder nothing is

@@ -9,7 +9,7 @@ import { validateRepoInput } from '../src/lib/repoValidate.js';
 const source = fs.readFileSync(new URL('../web/src/lib/repoRules.ts', import.meta.url), 'utf8');
 const {
   descriptionProblem, statusFileProblem, metaChanges, defaultWorkspacePath, inPlacePatch,
-  customPathPlaceholder, createBody, splitProblems, customPathPatch, clonePatch, workspaceLabel,
+  customPathPlaceholder, createBody, splitProblems, customPathPatch, clonePatch, workspaceLabel, runLimitProblem, runLimitsText, RUN_LIMITS,
 } = await import(`data:text/javascript,${encodeURIComponent(stripTypeScriptTypes(source))}`);
 const serverOk = (extra) => validateRepoInput({ id: 'web', url: 'https://h/o/r', ...extra }).ok;
 
@@ -179,4 +179,28 @@ test('workspaceLabel keeps the texts of default-workspace and legacy in-place re
     deleteNote: 'This removes the project from the service. The folder /srv/p on the server is not touched. Job history is kept.',
     urlChangeNote: '',
   });
+});
+
+test('run limit rules accept and reject exactly what the server does (interactive-long-running-jobs 004 AC2, AC4)', () => {
+  for (const [key, , , min, max] of RUN_LIMITS) {
+    for (const v of [null, undefined, min, max, min - 1, max + 1, 1.5, 0]) {
+      assert.equal(runLimitProblem(v, min, max) === null, v === undefined || serverOk({ [key]: v }), `${key}=${v}`);
+    }
+  }
+});
+
+test('metaChanges maps an emptied run limit to null and sends only changed limits (004 AC4)', () => {
+  assert.deepEqual(metaChanges({ projectType: 'dev', maxTurns: null, jobTimeoutSeconds: undefined }), {});
+  assert.deepEqual(metaChanges({ projectType: 'dev', maxTurns: 0, idleTimeoutSeconds: 7200 }), { maxTurns: 0, idleTimeoutSeconds: 7200 });
+  const cur = { project_type: 'dev', description: null, status_file: null, job_timeout_seconds: 60, idle_timeout_seconds: null, max_turns: 0 };
+  assert.deepEqual(metaChanges({ projectType: 'dev', jobTimeoutSeconds: 60, idleTimeoutSeconds: null, maxTurns: 0 }, cur), {});
+  assert.deepEqual(metaChanges({ projectType: 'dev', jobTimeoutSeconds: null, idleTimeoutSeconds: null, maxTurns: 5 }, cur), { jobTimeoutSeconds: null, maxTurns: 5 });
+  assert.deepEqual(createBody({ id: 'a', url: 'https://h/o/r', token: 't', maxTurns: 0 }).maxTurns, 0);
+  assert.ok(!('maxTurns' in createBody({ id: 'a', url: 'https://h/o/r', token: 't', maxTurns: null })));
+});
+
+test('runLimitsText lists only non-default limits (004 AC4)', () => {
+  assert.equal(runLimitsText({ job_timeout_seconds: null, idle_timeout_seconds: null, max_turns: null }), null);
+  assert.equal(runLimitsText({ job_timeout_seconds: 7200, idle_timeout_seconds: 0, max_turns: 0 }), 'hard cap 7200 s · idle timeout off · no turn limit');
+  assert.equal(runLimitsText({ job_timeout_seconds: null, idle_timeout_seconds: 30, max_turns: 5 }), 'idle timeout 30 s · max 5 turns');
 });

@@ -1,11 +1,12 @@
-import { Alert, App, Button, Checkbox, Form, Input, Modal, Select, Tooltip } from 'antd';
+import { Alert, App, Button, Checkbox, Collapse, Form, Input, InputNumber, Modal, Select, Tooltip } from 'antd';
+import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { useCreateRepo, useSummary, useUpdateRepo } from '../api/queries';
 import { ApiError } from '../api/client';
 import type { RepoKind, RepoStatus } from '../api/types';
 import {
   clonePatch, createBody, customPathPatch, customPathPlaceholder, defaultWorkspacePath, descriptionProblem, hasCredentials, httpsOrigin, inPlacePatch, isAbsPath, MAX_DESCRIPTION_LENGTH,
-  MAX_TOKEN_LENGTH, REPO_ID_RE, RESERVED_REPO_IDS, splitProblems, statusFileProblem, TOKEN_BAD, tokenHint, tokenRequirement, tokenWillDrop,
+  MAX_TOKEN_LENGTH, REPO_ID_RE, RESERVED_REPO_IDS, RUN_LIMITS, runLimitProblem, splitProblems, statusFileProblem, TOKEN_BAD, tokenHint, tokenRequirement, tokenWillDrop,
   urlKind, workspaceLabel, type MetaValues,
 } from '../lib/repoRules';
 import { MonoPart } from './CustomPathInfo';
@@ -71,7 +72,7 @@ const problemsOf = (e: unknown) => (e instanceof ApiError ? (e.problems.length ?
 
 /** A 400 whose problems are about the folder (metadata problems stay in the general alert). */
 const isPathError = (e: unknown) => e instanceof ApiError && e.status === 400 && e.problems.length > 0
-  && !e.problems.some((p) => /^(projectType|description|statusFile) /.test(p));
+  && !e.problems.some((p) => /^(projectType|description|statusFile|jobTimeoutSeconds|idleTimeoutSeconds|maxTurns) /.test(p));
 
 /** Custom folder forms: folder problems (HTTP 400) go on the folder box; other problems and errors stay in the general alert. */
 function routeFolderError(err: Error | null, custom: boolean) {
@@ -185,6 +186,10 @@ const ruleOf = (problem: (v: string) => string | null) => [
 ];
 
 function MetaFields() {
+  const summary = useSummary();
+  const [open, setOpen] = useState(false);
+  const globals = summary.data?.run_limits;
+  const globalOf = { jobTimeoutSeconds: globals?.job_timeout_seconds, idleTimeoutSeconds: globals?.idle_timeout_seconds, maxTurns: globals?.max_turns };
   return (
     <>
       <Form.Item name="projectType" label="Project type">
@@ -196,12 +201,33 @@ function MetaFields() {
       <Form.Item name="statusFile" label="Status file" rules={ruleOf(statusFileProblem)} extra="Relative path, e.g. STATUS.md">
         <Input className="mono" autoComplete="off" spellCheck={false} placeholder="STATUS.md" />
       </Form.Item>
+      <Collapse ghost size="small" style={{ marginBottom: 16 }} activeKey={open ? ['limits'] : []} onChange={(keys) => setOpen(keys.length > 0)} items={[{
+        key: 'limits',
+        label: 'Run limits',
+        forceRender: true,
+        children: (
+          <>
+            {RUN_LIMITS.map(([key, , label, min, max]) => (
+              <Form.Item key={key} name={key} label={label} rules={[{ validator: (_: unknown, v?: number | null) => {
+                const p = runLimitProblem(v, min, max);
+                if (!p) return Promise.resolve();
+                setOpen(true); // show the message even when the panel was collapsed
+                return Promise.reject(new Error(p));
+              } }]}
+              extra={key === 'maxTurns' ? '0 = no limit. Empty = the global value.' : key === 'idleTimeoutSeconds' ? '0 = off. Empty = the global value; must not exceed the hard cap.' : 'Empty = the global value.'}>
+                <InputNumber style={{ width: 200 }} precision={0} placeholder={globalOf[key] === undefined ? 'global' : String(globalOf[key])} />
+              </Form.Item>
+            ))}
+          </>
+        ),
+      }]} />
     </>
   );
 }
 
 const metaInitial = (r: RepoStatus): MetaValues =>
-  ({ projectType: r.project_type, description: r.description ?? '', statusFile: r.status_file ?? '' });
+  ({ projectType: r.project_type, description: r.description ?? '', statusFile: r.status_file ?? '',
+    jobTimeoutSeconds: r.job_timeout_seconds ?? null, idleTimeoutSeconds: r.idle_timeout_seconds ?? null, maxTurns: r.max_turns ?? null });
 
 export function FormActions({ pending, okText, onCancel }: { pending: boolean; okText: string; onCancel: () => void }) {
   return (

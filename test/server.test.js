@@ -1694,6 +1694,28 @@ test('admin write: project metadata round-trips over POST/PATCH/GET; violations 
   });
 });
 
+test('admin write: run limits round-trip over POST/PATCH; violations -> 400 problems; summary exposes the globals (interactive-long-running-jobs 004 AC2)', async () => {
+  await withAdminDb(async ({ base }) => {
+    let res = await send(base, 'POST', '/admin/api/repos', { ...LOCAL, jobTimeoutSeconds: 3600, idleTimeoutSeconds: 600, maxTurns: 0 });
+    assert.equal(res.status, 201);
+    const pick = (b) => [b.job_timeout_seconds, b.idle_timeout_seconds, b.max_turns];
+    assert.deepEqual(pick(await res.json()), [3600, 600, 0]);
+    for (const bad of [{ jobTimeoutSeconds: 0 }, { idleTimeoutSeconds: -5 }, { maxTurns: 10001 }, { maxTurns: 'x' }, { idleTimeoutSeconds: 4000 }]) {
+      res = await send(base, 'PATCH', '/admin/api/repos/loc', bad);
+      assert.equal(res.status, 400, JSON.stringify(bad));
+      assert.equal((await res.json()).problems.length, 1);
+    }
+    res = await send(base, 'PATCH', '/admin/api/repos/loc', { maxTurns: null });
+    assert.equal(res.status, 200);
+    assert.deepEqual(pick(await res.json()), [3600, 600, null]);
+  });
+});
+
+test('adminConfigFrom exposes the global run limits for the form placeholders (interactive-long-running-jobs 004 AC4)', () => {
+  assert.deepEqual(adminConfigFrom({ jobTimeoutMs: 21_600_000, jobIdleTimeoutMs: 1_800_000, claudeMaxTurns: 300 }).runLimits,
+    { job_timeout_seconds: 21600, idle_timeout_seconds: 1800, max_turns: 300 });
+});
+
 test('admin digest: Basic auth required; returns the admin view; ?project filters; unknown project -> 404 (AC6)', async () => {
   const store = createJobStore();
   const worker = { enqueue() {}, stats: () => ({ maxConcurrent: 1, queued: 0, running: [] }), queueLength: () => 0 };

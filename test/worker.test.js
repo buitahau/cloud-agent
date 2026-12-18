@@ -2940,3 +2940,53 @@ test('AC3: the last job is found in a store re-hydrated from persisted snapshots
     assert.ok(wipRef(fx, j1.chain_id));
   } finally { fx.cleanup(); }
 });
+
+// ---- per-project run limits (interactive-long-running-jobs 004 AC3) ----------------------------------------------
+
+test('004 AC3: per-project limits reach the runner for new and resume runs; null falls back; a change applies to later runs only', async () => {
+  const store = createJobStore();
+  const calls = [];
+  const cfg = { enabled: true, jobTimeoutSeconds: 7200, idleTimeoutSeconds: 0, maxTurns: 0 };
+  const entries = new Map([
+    ['p', { config: cfg, workspaceDir: '/ws', gitSync: { sync: async () => ({ commit: 'c' }) } }],
+    ['q', { config: { enabled: true, jobTimeoutSeconds: null, idleTimeoutSeconds: null, maxTurns: null }, workspaceDir: '/ws', gitSync: { sync: async () => ({ commit: 'c' }) } }],
+  ]);
+  const worker = createWorker({
+    store, repos: entries, logger: silent,
+    claudeRunner: { run: async (a) => { calls.push({ prompt: a.prompt, timeoutMs: a.timeoutMs, idleTimeoutMs: a.idleTimeoutMs, maxTurns: a.maxTurns }); return okOutcome(); } },
+  });
+  const run = async (repoId, prompt, extra = {}) => {
+    const j = store.create({ prompt, branch: 'main', repoId, ...extra });
+    worker.enqueue(j.id);
+    await worker.onIdle();
+    return j;
+  };
+  const first = await run('p', 'new');
+  await run('p', 'resume', { sessionId: first.session_id, resumeOf: first.id });
+  await run('q', 'global');
+  entries.set('p', { ...entries.get('p'), config: { ...cfg, jobTimeoutSeconds: 60, idleTimeoutSeconds: null, maxTurns: 3 } });
+  await run('p', 'after-edit');
+  assert.deepEqual(calls, [
+    { prompt: 'new', timeoutMs: 7_200_000, idleTimeoutMs: 0, maxTurns: 0 },
+    { prompt: 'resume', timeoutMs: 7_200_000, idleTimeoutMs: 0, maxTurns: 0 },
+    { prompt: 'global', timeoutMs: undefined, idleTimeoutMs: undefined, maxTurns: undefined },
+    { prompt: 'after-edit', timeoutMs: 60_000, idleTimeoutMs: undefined, maxTurns: 3 },
+  ]);
+});
+
+test('004 AC3: a chain run (interjected message) re-reads the repo, so it gets the limits as edited in between', async () => {
+  const stub = stubChainRunner();
+  const limits = [];
+  const runner = { run: (a) => { limits.push({ timeoutMs: a.timeoutMs, maxTurns: a.maxTurns }); return stub.runner.run(a); } };
+  const cfg = { enabled: true, jobTimeoutSeconds: 7200, idleTimeoutSeconds: null, maxTurns: 10 };
+  const repos = new Map([['p', { config: cfg, workspaceDir: '/ws', gitSync: { sync: async () => ({ commit: 'c' }), checkWorkspace: async () => {} } }]]);
+  const { worker, store } = messageSetup(runner, { repos });
+  const job = await startedJob(store, worker, 'long task', 'p');
+  repos.set('p', { ...repos.get('p'), config: { ...cfg, jobTimeoutSeconds: 90, maxTurns: 4 } });
+  const res = worker.interject(job.id, 'use tabs', 'ops');
+  assert.equal(res.ok, true);
+  await res.next;
+  await waitFor(() => limits.length === 2);
+  assert.deepEqual(limits, [{ timeoutMs: 7_200_000, maxTurns: 10 }, { timeoutMs: 90_000, maxTurns: 4 }]);
+  worker.shutdown?.();
+});

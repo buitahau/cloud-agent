@@ -62,7 +62,9 @@ export const STRIPPED_ENV_VARS = Object.freeze([
  * @property {(p: { prompt: string, cwd: string, log?: (line: string) => void,
  *                  onEvent?: (type: string, data: object) => void, signal?: AbortSignal,
  *                  sessionId?: string|null, resumeSessionId?: string|null, runId?: string|null,
- *                  onHandle?: (handle: import('./lib/processRunner.js').RunHandle) => void }) => Promise<ClaudeOutcome>} run
+ *                  onHandle?: (handle: import('./lib/processRunner.js').RunHandle) => void,
+ *                  timeoutMs?: number|null, idleTimeoutMs?: number|null, maxTurns?: number|null }) => Promise<ClaudeOutcome>} run
+ *           timeoutMs / idleTimeoutMs / maxTurns override the factory values for this call (per-project limits, task 004); null = factory value.
  *           sessionId starts a new session with that id; resumeSessionId continues one (it wins). runId (the job id)
  *           is exported to claude as CLOUD_AGENT_RUN_ID for the orphan sweep. onHandle receives the process handle right after
  *           the spawn; handle.interrupt() makes the run end `interrupted` (task 017). Never rejects.
@@ -89,9 +91,9 @@ export function createClaudeRunner(opts) {
   const {
     claudeBin,
     permissionMode,
-    maxTurns,
-    timeoutMs,
-    idleTimeoutMs = 0,
+    maxTurns: defaultMaxTurns,
+    timeoutMs: defaultTimeoutMs,
+    idleTimeoutMs: defaultIdleMs = 0,
     killGraceMs,
     interruptGraceMs,
     run = runProcess,
@@ -100,8 +102,16 @@ export function createClaudeRunner(opts) {
   } = opts;
 
   return {
-    async run({ prompt, cwd, log = () => {}, onEvent = () => {}, signal, sessionId = null, resumeSessionId = null, runId = null, onHandle }) {
+    async run({ prompt, cwd, log = () => {}, onEvent = () => {}, signal, sessionId = null, resumeSessionId = null, runId = null, onHandle, timeoutMs: callTimeoutMs, idleTimeoutMs: callIdleMs, maxTurns: callMaxTurns }) {
       const safeLog = (line) => { try { log(line); } catch { /* never throw from logging */ } };
+      // Per-call (per-project) values win over the factory (global) ones; null/undefined = global.
+      const timeoutMs = callTimeoutMs ?? defaultTimeoutMs;
+      const maxTurns = callMaxTurns ?? defaultMaxTurns;
+      let idleTimeoutMs = callIdleMs ?? defaultIdleMs;
+      if (idleTimeoutMs > 0 && timeoutMs > 0 && idleTimeoutMs > timeoutMs) {
+        safeLog(`[claude] idle timeout ${idleTimeoutMs / 1000}s is above the hard cap ${timeoutMs / 1000}s; using ${timeoutMs / 1000}s`);
+        idleTimeoutMs = timeoutMs;
+      }
       /** @type {ClaudeJsonResult|null} */
       let streamResult = null;
       /** session id from the init event: all we know about a run that is killed before its result line */
