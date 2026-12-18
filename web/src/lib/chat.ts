@@ -26,6 +26,16 @@ export function hasPending(messages: ChatMessage[]): boolean {
 /** 1-2 s while a reply is pending, otherwise 5 s. */
 export const pollInterval = (messages: ChatMessage[]) => (hasPending(messages) ? CHAT_POLL_FAST_MS : CHAT_POLL_IDLE_MS);
 
+/**
+ * How a poller schedules itself. 'poll' = the 1.5 s / 5 s cadence (no project channel, e.g. the global chat page);
+ * 'live' = the channel is connected, so only explicit `poll()` calls run; 'fallback' = the channel is down, 30 s.
+ */
+export type PollMode = 'poll' | 'live' | 'fallback';
+export const CHAT_POLL_FALLBACK_MS = 30_000;
+/** Delay before the next scheduled poll, or null for none. */
+export const pollDelay = (mode: PollMode, messages: ChatMessage[]): number | null =>
+  mode === 'live' ? null : mode === 'fallback' ? CHAT_POLL_FALLBACK_MS : pollInterval(messages);
+
 export const lastId = (messages: ChatMessage[]) => (messages.length ? messages[messages.length - 1].id : 0);
 
 /**
@@ -96,6 +106,7 @@ export type ChatPollerOptions = {
   /** A poll succeeded (clears any error, marks loaded). */
   onSuccess: () => void;
   onError: (e: unknown) => void;
+  mode?: PollMode;
   schedule?: (fn: () => void, ms: number) => unknown;
   cancel?: (handle: unknown) => void;
 };
@@ -112,10 +123,21 @@ export function createChatPoller(o: ChatPollerOptions) {
   const gate = createPollGate();
   let messages: ChatMessage[] = [];
   let stopped = false;
+  let started = false;
+  let running = false;
+  let mode: PollMode = o.mode ?? 'poll';
   let timer: unknown;
+  let failed = false;
+
+  function scheduleNext() {
+    // A failed poll is retried even while the stream is live: no event may come for a long time.
+    const ms = mode === 'live' && failed ? CHAT_POLL_IDLE_MS : pollDelay(mode, messages);
+    timer = ms === null ? undefined : schedule(() => void poll(), ms);
+  }
 
   async function poll(): Promise<void> {
     if (stopped || !gate.request()) return;
+    running = true;
     cancel(timer);
     try {
       let batch = await o.fetchAfter(afterCursor(messages), o.conversation);
@@ -128,21 +150,32 @@ export function createChatPoller(o: ChatPollerOptions) {
       if (stopped) return;
       messages = next;
       o.onUpdate(next);
+      failed = false;
       o.onSuccess();
     } catch (e) {
+      failed = true;
       if (!stopped) o.onError(e);
     } finally {
+      running = false;
       const again = gate.done();
       if (!stopped) {
         if (again === 'rerun') void poll();
-        else timer = schedule(() => void poll(), pollInterval(messages));
+        else scheduleNext();
       }
     }
   }
 
   return {
-    start: () => poll(),
+    start: () => { started = true; return poll(); },
     poll,
+    /** Switch the cadence (channel connected / down). A poll in flight picks the new mode up when it ends. */
+    setMode(next: PollMode) {
+      if (mode === next) return;
+      mode = next;
+      if (stopped || !started || running) return;
+      cancel(timer);
+      scheduleNext();
+    },
     stop() { stopped = true; cancel(timer); },
     /** Show a card's new state at once; the poll never refetches a message older than the cursor. */
     patchActionState(id: number, state: ActionState) {

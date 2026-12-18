@@ -1,5 +1,7 @@
 import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { enc, getJson, sendJson } from './client';
+import { useProjectEvents } from '../hooks/useProjectEvents';
+import { liveInterval } from '../lib/projectEvents';
 import { CHAT_PAGE_SIZE, WEB_CONVERSATION } from '../lib/chat';
 import type {
   AnswerBody, AuditPage, ChatMessage, Digest, JobDetail, JobPage, RepoCreate, RepoPatch, RepoStatus, RequestList, RunRepoRequest, RunRepoResponse, Summary,
@@ -28,13 +30,16 @@ export const useRepos = (poll = true) =>
 export const useDigest = () =>
   useQuery({ queryKey: keys.digest, queryFn: () => getJson<Digest>('/digest'), refetchInterval: POLL_MS });
 
-export const useRepo = (id: string) =>
-  useQuery({
+/** Follows the project channel (task 015): no polling while it is connected, 30 s while it is not. */
+export function useRepo(id: string) {
+  const { connected } = useProjectEvents(id);
+  return useQuery({
     queryKey: keys.repo(id),
     queryFn: () => getJson<RepoStatus>(`/repos/${enc(id)}`),
-    refetchInterval: POLL_MS,
+    refetchInterval: liveInterval(connected, POLL_MS),
     retry: (n, err) => (err as { status?: number }).status !== 404 && n < 2,
   });
+}
 
 export const useJob = (id: string) =>
   useQuery({
@@ -46,7 +51,9 @@ export const useJob = (id: string) =>
   });
 
 /** Cursor-paged job list. Polls only while a single page is loaded, so "Load more" doesn't refetch everything. */
-export function useJobsInfinite(repo: string, statuses: string[]) {
+export function useJobsInfinite(repo: string, statuses: string[], follow = false) {
+  const { connected } = useProjectEvents(follow && repo ? repo : null);
+  const interval = liveInterval(follow && repo ? connected : undefined, POLL_MS);
   const q = useInfiniteQuery({
     queryKey: keys.jobs(repo, statuses),
     initialPageParam: null as string | null,
@@ -59,7 +66,7 @@ export function useJobsInfinite(repo: string, statuses: string[]) {
     },
     getNextPageParam: (last) => last.next,
     placeholderData: keepPreviousData,
-    refetchInterval: (query) => ((query.state.data?.pages.length ?? 0) <= 1 ? POLL_MS : false),
+    refetchInterval: (query) => ((query.state.data?.pages.length ?? 0) <= 1 ? interval : false),
   });
   return q;
 }
@@ -152,12 +159,14 @@ export function useDeleteRepo(id: string, onDeleted: () => void) {
 
 // ---- input requests ----
 
-export const useOpenRequests = (repoId: string) =>
-  useQuery({
+export function useOpenRequests(repoId: string) {
+  const { connected } = useProjectEvents(repoId);
+  return useQuery({
     queryKey: keys.openRequests(repoId),
     queryFn: () => getJson<RequestList>(`/requests?${new URLSearchParams({ state: 'open', repoId })}`),
-    refetchInterval: POLL_MS,
+    refetchInterval: liveInterval(connected, POLL_MS),
   });
+}
 
 /** Every request, newest first, polled; chat cards pick theirs by id so a stale card shows its current state. */
 export const useAllRequests = (enabled = true) =>
