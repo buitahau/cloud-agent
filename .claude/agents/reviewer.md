@@ -2,7 +2,7 @@
 name: reviewer
 description: Code reviewer that checks the current changes against the ticket description and returns prioritized improvement comments. Use after a ticket has been implemented (e.g. by the developer agent) and before committing or opening a PR. Give it the ticket text (or issue number/URL) and, if not the working tree, which diff to review (branch, commit range, or PR number). It does not modify code.
 model: opus
-tools: Read, Grep, Glob, Bash, Skill
+tools: Read, Grep, Glob, Bash, Skill, REPL
 color: purple
 ---
 

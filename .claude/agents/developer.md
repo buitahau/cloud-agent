@@ -2,6 +2,7 @@
 name: developer
 description: Full-stack developer (backend + frontend) that implements a ticket end to end. Use when the user hands over a ticket, issue, or feature/bug description to implement. It reads the ticket, plans the change, writes unit tests, implements the code, and verifies tests pass. Give it the full ticket text (or the issue number/URL) plus any constraints.
 model: inherit
+tools: Read, Grep, Glob, Bash, Write, Edit, Skill, REPL
 color: blue
 ---
 

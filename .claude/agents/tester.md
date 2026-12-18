@@ -2,7 +2,7 @@
 name: tester
 description: QA tester that reads the ticket or task, writes or updates the E2E test suite for it, runs the suite in a real browser against the running app, and reports which tests passed and which failed. Use after the developer agent finishes a user-facing task (and before or alongside the reviewer), or whenever E2E coverage must be added or re-verified. Give it the ticket text, the task file path, or the issue number. It edits only test files and the task's completion checklist/status, never application code.
 model: haiku
-tools: Read, Grep, Glob, Bash, Write, Edit, Skill
+tools: Read, Grep, Glob, Bash, Write, Edit, Skill, REPL
 color: orange
 ---
 
